@@ -2,14 +2,206 @@
 from __future__ import annotations
 
 import os
+from collections import OrderedDict
+from threading import Event
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import (
+    QObject, QRect, QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, Signal, Slot,
+)
+from PySide6.QtGui import QImage, QImageReader
 
 from steempeg.core.clip_thumbnails import (
     clip_poster_cache_path,
     extract_clip_poster_frame,
     find_clip_thumbnail,
+    probe_clip_poster_cache,
 )
+from steempeg.ui.library.card_sizes import CARD_SIZE_BIG, CARD_SIZE_SMALL, card_size_spec
+
+
+def read_progressive_poster(path: str) -> QImage:
+    """Decode once at a size that covers all three ClipCard crops."""
+    if not path:
+        return QImage()
+    big = card_size_spec(CARD_SIZE_BIG)
+    small = card_size_spec(CARD_SIZE_SMALL)
+    height = (big.thumb_w * small.thumb_h + small.thumb_w - 1) // small.thumb_w
+    bounds = QSize(big.thumb_w, height)
+    reader = QImageReader(path)
+    source = reader.size()
+    if source.isValid() and not source.isEmpty():
+        scaled = source.scaled(bounds, Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+        if scaled.width() < source.width():
+            reader.setScaledSize(scaled)
+    image = reader.read()
+    if image.isNull():
+        return image
+    # Preserve the centre shared by the differently shaped card thumbnails.
+    crop = QRect(0, 0, min(image.width(), bounds.width()), min(image.height(), bounds.height()))
+    crop.moveCenter(image.rect().center())
+    if crop.size() != image.size():
+        image = image.copy(crop)
+    return image
+
+
+class _ReadProgressivePoster(QRunnable):
+    def __init__(self, owner, generation: int, path: str, cancelled: Event):
+        super().__init__()
+        self._owner = owner
+        self._generation = generation
+        self._path = path
+        self._cancelled = cancelled
+
+    def run(self) -> None:
+        owner = self._owner
+        path = self._path
+        image = QImage()
+        try:
+            if not self._cancelled.is_set():
+                thumb = find_clip_thumbnail(path) or probe_clip_poster_cache(owner.cache_dir, path)
+                if not thumb:
+                    thumb = extract_clip_poster_frame(
+                        path, owner.cache_dir, cancelled=self._cancelled,
+                    )
+                if not self._cancelled.is_set():
+                    image = read_progressive_poster(thumb)
+        except OSError:
+            pass
+        # The application may have shut down while FFmpeg was running.
+        try:
+            owner.completed.emit(self._generation, path, image)
+        except RuntimeError:
+            pass
+
+
+class ProgressivePosters(QObject):
+    """Prioritize current cards, then prepare traversed images during idle time."""
+
+    ready = Signal(str, QImage)
+    completed = Signal(int, str, QImage)
+    _CACHE_BYTES = 64 * 1024 * 1024
+
+    def __init__(self, cache_dir: str, parent=None):
+        super().__init__(parent)
+        self.cache_dir = cache_dir
+        self._generation = 0
+        self._images: OrderedDict[str, QImage] = OrderedDict()
+        self._image_bytes = 0
+        self._failed: set[str] = set()
+        self._visible: dict[str, None] = {}
+        self._current_visible: set[str] = set()
+        self._nearby: dict[str, None] = {}
+        self._visited: dict[str, None] = {}
+        self._running: dict[str, Event] = {}
+        self._idle = QTimer(self, singleShot=True, interval=100)
+        self._idle.timeout.connect(self._pump)
+        self.completed.connect(self._complete, Qt.ConnectionType.QueuedConnection)
+
+    def image(self, path: str) -> QImage | None:
+        image = self._images.get(path)
+        if image is not None:
+            self._images.move_to_end(path)
+        return image
+
+    def remember(self, path: str, image: QImage) -> None:
+        if image.isNull():
+            return
+        old = self._images.pop(path, None)
+        if old is not None:
+            self._image_bytes -= old.sizeInBytes()
+        self._images[path] = image
+        self._image_bytes += image.sizeInBytes()
+        while self._image_bytes > self._CACHE_BYTES:
+            _, removed = self._images.popitem(last=False)
+            self._image_bytes -= removed.sizeInBytes()
+
+    def postpone_visited(self) -> None:
+        self._idle.start()
+
+    def set_view(self, visible: list[str], nearby: list[str]) -> None:
+        self._current_visible = set(visible)
+        self._visible = dict.fromkeys(visible)
+        self._nearby = dict.fromkeys(nearby)
+        if (
+            len(self._running) == 2
+            and self._current_visible.isdisjoint(self._running)
+            and any(self._needs_image(path) for path in visible)
+        ):
+            # Both slots now belong to an older view. Free the oldest one
+            # promptly, including if its FFmpeg process is still running.
+            path = next(iter(self._running))
+            self._running[path].set()
+            self._visited.setdefault(path, None)
+        self._pump()
+
+    def visit(self, paths: list[str]) -> None:
+        for path in paths:
+            if self._needs_image(path):
+                self._visited.pop(path, None)
+                self._visited[path] = None
+        self._pump()
+
+    def retain_paths(self, paths: set[str]) -> None:
+        self._current_visible.intersection_update(paths)
+        for queue in (self._visible, self._nearby, self._visited):
+            for path in queue.keys() - paths:
+                del queue[path]
+        for path in self._running.keys() - paths:
+            self._running[path].set()
+
+    def reset(self) -> None:
+        self._generation += 1
+        self._images.clear()
+        self._image_bytes = 0
+        self._failed.clear()
+        self._visible.clear()
+        self._current_visible.clear()
+        self._nearby.clear()
+        self._visited.clear()
+        self._idle.stop()
+        for cancelled in self._running.values():
+            cancelled.set()
+
+    def _needs_image(self, path: str) -> bool:
+        return path not in self._images and path not in self._failed
+
+    def _pump(self) -> None:
+        # One worker normally. A second slot lets the new viewport pass an old
+        # FFmpeg job that may still be producing a poster off screen.
+        limit = 2 if self._current_visible.isdisjoint(self._running) else 1
+        if len(self._running) >= limit:
+            return
+        for queue in (self._visible, self._nearby, self._visited):
+            if queue is not self._visible and self._running:
+                return
+            if queue is self._visited and self._idle.isActive():
+                return
+            while queue:
+                path = next(reversed(queue)) if queue is self._visited else next(iter(queue))
+                del queue[path]
+                if not self._needs_image(path) or path in self._running:
+                    continue
+                cancelled = self._running[path] = Event()
+                QThreadPool.globalInstance().start(
+                    _ReadProgressivePoster(self, self._generation, path, cancelled)
+                )
+                return
+
+    @Slot(int, str, QImage)
+    def _complete(self, generation: int, path: str, image: QImage) -> None:
+        cancelled = self._running.pop(path)
+        if generation == self._generation:
+            if cancelled.is_set():
+                if path in self._current_visible:
+                    self._visible[path] = None
+            elif image.isNull():
+                self._failed.add(path)
+            else:
+                self.remember(path, image)
+                self.ready.emit(path, image)
+        elif path in self._current_visible:
+            self._visible[path] = None
+        self._pump()
 
 
 class ClipPosterBackfillWorker(QThread):

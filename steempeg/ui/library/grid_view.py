@@ -221,6 +221,8 @@ class ClipCard(qtw.QWidget):
         card_size: Optional[str] = None,
         info_tip: Optional[str] = None,
         parent=None,
+        *,
+        thumb_image: qtg.QImage | None = None,
     ):
         super().__init__(parent)
         from steempeg.ui.library.card_sizes import (
@@ -268,8 +270,9 @@ class ClipCard(qtw.QWidget):
         self._thumb_raw: Optional[qtg.QPixmap] = None
         self._thumbnail_revealed = False
 
-        if thumb_path and os.path.exists(thumb_path):
-            pixmap = qtg.QPixmap(thumb_path)
+        if thumb_image is not None or thumb_path:
+            pixmap = (qtg.QPixmap.fromImage(thumb_image) if thumb_image is not None
+                      else qtg.QPixmap(thumb_path))
             if not pixmap.isNull():
                 scaled_thumb = pixmap.scaled(
                     tw, th,
@@ -462,7 +465,7 @@ class ClipCard(qtw.QWidget):
         self._dim_veil.setAttribute(qtc.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._dim_veil.hide()
         self._dim_dead = False
-        self._dim_no_preview = not bool(thumb_path and os.path.exists(thumb_path))
+        self._dim_no_preview = not self.has_thumbnail()
         self._sync_unavailable_dim()
 
         # Opening spinner sits on the thumbnail banner only.
@@ -896,23 +899,27 @@ class ClipCard(qtw.QWidget):
     def set_thumbnail(
         self, thumb_path: str, *, animate: bool = False, delay_ms: int = 0,
     ) -> None:
-        if thumb_path and os.path.exists(thumb_path):
-            pixmap = qtg.QPixmap(thumb_path)
-            if not pixmap.isNull():
-                tw = getattr(self, "_tw", 254)
-                th = getattr(self, "_th", 144)
-                scaled_thumb = pixmap.scaled(
-                    tw, th,
-                    qtc.Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                    qtc.Qt.TransformationMode.SmoothTransformation,
-                )
-                reveal = animate and not self.has_thumbnail()
-                self._thumb_raw = scaled_thumb
-                self._refresh_clipped_thumb()
-                if reveal:
-                    self.reveal_thumbnail(delay_ms)
-                self._dim_no_preview = False
-                self._sync_unavailable_dim()
+        if thumb_path:
+            self._set_thumbnail_pixmap(qtg.QPixmap(thumb_path), animate, delay_ms)
+
+    def set_thumbnail_image(
+        self, image: qtg.QImage, *, animate: bool = False, delay_ms: int = 0,
+    ) -> None:
+        self._set_thumbnail_pixmap(qtg.QPixmap.fromImage(image), animate, delay_ms)
+
+    def _set_thumbnail_pixmap(self, pixmap: qtg.QPixmap, animate: bool, delay_ms: int) -> None:
+        if pixmap.isNull():
+            return
+        reveal = animate and not self.has_thumbnail()
+        self._thumb_raw = pixmap.scaled(
+            self._tw, self._th, qtc.Qt.KeepAspectRatioByExpanding,
+            qtc.Qt.SmoothTransformation,
+        )
+        self._refresh_clipped_thumb()
+        if reveal:
+            self.reveal_thumbnail(delay_ms)
+        self._dim_no_preview = False
+        self._sync_unavailable_dim()
 
     def enterEvent(self, event) -> None:
         self._hovered = True

@@ -26,7 +26,7 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QPersistentModelIndex,
 )
-from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QIcon, QPixmap
+from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -52,7 +52,11 @@ from steempeg.core.clip_thumbnails import (
     resolve_clip_thumbnail,
     resolve_clip_thumbnail_ui_safe,
 )
-from steempeg.ui.library.clip_poster_backfill import ClipPosterBackfillWorker
+from steempeg.ui.library.clip_poster_backfill import (
+    ClipPosterBackfillWorker,
+    ProgressivePosters,
+    read_progressive_poster,
+)
 from steempeg.ui.library.scan_worker import LibraryScanWorker
 from steempeg.ui.library.refresh_workers import (
     ClipDurationBackfillWorker,
@@ -101,8 +105,7 @@ _CLIP_CARD_CASCADE_STEP_MS = 18
 _CLIP_CARD_CASCADE_MAX_MS = 220
 _CLIP_CARD_CASCADE_WINDOW_S = 0.25
 _CLIP_SCROLL_IDLE_MS = 120
-# Creating a real card can include a cold thumbnail read. Stop after a short
-# time slice rather than assuming a fixed number of cards is cheap.
+# Creating real cards still needs the GUI thread. Keep each batch short.
 _CLIP_VIEWPORT_BUDGET_S = .009
 _CLIP_VIEWPORT_GAP_MS = 8
 _CLIP_VIEWPORT_SCROLL_MS = 12
@@ -133,6 +136,10 @@ class _ClipsViewportFilter(QObject):
         kind = event.type()
         if kind == QEvent.Type.Wheel:
             # Wheel scrolling is handled synchronously by the view or bar.
+            self.wheel_input.start(0)
+        elif kind == QEvent.Type.KeyPress and event.key() in (
+            Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right,
+        ):
             self.wheel_input.start(0)
         elif kind == QEvent.Type.MouseButtonPress:
             self.wheel_input.stop()
@@ -1126,6 +1133,9 @@ class LibraryMixin:
             self._library_scan_worker = None
 
     def _stop_clip_poster_backfill(self):
+        posters = getattr(self, "_progressive_clip_posters", None)
+        if posters is not None:
+            posters.reset()
         self._clip_poster_pending = []
         worker = getattr(self, "_clip_poster_worker", None)
         self._clip_poster_worker = None
@@ -1196,29 +1206,10 @@ class LibraryMixin:
                 missing.append(str(path))
         self._enqueue_clip_poster_paths(missing)
 
-    def _enqueue_clip_poster_paths(
-        self, paths: list[str], *, allow_progressive_live: bool = False
-    ) -> None:
-        """Append paths to the lazy poster queue; start worker if idle.
-
-        Progressive normally blocks ffmpeg storms. ``allow_progressive_live`` is
-        the viewport exception: cards already on screen with no Steam thumb and
-        no poster cache would otherwise stay gray forever while scrolling.
-        """
-        if getattr(self, "_clips_progressive_active", False) and not allow_progressive_live:
-            return
+    def _enqueue_clip_poster_paths(self, paths: list[str]) -> None:
+        """Append paths for the eager and snapshot modes to the poster queue."""
         if not paths or not hasattr(self, "cache_dir"):
             return
-        if allow_progressive_live and getattr(self, "_clips_progressive_active", False):
-            live = getattr(self, "_clip_live_paths", None)
-            if isinstance(live, set) and live:
-                paths = [
-                    p
-                    for p in paths
-                    if os.path.normcase(os.path.normpath(p)) in live
-                ]
-            if not paths:
-                return
         pending = getattr(self, "_clip_poster_pending", None)
         if not isinstance(pending, list):
             pending = []
@@ -1239,8 +1230,6 @@ class LibraryMixin:
             return
         if not hasattr(self, "cache_dir") or getattr(self, "_clip_poster_worker", None) is not None:
             return
-        # Progressive: only drain paths already queued as live-viewport exceptions.
-        # (Full-shelf storms still blocked at _enqueue without allow_progressive_live.)
         batch = pending[:5]
         del pending[:5]
         self._clip_poster_worker = ClipPosterBackfillWorker(
@@ -1256,50 +1245,55 @@ class LibraryMixin:
             return
         self._apply_clip_poster_thumb(clip_path, thumb_path)
 
-    def _apply_clip_poster_thumb(self, clip_path: str, thumb_path: str) -> None:
-        if not hasattr(self, "grid_clips"):
+    def _clips_posters(self) -> ProgressivePosters:
+        posters = getattr(self, "_progressive_clip_posters", None)
+        if posters is None:
+            posters = self._progressive_clip_posters = ProgressivePosters(self.cache_dir, self.ui)
+            posters.ready.connect(self._apply_clip_poster_thumb)
+        return posters
+
+    def _apply_clip_poster_thumb(self, clip_path: str, thumbnail: str | QImage) -> None:
+        grid = getattr(self, "grid_clips", None)
+        if grid is None:
             return
-        want = os.path.normcase(os.path.normpath(clip_path))
-        for i in range(self.grid_clips.count()):
-            item = self.grid_clips.item(i)
-            if item is None:
-                continue
-            item_path = item.data(Qt.UserRole + 1)
-            if not item_path:
-                continue
-            if os.path.normcase(os.path.normpath(str(item_path))) != want:
-                continue
-            # Apply even when filtered/hidden — Progressive keeps ClipCards for
-            # the session; skipping hidden left permanent gray thumbs (e.g.
-            # W:\\…\\thumbnail.jpg existed but never painted).
-            card = self.grid_clips.itemWidget(item)
-            if card is not None and hasattr(card, "set_thumbnail"):
-                animate = (
-                    getattr(self, "_clips_progressive_active", False)
-                    and not getattr(self, "_clips_scan_active", False)
-                    and not card.has_thumbnail()
-                    and card.isVisible()
-                    and self.grid_clips.viewport().rect().intersects(
-                        self.grid_clips.visualItemRect(item)
-                    )
-                )
-                delay = self._clip_card_cascade_delay_ms() if animate else 0
-                card.set_thumbnail(thumb_path, animate=animate, delay_ms=delay)
-                if animate:
-                    self._clips_revealing_thumbnails.add(card)
-            if card is not None and hasattr(card, "set_unavailable"):
-                table = getattr(getattr(self, "ui", None), "table_clips", None)
-                row = item.data(Qt.UserRole)
-                is_dead = False
-                if table is not None and isinstance(row, int):
-                    title_item = table.item(row, 0)
-                    if title_item is not None and not title_item.data(_CLIP_CURED_ROLE):
-                        is_dead = (
-                            title_item.data(_CLIP_HEALTH_ROLE)
-                            == health.ClipHealth.DEAD.value
-                        )
-                card.set_unavailable(dead=is_dead, no_preview=not card.has_thumbnail())
-            break
+        key = self._clip_key(clip_path)
+        if isinstance(thumbnail, QImage):
+            # A prepared image can arrive before its widget exists. The cache
+            # supplies it later, when the widget is built on the GUI thread.
+            index = self._clips_poster_indexes.get(key)
+            if index is not None and index.isValid():
+                self._paint_clip_poster(grid.item(index.row()), thumbnail)
+            return
+
+        for i in range(grid.count()):
+            item = grid.item(i)
+            if self._grid_item_clip_key(item) == key:
+                self._paint_clip_poster(item, thumbnail)
+                break
+
+    def _paint_clip_poster(self, item, thumbnail: str | QImage) -> None:
+        grid = self.grid_clips
+        card = grid.itemWidget(item)
+        if card is None:
+            return
+        animate = (
+            getattr(self, "_clips_progressive_active", False)
+            and not getattr(self, "_clips_scan_active", False)
+            and not card.has_thumbnail()
+            and card.isVisible()
+            and grid.viewport().rect().intersects(grid.visualItemRect(item))
+        )
+        delay = self._clip_card_cascade_delay_ms() if animate else 0
+        if isinstance(thumbnail, QImage):
+            card.set_thumbnail_image(thumbnail, animate=animate, delay_ms=delay)
+        else:
+            card.set_thumbnail(thumbnail, animate=animate, delay_ms=delay)
+        if animate:
+            self._clips_revealing_thumbnails.add(card)
+        row = self._table_row_for_grid_item(item)
+        title = self.ui.table_clips.item(row, 0) if row >= 0 else None
+        dead = title is not None and self._row_display_health_level(title) == health.ClipHealth.DEAD.value
+        card.set_unavailable(dead=dead, no_preview=not card.has_thumbnail())
 
     def _on_clip_poster_batch_done(self):
         if self.sender() is not getattr(self, "_clip_poster_worker", None):
@@ -4301,6 +4295,9 @@ class LibraryMixin:
                         card.setVisible(True)
                 except RuntimeError:
                     pass
+        posters = getattr(self, "_progressive_clip_posters", None)
+        if posters is not None:
+            posters.retain_paths({path for path, hidden in hidden_by_path.items() if not hidden})
 
     def _restore_library_after_filter_change(self, *, scroll_top: bool = False) -> None:
         """Unhide/hide already applied on the table — re-assert Sorting + grid order.
@@ -4864,6 +4861,7 @@ class LibraryMixin:
 
         icon_path = ""
         thumb_path = ""
+        thumb_image = None
         badge_text = "Clip"
 
         if clip_path:
@@ -4889,7 +4887,17 @@ class LibraryMixin:
             progressive = bool(getattr(self, "_clips_progressive_active", False))
             if getattr(self, "_scan_snapshot_restore", False):
                 thumb_path = self._snapshot_local_poster_only(str(clip_path))
-            elif progressive or getattr(self, "_clips_eager_cards_pending", False):
+            elif progressive and not getattr(self, "_clips_eager_cards_pending", False):
+                posters = self._clips_posters()
+                key = self._clip_key(clip_path)
+                thumb_image = posters.image(key)
+                # The first shelf can display existing previews before ShowWindow.
+                if thumb_image is None and not self.ui.isVisible():
+                    thumb_image = read_progressive_poster(
+                        resolve_clip_thumbnail_ui_safe(str(clip_path), self.cache_dir)
+                    )
+                    posters.remember(key, thumb_image)
+            elif getattr(self, "_clips_eager_cards_pending", False):
                 thumb_path = resolve_clip_thumbnail_ui_safe(
                     str(clip_path), getattr(self, "cache_dir", None)
                 )
@@ -4926,6 +4934,7 @@ class LibraryMixin:
             on_right_click=lambda ev, grid_item=item: self._handle_grid_card_context_menu(grid_item, ev),
             card_size=getattr(self, "_clips_card_size", None),
             info_tip=f"{title.strip()}\n{footer_right}".strip(),
+            thumb_image=thumb_image,
         )
         from steempeg.services.new_clip_trace import trace
 
@@ -6144,6 +6153,8 @@ class LibraryMixin:
             else:
                 ranges.append((start, end))
         self._clips_scroll_active = True
+        self._clips_scroll_direction = 1 if offset > previous else -1
+        self._clips_posters().postpone_visited()
         self._clips_last_scroll_input = time.monotonic()
         timer = getattr(self, "_clips_viewport_timer", None)
         if timer is not None:
@@ -6158,10 +6169,12 @@ class LibraryMixin:
 
     def _reset_clips_seen(self) -> None:
         self._clips_seen_pending = {}
+        self._clips_poster_indexes = {}
         self._clips_last_painted_view = None
         self._clips_traversed_ranges = []
         self._clips_revealing_thumbnails = WeakSet()
         self._clips_scroll_offset = 0
+        self._clips_scroll_direction = 1
         self._clips_last_scroll_input = 0.0
 
     def _remember_painted_clips(self) -> None:
@@ -6200,6 +6213,23 @@ class LibraryMixin:
                 index = QPersistentModelIndex(grid.indexFromItem(item))
                 self._clips_seen_pending.pop(index, None)
                 self._clips_seen_pending[index] = None
+        self._clips_posters().visit(self._clips_missing_poster_paths(items))
+
+    def _clips_missing_poster_paths(self, items) -> list[str]:
+        grid = self.grid_clips
+        table = self.ui.table_clips
+        paths = []
+        for item in items:
+            card = grid.itemWidget(item)
+            if card is not None and card.has_thumbnail():
+                continue
+            path = self._clip_key(item.data(Qt.UserRole + 1))
+            row = self._table_row_for_grid_item(item)
+            title = table.item(row, 0) if row >= 0 else None
+            if (path and title is not None
+                    and self._row_display_health_level(title) != health.ClipHealth.DEAD.value):
+                paths.append(path)
+        return paths
 
     def _stop_clips_idle_fill(self) -> None:
         timer = getattr(self, "_clips_idle_fill_timer", None)
@@ -6233,6 +6263,9 @@ class LibraryMixin:
     def _clips_idle_fill_tick(self) -> None:
         if not getattr(self, "_clips_progressive_active", False):
             return
+        if getattr(self, "_clips_scroll_active", False):
+            # The viewport refresh on scroll-idle will re-arm this work.
+            return
         if getattr(self, "_clips_scan_active", False):
             # Lazy Refresh still inserting — finalize's viewport pass re-arms this.
             return
@@ -6251,7 +6284,7 @@ class LibraryMixin:
             if item is None or item.isHidden() or grid.itemWidget(item) is not None:
                 continue
             started = time.perf_counter()
-            self._materialize_clip_grid_item(item, animate=False)
+            self._materialize_clip_grid_item(item)
             # Give slower machines more time to process input between cards.
             gap = max(_CLIP_IDLE_FILL_GAP_MS, round((time.perf_counter() - started) * 2000))
             self._schedule_clips_idle_fill(delay_ms=gap)
@@ -6418,24 +6451,17 @@ class LibraryMixin:
                 out.append(item)
         return out
 
-    def _materialize_clip_grid_item(self, item, *, animate: bool = True) -> ClipCard | None:
+    def _materialize_clip_grid_item(self, item) -> ClipCard | None:
         card = self._attach_clip_card_to_grid_item(item)
         if (card is None or not getattr(self, "_clips_progressive_active", False)
                 or getattr(self, "_clips_scan_active", False)):
             return card
-        if card.has_thumbnail():
+        key = self._grid_item_clip_key(item)
+        if key:
             grid = self.grid_clips
-            if animate and grid.isVisible() and grid.viewport().rect().intersects(grid.visualItemRect(item)):
-                card.reveal_thumbnail(self._clip_card_cascade_delay_ms())
-                self._clips_revealing_thumbnails.add(card)
-        else:
+            self._clips_poster_indexes[key] = QPersistentModelIndex(grid.indexFromItem(item))
+        if not card.has_thumbnail():
             card.set_unavailable(no_preview=False)
-            path = item.data(Qt.UserRole + 1)
-            row = self._table_row_for_grid_item(item)
-            title = self.ui.table_clips.item(row, 0) if row >= 0 else None
-            if (path and title is not None
-                    and self._row_display_health_level(title) != health.ClipHealth.DEAD.value):
-                self._enqueue_clip_poster_paths([str(path)], allow_progressive_live=True)
         return card
 
     def _clips_refresh_viewport(self) -> None:
@@ -6492,6 +6518,16 @@ class LibraryMixin:
             items = self._clips_shelf_items(slots)
         else:
             items = self._clips_visible_items()
+            if not getattr(self, "_clips_eager_cards_pending", False):
+                view = vp.rect()
+                row_height = _clips_card_cell_size(self).height() + grid.spacing()
+                direction = getattr(self, "_clips_scroll_direction", 1)
+                y = view.bottom() + 1 if direction > 0 else view.top() - row_height
+                nearby = self._clips_visible_items([QRect(0, y, view.width(), row_height)])
+                self._clips_posters().set_view(
+                    self._clips_missing_poster_paths(items),
+                    self._clips_missing_poster_paths(nearby),
+                )
         pending = [item for item in items if grid.itemWidget(item) is None]
         deadline = time.perf_counter() + _CLIP_VIEWPORT_BUDGET_S
         built = False
@@ -7912,11 +7948,15 @@ class LibraryMixin:
             return
         size = getattr(self, "_clips_card_size", "big")
         spec = card_size_spec(size)
+        progressive = bool(getattr(self, "_clips_progressive_active", False))
+        if progressive:
+            self._queue_clips_traversed(grid)
         grid.setSpacing(spec.spacing)
         grid.setGridSize(card_grid_size(size))
         live = getattr(self, "_clip_live_paths", None)
         if isinstance(live, set):
             live.clear()
+        previously_materialized = []
         for i in range(grid.count()):
             item = grid.item(i)
             if item is None:
@@ -7924,6 +7964,8 @@ class LibraryMixin:
             item.setSizeHint(_clips_card_cell_size(self))
             w = grid.itemWidget(item)
             if w is not None:
+                if progressive and not item.isHidden():
+                    previously_materialized.append(item)
                 grid.removeItemWidget(item)
                 w.deleteLater()
         # Layout first — visualRect is often 0×0 until this pass, and the old
@@ -7935,8 +7977,11 @@ class LibraryMixin:
         # Size change must rematerialize even when progressive is off (full
         # Refresh) or scroll-idle gating would skip the viewport pass.
         self._clips_scroll_active = False
-        if getattr(self, "_clips_progressive_active", False):
+        if progressive:
+            self._clips_last_painted_view = None
             self._clips_refresh_viewport()
+            self._queue_clips_seen(previously_materialized)
+            self._schedule_clips_idle_fill()
             # Second chance after Qt settles the new grid geometry.
             QTimer.singleShot(0, self._clips_refresh_viewport)
             QTimer.singleShot(50, self._clips_refresh_viewport)
