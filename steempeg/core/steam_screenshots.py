@@ -337,8 +337,8 @@ def clip_has_timeline(clip_path: str, timeline_id: str) -> bool:
 def clip_timeline_offset_ms(clip_path: str, timeline_id: str = "") -> int | None:
     """Ms from timeline JSON start to playable media start (same math as the player).
 
-    Both Steam timeline and ``fg_*`` names are UTC wall-clock stamps; subtract
-    as naive datetimes (timezone cancels).
+    Prefer the saved clip's metadata. Otherwise subtract the UTC stamps in the
+    Steam timeline and recording folder names.
     """
     if not clip_path:
         return None
@@ -358,6 +358,12 @@ def clip_timeline_offset_ms(clip_path: str, timeline_id: str = "") -> int | None
                 tid = ""
     if not tid:
         return None
+
+    from steempeg.core.steam_recording_metadata import saved_clip_timeline_window
+
+    window = saved_clip_timeline_window(clip_path, tid)
+    if window is not None:
+        return window[0]
 
     nested = nested_recording_folder(clip_path)
     video_name = os.path.basename(nested or clip_path)

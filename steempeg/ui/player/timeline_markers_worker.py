@@ -12,13 +12,21 @@ from PySide6.QtCore import QThread, Signal
 _log = logging.getLogger(__name__)
 
 
-def timeline_offset_ms(
+def timeline_window_ms(
     json_path: str | None, mpd_path: str, clip_path: str | None = None
-) -> int:
-    """Align Steam timeline timestamps with the active MPD video folder."""
-    if not json_path or not mpd_path:
-        return 0
+) -> tuple[int, int | None]:
+    """Align the timeline with playable media and bound Steam's saved clips."""
+    if not json_path:
+        return 0, None
     json_name = os.path.basename(json_path)
+    if clip_path:
+        from steempeg.core.steam_recording_metadata import saved_clip_timeline_window
+
+        window = saved_clip_timeline_window(clip_path, json_name)
+        if window is not None:
+            return window
+    if not mpd_path:
+        return 0, None
     video_folder_name = os.path.basename(os.path.dirname(mpd_path))
     if clip_path:
         from steempeg.core.steam_recording_metadata import recording_timelines
@@ -31,20 +39,20 @@ def timeline_offset_ms(
             for name, recording_id, offset in recording_timelines(path):
                 if name == json_name and recording_id == video_folder_name and offset is not None:
                     _log.debug("Timeline offset: Steam metadata %s (%d ms)", os.path.basename(path), offset)
-                    return offset
+                    return offset, None
     json_match = re.search(r"(\d{8})_(\d{6})", json_name)
     video_match = re.search(r"(\d{8})_(\d{6})", video_folder_name)
     if not (json_match and video_match):
-        return 0
+        return 0, None
     try:
         j_str = json_match.group(1) + json_match.group(2)
         v_str = video_match.group(1) + video_match.group(2)
         json_dt = datetime.strptime(j_str, "%Y%m%d%H%M%S")
         video_dt = datetime.strptime(v_str, "%Y%m%d%H%M%S")
-        return int((video_dt - json_dt).total_seconds() * 1000)
+        return int((video_dt - json_dt).total_seconds() * 1000), None
     except Exception as exc:
         _log.debug("Timeline offset calc failed: %s", exc)
-        return 0
+        return 0, None
 
 
 def _is_self_kill_event(title, desc="") -> bool:
@@ -108,6 +116,7 @@ def _build_timeline_payload(
     clip_path: str | None,
     cache_dir: str | None,
     merge_marker_cache: bool,
+    clip_duration_ms: int | None = None,
 ) -> dict:
     """Parse Steam/Steempeg timeline JSON into canvas-ready lists (no Qt)."""
     from steempeg.core.clip_markers_cache import (
@@ -133,7 +142,7 @@ def _build_timeline_payload(
             continue
         raw_time = int(entry.get("time", 0) or 0)
         time_ms = raw_time - offset_ms
-        if time_ms < 0:
+        if time_ms < 0 or (clip_duration_ms is not None and time_ms >= clip_duration_ms):
             continue
 
         type_ = entry.get("type", "")
@@ -191,11 +200,11 @@ def _build_timeline_payload(
         t = raw_t - offset_ms
         if t <= 0:
             start_mode = mode
-        else:
+        elif clip_duration_ms is None or t < clip_duration_ms:
             gm.append((t, mode))
     gm = [(0, start_mode)] + gm
     for i, (t, mode) in enumerate(gm):
-        end = gm[i + 1][0] if i + 1 < len(gm) else 10**12
+        end = gm[i + 1][0] if i + 1 < len(gm) else (clip_duration_ms or 10**12)
         if end > t:
             mode_segments.append((t, end, mode))
 
@@ -205,10 +214,13 @@ def _build_timeline_payload(
         if not isinstance(ev, dict):
             continue
         if ev.get("type") == "event" and int(ev.get("possible_clip", 0) or 0) >= 3:
-            t = max(0, int(ev.get("time", 0) or 0) - offset_ms - clip_lead)
+            t = int(ev.get("time", 0) or 0) - offset_ms - clip_lead
             dur = int(ev.get("duration", 0) or 0)
             if dur > 0:
-                feat.append((t, t + dur))
+                start = max(0, t)
+                end = start + dur if clip_duration_ms is None else min(t + dur, clip_duration_ms)
+                if end > start:
+                    feat.append((start, end))
     feat.sort()
     for a, b in feat:
         if clip_ranges and a <= clip_ranges[-1][1]:
@@ -287,7 +299,8 @@ class TimelineMarkersLoadWorker(QThread):
                 return
 
             result["json_path"] = json_path
-            result["offset_ms"] = timeline_offset_ms(json_path, mpd_path, self._clip_path)
+            offset_ms, clip_duration_ms = timeline_window_ms(json_path, mpd_path, self._clip_path)
+            result["offset_ms"] = offset_ms
             use_cache = bool(json_path and is_steam_timeline_json(json_path))
             result["use_cache"] = use_cache
             result["app_id"] = app_id_from_clip_paths(json_path, self._clip_path)
@@ -300,6 +313,7 @@ class TimelineMarkersLoadWorker(QThread):
                     clip_path=self._clip_path,
                     cache_dir=self._cache_dir if use_cache else None,
                     merge_marker_cache=use_cache,
+                    clip_duration_ms=clip_duration_ms,
                 )
                 result.update(payload)
                 _log.debug(

@@ -2,9 +2,11 @@
 
 import os
 import re
+from pathlib import Path
 
 
 _TIMELINE_ID = re.compile(r"timeline_\d+(?:_\d{8})?_\d{6}")
+_MAX_METADATA_BYTES = 8 * 1024 * 1024
 
 
 def _varint(data, pos):
@@ -42,6 +44,34 @@ def _fields(data):
         yield number, wire, value
 
 
+def _metadata_fields(path):
+    with open(os.fspath(path), "rb") as handle:
+        data = handle.read(_MAX_METADATA_BYTES + 1)
+    if len(data) > _MAX_METADATA_BYTES:
+        return []
+    return list(_fields(data))
+
+
+def saved_clip_timeline_window(
+    clip_path: str | os.PathLike, timeline_name: str,
+) -> tuple[int, int | None] | None:
+    """Return the saved clip's start and duration in its first Steam timeline."""
+    name = os.path.basename(timeline_name).removesuffix(".json")
+    try:
+        fields = _metadata_fields(Path(clip_path) / "clip.pb")
+        offset = next((v for n, w, v in fields if (n, w) == (2, 0)), None)
+        first = next((v for n, w, v in fields if (n, w) == (1, 2)), None)
+        if offset is None or first is None:
+            return None
+        timeline = {(n, w): v for n, w, v in _fields(first)}
+        # first_timeline_start_offset_ms applies only to the first timeline.
+        if timeline.get((1, 2), b"").decode("ascii") != name:
+            return None
+        return offset, timeline.get((4, 0)) or None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def recording_timelines(path):
     """Return (timeline JSON basename, recording ID, zero offset) tuples.
 
@@ -49,12 +79,8 @@ def recording_timelines(path):
     as repeated field 1. Each recording contains its own timeline offset.
     """
     try:
-        with open(os.fspath(path), "rb") as handle:
-            data = handle.read(8 * 1024 * 1024 + 1)
-        if len(data) > 8 * 1024 * 1024:
-            return []
         rows = []
-        for number, wire, timeline in _fields(data):
+        for number, wire, timeline in _metadata_fields(path):
             if (number, wire) != (1, 2):
                 continue
             fields = list(_fields(timeline))
