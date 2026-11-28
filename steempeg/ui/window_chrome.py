@@ -624,6 +624,59 @@ class _ReleaseNoticeBell(QPushButton):
         painter.end()
 
 
+class _WindowsTitleDragFilter(QObject):
+    """Keep caption clicks in Qt. Start a native move only after a drag."""
+
+    def __init__(self, bar, window, *, can_press=None, start_move=None):
+        super().__init__(bar)
+        self._window = window
+        self._can_press = can_press
+        self._start_move = start_move
+        self._pressed_at: QPoint | None = None
+        bar.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        kind = event.type()
+        if kind == QEvent.Type.MouseButtonPress:
+            self._pressed_at = None
+            if event.button() != Qt.MouseButton.LeftButton:
+                return False
+            if self._can_press is not None and not self._can_press(event.position().toPoint()):
+                return False
+            self._pressed_at = event.globalPosition().toPoint()
+            event.accept()
+            return True
+        if kind in (
+            QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
+            QEvent.Type.UngrabMouse, QEvent.Type.Hide, QEvent.Type.WindowDeactivate,
+        ):
+            self._pressed_at = None
+            return False
+        if kind != QEvent.Type.MouseMove or self._pressed_at is None:
+            return False
+        if not event.buttons() & Qt.MouseButton.LeftButton:
+            self._pressed_at = None
+            return False
+        distance = (event.globalPosition().toPoint() - self._pressed_at).manhattanLength()
+        if distance < QApplication.startDragDistance():
+            return False
+
+        self._pressed_at = None
+        if self._start_move is not None and self._start_move():
+            return True
+        handle = self._window.windowHandle()
+        if handle is not None:
+            handle.startSystemMove()
+        return True
+
+
+def install_windows_title_drag(bar, window, *, can_press=None, start_move=None) -> None:
+    if sys.platform == "win32":
+        bar._windows_title_drag = _WindowsTitleDragFilter(
+            bar, window, can_press=can_press, start_move=start_move,
+        )
+
+
 class SteempegTitleBar(QWidget):
     """Top chrome: branding left, window controls right (Windows order)."""
 
@@ -641,6 +694,10 @@ class SteempegTitleBar(QWidget):
     def __init__(self, window: QWidget, *, title: str, subtitle: str = "", parent=None):
         super().__init__(parent)
         self._window = window
+        install_windows_title_drag(
+            self, window, can_press=self._can_drag_caption,
+            start_move=self._start_windows_caption_move,
+        )
         self.setObjectName("SteempegTitleBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         # So HoverMove reaches the bar even when a child missed Enter after a tab click.
@@ -1044,6 +1101,18 @@ class SteempegTitleBar(QWidget):
                 continue
         return False
 
+    def _can_drag_caption(self, pos: QPoint) -> bool:
+        return not self._title_bar_press_is_interactive(pos)
+
+    def _start_windows_caption_move(self) -> bool:
+        try:
+            hwnd = int(self._window.winId())
+            ctypes.windll.user32.ReleaseCapture()
+            ctypes.windll.user32.SendMessageW(hwnd, _WM_NCLBUTTONDOWN, HTCAPTION, 0)
+            return True
+        except (AttributeError, OSError, RuntimeError):
+            return False
+
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
@@ -1054,47 +1123,26 @@ class SteempegTitleBar(QWidget):
             super().mousePressEvent(event)
             return
 
-        # Native caption drag. Used on Windows too: with buttons in the bar we
-        # return HTCLIENT from NCHITTEST, so Qt must start the drag itself.
-        if os.name == "nt":
-            try:
-                hwnd = int(self._window.winId())
-                ctypes.windll.user32.ReleaseCapture()
-                ctypes.windll.user32.SendMessageW(
-                    hwnd, _WM_NCLBUTTONDOWN, HTCAPTION, 0
-                )
-                event.accept()
-                return
-            except Exception:
-                pass
+        if sys.platform == "win32":
+            super().mousePressEvent(event)
+            return
 
         # Linux xcb/XWayland: manual move via the shell filter (no startSystemMove —
         # it warps the cursor to the last edge-resize grab point).
-        if sys.platform != "win32" and _linux_prefer_manual_resize():
+        if _linux_prefer_manual_resize():
             filt = getattr(self._window, "_linux_edge_resize_filter", None)
             if filt is not None and hasattr(filt, "begin_title_drag"):
                 filt.begin_title_drag(event.globalPosition().toPoint())
                 event.accept()
                 return
 
-        if sys.platform != "win32":
-            handle = self._window.windowHandle()
-            if handle is not None:
-                try:
-                    if handle.startSystemMove():
-                        event.accept()
-                        return
-                except Exception:
-                    pass
-            event.accept()
-            return
-
         handle = self._window.windowHandle()
         if handle is not None:
-            handle.startSystemMove()
-            event.accept()
-            return
-        super().mousePressEvent(event)
+            try:
+                handle.startSystemMove()
+            except RuntimeError:
+                pass
+        event.accept()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if sys.platform != "win32":
@@ -2709,7 +2757,7 @@ def _on_nchittest(window, msg):
         if on_edge:
             return True, HTCLIENT
 
-    # Entire title-bar strip is Qt client (drag is via mousePress → NCLBUTTONDOWN).
+    # Keep the title strip in Qt; Windows caption moves start only on a drag.
     # Including the traffic-light strip — returning None here used to let DefWindowProc
     # treat the top-right as non-client after layout thrash, so HoverEnter never fired
     # on the close/minimize/maximize dots (glyphs looked dead after clicking tabs).

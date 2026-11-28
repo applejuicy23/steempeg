@@ -167,9 +167,11 @@ class _TopStrip(QWidget):
             _TrafficLight,
             _linux_prefer_manual_resize,
             app_logo_pixmap,
+            install_windows_title_drag,
         )
 
         self._window = window
+        install_windows_title_drag(self, window)
         self._linux_drag = None
         if sys.platform.startswith("linux") and _linux_prefer_manual_resize():
             self._linux_drag = _LinuxEdgeResizeFilter(window)
@@ -208,7 +210,7 @@ class _TopStrip(QWidget):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 — Qt override
         """Moves the Express window when its title strip is dragged."""
-        if event.button() == Qt.MouseButton.LeftButton:
+        if sys.platform != "win32" and event.button() == Qt.MouseButton.LeftButton:
             if self._linux_drag is not None:
                 self._linux_drag.begin_title_drag(event.globalPosition().toPoint())
             else:

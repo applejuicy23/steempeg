@@ -33,6 +33,7 @@ from steempeg.ui.window_chrome import (
     _LinuxEdgeResizeFilter,
     _TrafficLight,
     _linux_prefer_manual_resize,
+    install_windows_title_drag,
 )
 
 _CARD_RADIUS_PX = 10
@@ -55,6 +56,7 @@ class _DialogTitleBar(QWidget):
     ):
         super().__init__(parent)
         self._dialog = dialog
+        install_windows_title_drag(self, dialog)
         self._drag_offset: QPoint | None = None
         self._linux_drag = None
         if sys.platform.startswith("linux") and _linux_prefer_manual_resize():
@@ -204,7 +206,7 @@ class _DialogTitleBar(QWidget):
 
     # --- Drag the frameless dialog by its title bar -----------------------
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
+        if sys.platform != "win32" and event.button() == Qt.MouseButton.LeftButton:
             self._drag_offset = None
             if self._linux_drag is not None:
                 self._linux_drag.begin_title_drag(event.globalPosition().toPoint())
