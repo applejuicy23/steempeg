@@ -14,17 +14,18 @@ from PySide6.QtWidgets import (
 
 from steempeg.ui import design_tokens as tok
 from steempeg.ui import ui_theme as ut
-from steempeg.services.release_catalog import REPO
+from steempeg.services.release_catalog import HEADERS, REPO
 from steempeg.infra.paths import get_resource_path
 from steempeg.ui.icon_utils import app_logo_pixmap
 from steempeg.ui.pro_appearance import accent_qcolor, visible_accent
 from steempeg.ui.widgets.dialog_chrome import SteempegDialog
 
 
-def request_release_json(parent, url: str, callback, *, limit: int) -> None:
+def request_release_json(parent, url: str, callback, *, limit: int, on_failure=None) -> None:
     """Fetch a bounded JSON document off the UI's critical path using Qt networking."""
     manager = QNetworkAccessManager(parent)
     request = QNetworkRequest(QUrl(url))
+    request.setRawHeader(b"User-Agent", HEADERS["User-Agent"].encode("ascii"))
     request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
                          QNetworkRequest.RedirectPolicy.SameOriginRedirectPolicy)
     reply = manager.get(request)
@@ -46,8 +47,12 @@ def request_release_json(parent, url: str, callback, *, limit: int) -> None:
                     try:
                         payload = json.loads(data)
                     except (ValueError, UnicodeError, RecursionError):
+                        pass
+                    else:
+                        callback(payload)
                         return
-                    callback(payload)
+            if on_failure is not None:
+                on_failure()
         finally:
             manager.deleteLater()
 

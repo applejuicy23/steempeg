@@ -506,7 +506,7 @@ class UpdaterMixin:
     def show_update_success(self, old_version, backup_folder):
         """Show highlights for the installed release and offer access to its backup."""
         from PySide6.QtWidgets import QHBoxLayout
-        from steempeg.services.release_catalog import CHANGELOG_RELEASES_URL, REPO, load_releases_cache
+        from steempeg.services.release_catalog import API_BASE, CHANGELOG_RELEASES_URL, REPO, load_releases_cache
         from steempeg.services.release_notices import release_key
         from steempeg.ui.release_communication import (
             WhatsNewDialog, release_button, request_release_json,
@@ -522,22 +522,34 @@ class UpdaterMixin:
         if entry is not None and entry.body.strip():
             dialog.set_notes(entry.body, published_at=entry.published_at)
         else:
+            def set_release_notes(row):
+                if (not isinstance(row, dict) or row.get("draft")
+                        or release_key(row.get("tag_name")) != version):
+                    return False
+                body = row.get("body")
+                if not isinstance(body, str) or not body.strip():
+                    return False
+                published_at = row.get("published_at")
+                dialog.set_notes(
+                    body, published_at=published_at if isinstance(published_at, str) else "",
+                )
+                return True
+
+            def load_github_notes():
+                request_release_json(
+                    dialog, f"{API_BASE}/tags/v{APP_VERSION_STR}", set_release_notes,
+                    limit=4 * 1024 * 1024,
+                )
+
             def find_notes(payload):
                 rows = payload.get("releases") if isinstance(payload, dict) else payload
-                if not isinstance(rows, list):
-                    return
-                for row in rows:
-                    if not isinstance(row, dict) or row.get("draft"):
-                        continue
-                    if release_key(row.get("tag_name")) == version and isinstance(row.get("body"), str):
-                        published_at = row.get("published_at")
-                        dialog.set_notes(
-                            row["body"],
-                            published_at=published_at if isinstance(published_at, str) else "",
-                        )
-                        break
+                if not isinstance(rows, list) or not any(set_release_notes(row) for row in rows):
+                    load_github_notes()
 
-            request_release_json(dialog, CHANGELOG_RELEASES_URL, find_notes, limit=4 * 1024 * 1024)
+            request_release_json(
+                dialog, CHANGELOG_RELEASES_URL, find_notes, limit=4 * 1024 * 1024,
+                on_failure=load_github_notes,
+            )
 
         backup_path = None
         if backup_folder and backup_folder != "None":
