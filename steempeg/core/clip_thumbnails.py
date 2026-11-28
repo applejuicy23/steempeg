@@ -6,8 +6,12 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
+import time
+from threading import Event
 
 from steempeg.core.dash import discovery, repair
+from steempeg.core.rendered_media import resolve_ffmpeg_exe
 from steempeg.infra.logging import ffmpeg_cli_loglevel
 
 _THUMB_NAMES = ("thumbnail.jpg", "thumbnail.jpeg", "thumbnail.png")
@@ -162,9 +166,11 @@ def _find_poster_mpd(clip_path: str) -> str:
     return ""
 
 
-def extract_clip_poster_frame(clip_path: str, cache_dir: str) -> str:
+def extract_clip_poster_frame(
+    clip_path: str, cache_dir: str, *, cancelled: Event | None = None,
+) -> str:
     """Generate a cached JPEG poster from the clip manifest via ffmpeg."""
-    if not clip_path or not cache_dir:
+    if not clip_path or not cache_dir or (cancelled is not None and cancelled.is_set()):
         return ""
 
     out_path = clip_poster_cache_path(cache_dir, clip_path)
@@ -175,38 +181,56 @@ def extract_clip_poster_frame(clip_path: str, cache_dir: str) -> str:
     if not mpd_path or not os.path.isfile(mpd_path):
         return ""
 
-    for seek in ("1", "0"):
-        try:
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-hide_banner",
-                    "-loglevel",
-                    ffmpeg_cli_loglevel(),
-                    "-ss",
-                    seek,
-                    "-i",
-                    mpd_path,
-                    "-frames:v",
-                    "1",
-                    "-q:v",
-                    "3",
-                    out_path,
-                ],
-                check=True,
-                timeout=25,
-                creationflags=_NO_WINDOW,
-            )
-            if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
-                return out_path
-        except (OSError, subprocess.SubprocessError) as exc:
-            logging.debug(
-                "Clip poster extract failed for %s (seek=%ss): %s",
-                clip_path,
+    fd, partial = tempfile.mkstemp(suffix=".jpg", dir=os.path.dirname(out_path))
+    os.close(fd)
+    try:
+        for seek in ("1", "0"):
+            if cancelled is not None and cancelled.is_set():
+                return ""
+            command = [
+                resolve_ffmpeg_exe(),
+                "-nostdin",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                ffmpeg_cli_loglevel(),
+                "-ss",
                 seek,
-                exc,
-            )
+            ]
+            if cancelled is not None:
+                command.extend(("-threads", "1"))
+            command.extend(("-i", mpd_path, "-frames:v", "1", "-q:v", "3", partial))
+            try:
+                if cancelled is None:
+                    subprocess.run(command, check=True, timeout=25, creationflags=_NO_WINDOW)
+                else:
+                    with subprocess.Popen(command, creationflags=_NO_WINDOW) as process:
+                        deadline = time.monotonic() + 25
+                        while process.poll() is None:
+                            if cancelled.wait(.05):
+                                process.kill()
+                                return ""
+                            if time.monotonic() >= deadline:
+                                process.kill()
+                                raise subprocess.TimeoutExpired(command, 25)
+                        if process.returncode:
+                            raise subprocess.CalledProcessError(process.returncode, command)
+                    if cancelled.is_set():
+                        return ""
+                if os.path.getsize(partial) > 0:
+                    os.replace(partial, out_path)
+                    return out_path
+            except (OSError, subprocess.SubprocessError) as exc:
+                with open(partial, "wb"):
+                    pass
+                logging.debug(
+                    "Clip poster extract failed for %s (seek=%ss): %s", clip_path, seek, exc
+                )
+    finally:
+        try:
+            os.unlink(partial)
+        except OSError:
+            pass
     return ""
 
 
