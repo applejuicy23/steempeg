@@ -172,19 +172,16 @@ class UpdaterMixin:
 
     def check_for_updates(self):
         """Open the Update Center to browse, install, or restore releases."""
+        if getattr(self, "_active_update_center", None) is not None:
+            return
         logging.info("--- UPDATER: Opening Update Center ---")
         tb = getattr(getattr(self, "ui", None), "title_bar", None)
         spin = getattr(tb, "btn_check_updates", None) if tb is not None else None
-        # Prefer live render status over the update-check busy strip.
-        rendering = bool(getattr(self, "_is_rendering", False))
         try:
             if spin is not None and hasattr(spin, "set_busy"):
                 spin.set_busy(True)
-            if not rendering:
-                # Spinning purple update arrows (badge-sized) while the label
-                # shows "Checking for updates..." — suppress queue badge like Loading.
-                self._update_check_busy = True
-            self.set_status("Checking for updates...")
+            self._update_check_busy = not self._clips_loading_for_update_check()
+            self._show_update_check_status()
             self._open_update_center()
         except Exception as e:
             logging.error(f"UPDATER: Critical exception: {e}")
@@ -194,10 +191,32 @@ class UpdaterMixin:
                 spin.set_busy(False)
             if tb is not None and hasattr(tb, "clear_shell_tool_hover"):
                 tb.clear_shell_tool_hover()
-            if not rendering:
-                self._update_check_busy = False
+            self._update_check_busy = False
+            if not getattr(self, "_is_rendering", False):
                 self.set_status("Ready")
             logging.info("--- UPDATER: check_for_updates finished ---")
+
+    def _clips_loading_for_update_check(self) -> bool:
+        return bool(
+            getattr(self, "_clips_scan_active", False)
+            or getattr(self, "_progressive_clips_worker", None) is not None
+        )
+
+    def _show_update_check_status(self) -> None:
+        if self._update_check_busy and not (
+            getattr(self, "_is_rendering", False)
+            or self._clips_loading_for_update_check()
+            or getattr(self, "_rendered_scan_active", False)
+        ):
+            self.set_status("Checking for updates…")
+
+    def _resume_update_center_after_clip_scan(self) -> None:
+        dialog = getattr(self, "_active_update_center", None)
+        if dialog is None or self._clips_loading_for_update_check():
+            return
+        self._update_check_busy = True
+        dialog.start_release_check()
+        self._show_update_check_status()
 
     def schedule_silent_update_check(self, delay_ms: int = 2500) -> None:
         """Defer a quiet catalog check so the title-bar badge can appear."""
@@ -356,6 +375,7 @@ class UpdaterMixin:
                 bg_color=theme["app_bg"],
                 settings_host=self,
                 keep_prefs=keep_prefs,
+                defer_fetch=self._clips_loading_for_update_check(),
             )
             dlg.install_requested.connect(self._install_release_entry)
             dlg.restore_requested.connect(self._restore_local_backup)
@@ -375,7 +395,11 @@ class UpdaterMixin:
                 reopen_after_limit = limit_dlg.timer_completed
 
             dlg.rate_limited.connect(_on_rate_limited)
-            dlg.exec()
+            self._active_update_center = dlg
+            try:
+                dlg.exec()
+            finally:
+                self._active_update_center = None
 
             if not reopen_after_limit:
                 break

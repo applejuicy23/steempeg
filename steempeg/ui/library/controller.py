@@ -5293,6 +5293,10 @@ class LibraryMixin:
         self.sync_clip_card_edge_roles()
         return applied
 
+    def _notify_update_center_library_ready(self) -> None:
+        if getattr(self, "_active_update_center", None) is not None:
+            QTimer.singleShot(0, self.ui, self._resume_update_center_after_clip_scan)
+
     def _sync_library_scan_interaction_lock(self, *, busy: bool) -> None:
         """Roskomnadzor mode: while clips are loading, freeze Queue + Clips Manager."""
         enabled = not busy
@@ -5342,6 +5346,7 @@ class LibraryMixin:
                 pass
         if not busy:
             self._schedule_filter_menu_prepare()
+            self._notify_update_center_library_ready()
         if busy:
             for attr in ("filter_menu", "rendered_filter_menu"):
                 menu = getattr(self, attr, None)
@@ -6047,6 +6052,7 @@ class LibraryMixin:
             self._clip_health_cache.update(worker._health_cache)
             self._save_clip_health_cache()
         self._progressive_clips_worker = None
+        self._notify_update_center_library_ready()
         picker = getattr(self, "folder_picker", None)
         if picker is not None:
             picker.set_busy(False)
@@ -6117,6 +6123,7 @@ class LibraryMixin:
         if getattr(getattr(self, "_startup_measurement", None), "result", True) is None:
             self._startup_metrics_failed = True
         self._progressive_clips_worker = None
+        self._notify_update_center_library_ready()
         picker = getattr(self, "folder_picker", None)
         if picker is not None and hasattr(picker, "set_busy"):
             try:

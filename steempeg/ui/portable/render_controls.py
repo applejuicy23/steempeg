@@ -416,14 +416,17 @@ class PortableRenderControlStrip(QFrame):
         # Update-check owns spinning arrows; library scan owns the wave dots.
         # Queue-first Ready uses the numbered badge — don't flatten to a plain dot.
         app = self._app
-        if getattr(app, "_update_check_busy", False):
-            if hasattr(app, "_paint_status_dot_update_spin"):
-                app._paint_status_dot_update_spin(color)
-        elif (
+        if (
             getattr(app, "_clips_scan_active", False)
             or getattr(app, "_rendered_scan_active", False)
         ) and hasattr(app, "_paint_status_dot_loading_wave"):
             app._paint_status_dot_loading_wave(color)
+        elif (
+            getattr(app, "_update_check_busy", False)
+            and not getattr(app, "_is_rendering", False)
+            and hasattr(app, "_paint_status_dot_update_spin")
+        ):
+            app._paint_status_dot_update_spin(color)
         elif (
             state in ("ready", "success")
             and not getattr(app, "_is_rendering", False)

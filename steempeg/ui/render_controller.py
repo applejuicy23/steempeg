@@ -890,8 +890,6 @@ class RenderMixin:
             return
         if getattr(self, "_rendered_scan_active", False) and scan_phase is None and state == "ready":
             return
-        if getattr(self, "_update_check_busy", False) and scan_phase is None and state == "ready":
-            return
         # While Steam icons/names refresh after Full (or Refresh ▾), ignore stray Ready.
         if (
             getattr(self, "_steam_meta_refresh_active", False)
@@ -907,6 +905,8 @@ class RenderMixin:
             and getattr(self, "_is_rendering", False)
         ):
             return
+        if getattr(self, "_update_check_busy", False) and scan_phase is None and state == "ready":
+            text, state = "Checking for updates…", "busy"
 
         # Queue owns the idle Ready cluster: numbered coloured badge, not plain green.
         # Digit = next-to-render only (never the selected clip).
@@ -968,11 +968,14 @@ class RenderMixin:
             or getattr(self, "_clips_scan_active", False)
             or getattr(self, "_rendered_scan_active", False)
         )
-        suppress_queue_badge = (
-            library_scan_busy or getattr(self, "_update_check_busy", False)
+        update_check_busy = (
+            getattr(self, "_update_check_busy", False)
+            and not library_scan_busy
+            and not getattr(self, "_is_rendering", False)
         )
+        suppress_queue_badge = library_scan_busy or update_check_busy
         self._status_indicator_state = state
-        if getattr(self, "_update_check_busy", False):
+        if update_check_busy:
             self._paint_status_dot_update_spin(color)
         elif library_scan_busy:
             self._paint_status_dot_loading_wave(color)

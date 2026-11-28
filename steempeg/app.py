@@ -6449,17 +6449,19 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             icon.setFixedSize(icon_sz, icon_sz)
         dot = getattr(self, "status_dot", None)
         if dot is not None:
-            if getattr(self, "_update_check_busy", False) and hasattr(
-                self, "_paint_status_dot_update_spin"
-            ):
-                self._paint_status_dot_update_spin(
-                    getattr(self, "_status_indicator_color", "#a871ff")
-                )
-            elif (
+            if (
                 getattr(self, "_clips_scan_active", False)
                 or getattr(self, "_rendered_scan_active", False)
             ) and hasattr(self, "_paint_status_dot_loading_wave"):
                 self._paint_status_dot_loading_wave(
+                    getattr(self, "_status_indicator_color", "#a871ff")
+                )
+            elif (
+                getattr(self, "_update_check_busy", False)
+                and not getattr(self, "_is_rendering", False)
+                and hasattr(self, "_paint_status_dot_update_spin")
+            ):
+                self._paint_status_dot_update_spin(
                     getattr(self, "_status_indicator_color", "#a871ff")
                 )
             elif (

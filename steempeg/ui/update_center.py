@@ -750,6 +750,7 @@ class UpdateCenterDialog(SteempegDialog):
         bg_color: str | None = None,
         settings_host=None,
         keep_prefs: dict[str, bool] | None = None,
+        defer_fetch: bool = False,
     ):
         super().__init__("Update Center", parent, bar_color=bar_color, bg_color=bg_color)
 
@@ -772,8 +773,9 @@ class UpdateCenterDialog(SteempegDialog):
         self._group_widgets: list[_PatchGroupWidget] = []
         self._notes_image_loader: _ReleaseNotesImageLoader | None = None
         self._refreshing_catalog = False
+        self._catalog_fetch_finished = False
         self._initial_keep_prefs = keep_prefs
-        self._hold_hidden_until_catalog = not bool(load_releases_cache())
+        self._hold_hidden_until_catalog = not defer_fetch and not bool(load_releases_cache())
 
         self._apply_dialog_extras_styles()
 
@@ -820,7 +822,8 @@ class UpdateCenterDialog(SteempegDialog):
         blurb.setStyleSheet(tok.STYLE_PANEL_SUBTITLE)
         left.addWidget(blurb)
 
-        self._status_label = QLabel("Loading releases…")
+        self._status_label = QLabel("Waiting for clips to finish loading…" if defer_fetch else "")
+        self._status_label.setWordWrap(True)
         self._status_label.setStyleSheet(f"color: {tok.TEXT_MUTED}; font-size: 11px;")
         left.addWidget(self._status_label)
 
@@ -1074,7 +1077,8 @@ class UpdateCenterDialog(SteempegDialog):
         right.addLayout(actions)
 
         self._refresh_theme_surfaces()
-        self._start_fetch()
+        if not defer_fetch:
+            self.start_release_check()
 
     def _prepare_geometry_before_map(self) -> None:
         """Re-apply capped size + parent center before DWM maps the shell."""
@@ -1148,7 +1152,10 @@ class UpdateCenterDialog(SteempegDialog):
             self.raise_()
             self.activateWindow()
 
-    def _start_fetch(self):
+    def start_release_check(self) -> None:
+        if self._fetch_thread is not None:
+            return
+        self._status_label.setText("Checking for updates…")
         QTimer.singleShot(0, self._show_cached_catalog)
         self._fetch_thread = _ReleaseFetchThread(self)
         self._fetch_thread.finished_ok.connect(self._on_fetch_ok)
@@ -1157,16 +1164,19 @@ class UpdateCenterDialog(SteempegDialog):
         self._fetch_thread.start()
 
     def _show_cached_catalog(self) -> None:
+        if self._catalog_fetch_finished:
+            return
         cached = load_releases_cache()
         if not cached:
             return
         self._refreshing_catalog = True
         self._on_releases_loaded(cached, from_cache=True)
         self._reveal_catalog_shell()
-        self._status_label.setText("Refreshing release list…")
+        self._status_label.setText("Checking for updates…")
         self._status_label.setStyleSheet(f"color: {tok.TEXT_MUTED}; font-size: 11px;")
 
     def _on_fetch_ok(self, releases: list):
+        self._catalog_fetch_finished = True
         self._refreshing_catalog = False
         self._on_releases_loaded(releases, from_cache=False)
         self._reveal_catalog_shell()
@@ -1271,6 +1281,7 @@ class UpdateCenterDialog(SteempegDialog):
         self._list_host.updateGeometry()
 
     def _on_fetch_error(self, message: str):
+        self._catalog_fetch_finished = True
         self._refreshing_catalog = False
         if self._releases:
             self._status_label.setText("Could not refresh. Showing cached releases.")
@@ -1281,6 +1292,7 @@ class UpdateCenterDialog(SteempegDialog):
         self._reveal_catalog_shell()
 
     def _on_fetch_rate_limited(self, info: RateLimitInfo):
+        self._catalog_fetch_finished = True
         self._refreshing_catalog = False
         has_cached = bool(self._releases) or not self._hold_hidden_until_catalog
         if has_cached:
