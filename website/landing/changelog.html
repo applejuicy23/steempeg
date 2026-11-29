@@ -291,6 +291,16 @@
       if (payload) renderNotes(payload);
     }
 
+    async function fetchNotes(url, row, cache) {
+      const response = await fetch(url, { cache });
+      if (!response.ok) throw new Error(`${response.status} ${url}`);
+      const payload = await response.json();
+      if (payload?.tag !== row.tag || !payload.sections) {
+        throw new Error(`Unexpected changelog data from ${url}`);
+      }
+      return payload;
+    }
+
     function openVersion(row) {
       state.openTag = row.tag;
       history.replaceState(null, "", "#v" + row.version);
@@ -304,10 +314,11 @@
       waiting.className = "cl-status";
       waiting.textContent = "Loading notes…";
       notesEl.appendChild(waiting);
-      fetch("changelog/" + row.file, { cache: "no-cache" })
-        .then(function (response) {
-          if (!response.ok) throw new Error(String(response.status));
-          return response.json();
+      fetchNotes("changelog/" + row.file, row, "no-cache")
+        .catch(function (error) {
+          if (state.openTag !== row.tag) throw error;
+          const fallback = "changelog/" + row.file.replace(/\.json$/, "/notes.json");
+          return fetchNotes(fallback, row, "reload");
         })
         .then(function (payload) {
           if (state.openTag === row.tag) renderNotes(payload);

@@ -308,10 +308,12 @@ def build_version(
         payload["major"] = major
         if major_detail:
             payload["major_detail"] = major_detail
-    (out_dir / f"{label}.json").write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    notes = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    (out_dir / f"{label}.json").write_text(notes, encoding="utf-8")
+    # Alternate URL for browsers that fail to fetch the primary notes file.
+    fallback_dir = out_dir / label
+    fallback_dir.mkdir(exist_ok=True)
+    (fallback_dir / "notes.json").write_text(notes, encoding="utf-8")
     counts = _counts(sections)
     return {
         "version": payload["version"],
