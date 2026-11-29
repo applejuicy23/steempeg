@@ -173,7 +173,13 @@
   color: var(--accent);
 }
 
-.cl-section ul {
+.cl-section h4 {
+  margin: 1rem 0 0.4rem;
+  font-size: 1rem;
+}
+
+.cl-section ul,
+.cl-section ol {
   margin: 0;
   padding-left: 1.15rem;
 }

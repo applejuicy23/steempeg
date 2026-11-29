@@ -168,7 +168,7 @@
 
     function sectionNames() {
       if (state.filter === "all" || state.filter === "major") {
-        return ["new", "improvements", "fixes", "other"];
+        return ["intro", "new", "improvements", "fixes", "other"];
       }
       return [state.filter];
     }
@@ -239,17 +239,43 @@
         shown += 1;
         const block = document.createElement("section");
         block.className = "cl-section";
-        const title = document.createElement("h3");
-        title.textContent = SECTION_TITLES[name] || name;
-        const list = document.createElement("ul");
+        if (SECTION_TITLES[name]) {
+          const title = document.createElement("h3");
+          title.textContent = SECTION_TITLES[name];
+          block.appendChild(title);
+        }
+        let group = "";
+        let list = null;
         items.forEach(function (item) {
-          const li = document.createElement("li");
-          li.textContent = item.text || "";
-          addShots(li, item.images || []);
-          if (!item.text && (item.images || []).length) li.textContent = "";
-          list.appendChild(li);
+          if ((item.heading || "") !== group) {
+            group = item.heading || "";
+            list = null;
+            if (group) {
+              const subtitle = document.createElement("h4");
+              subtitle.textContent = group;
+              block.appendChild(subtitle);
+            }
+          }
+          if (item.kind === "paragraph") {
+            list = null;
+            if (item.text) {
+              const paragraph = document.createElement("p");
+              paragraph.textContent = item.text;
+              block.appendChild(paragraph);
+            }
+            addShots(block, item.images);
+            return;
+          }
+          const listTag = item.kind === "numbered" ? "ol" : "ul";
+          if (!list || list.localName !== listTag) {
+            list = document.createElement(listTag);
+            block.appendChild(list);
+          }
+          const entry = document.createElement("li");
+          entry.textContent = item.text || "";
+          addShots(entry, item.images);
+          list.appendChild(entry);
         });
-        block.append(title, list);
         notesEl.appendChild(block);
       });
       if (!shown) {
@@ -278,22 +304,29 @@
       waiting.className = "cl-status";
       waiting.textContent = "Loading notes…";
       notesEl.appendChild(waiting);
-      fetch("changelog/" + row.file)
+      fetch("changelog/" + row.file, { cache: "no-cache" })
         .then(function (response) {
           if (!response.ok) throw new Error(String(response.status));
           return response.json();
         })
         .then(function (payload) {
-          state.notes.set(row.tag, payload);
           if (state.openTag === row.tag) renderNotes(payload);
+          state.notes.set(row.tag, payload);
         })
-        .catch(function () {
+        .catch(function (error) {
+          console.warn("Could not load changelog for", row.tag, error);
           if (state.openTag !== row.tag) return;
           notesEl.replaceChildren();
           const failed = document.createElement("p");
           failed.className = "cl-status";
           failed.textContent = "Could not load this version.";
           notesEl.appendChild(failed);
+          if (row.html_url) {
+            const link = document.createElement("a");
+            link.href = row.html_url;
+            link.textContent = "View release on GitHub";
+            failed.append(" ", link);
+          }
         });
     }
 
@@ -302,7 +335,7 @@
     });
 
     renderFilters();
-    fetch("changelog/index.json")
+    fetch("changelog/index.json", { cache: "no-cache" })
       .then(function (response) {
         if (!response.ok) throw new Error(String(response.status));
         return response.json();

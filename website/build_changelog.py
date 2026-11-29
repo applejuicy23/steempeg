@@ -28,9 +28,11 @@ API_URL = f"https://api.github.com/repos/{REPO}/releases"
 BUCKETS = ("new", "improvements", "fixes")
 
 # Emoji may sit outside the bold markers: ``📝 **BUGFIXES:**``.
-_HEADING_BOLD_RE = re.compile(r"^(?:[^\w*]+\s*)?\*\*(.+?)\*\*:?\s*$")
-_HEADING_HASH_RE = re.compile(r"^#{1,3}\s+(.+?)\s*$")
-_BULLET_RE = re.compile(r"^[-*•]\s+(.+)$")
+_HEADING_BOLD_RE = re.compile(r"^(?:[^\w*]+\s*)?\*\*([^*]+)\*\*:?\s*$")
+_HEADING_HASH_RE = re.compile(r"^(#{1,6})\s+(.+?)(?:\s+#+)?$")
+_BULLET_RE = re.compile(r"^(?:[-+*•]|\d+[.)])\s+(.+)$")
+_RULE_RE = re.compile(r"^(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$")
+_OTHER_HEADING_RE = re.compile(r"^(?:known issues?|known limitations?|notes?|updating|installation)\b", re.I)
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 _HTML_IMAGE_RE = re.compile(
     r"<img\b[^>]*\bsrc=[\"']([^\"']+)[\"'][^>]*>",
@@ -42,25 +44,31 @@ _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 
 def classify_section(heading: str) -> str:
     """Map a release heading onto new, improvements, fixes, or other."""
-    text = heading.lower()
-    if "new feature" in text or text.startswith("new") or "🚀" in heading:
+    text = re.sub(r"^[^\w]+", "", heading).casefold()
+    if text in {"new", "new features", "features"}:
         return "new"
-    if any(word in text for word in ("fix", "bug")) or "📝" in heading:
+    if re.fullmatch(
+        r"(?:(?:other updates (?:&|and)|critical) )?"
+        r"(?:fixes|bug ?fixes|hotfixes|bugs(?: \[fixed\])?)"
+        r"(?: (?:&|and) system improvements)?",
+        text,
+    ):
         return "fixes"
-    if "improv" in text or "✨" in heading:
+    if re.fullmatch(r"(?:(?:player (?:&|and) ui|performance and) )?improvements", text):
         return "improvements"
     return "other"
 
 
-def _heading_of(line: str) -> str | None:
-    """Return the heading text when ``line`` is a section title."""
-    bold = _HEADING_BOLD_RE.match(line)
-    if bold:
-        return bold.group(1).strip().rstrip(":").strip()
+def _heading_of(line: str) -> tuple[str, int | None] | None:
+    """Return the heading text and its Markdown level, if present."""
     hashed = _HEADING_HASH_RE.match(line)
-    if hashed:
-        return hashed.group(1).strip().rstrip(":").strip()
-    return None
+    title = hashed.group(2) if hashed else line
+    bold = _HEADING_BOLD_RE.match(title)
+    if bold:
+        title = bold.group(1)
+    elif not hashed:
+        return None
+    return title.rstrip(":").strip(), len(hashed.group(1)) if hashed else None
 
 
 def _images_in(line: str) -> list[str]:
@@ -80,11 +88,14 @@ def _plain_text(line: str) -> str:
 def parse_release_notes(body: str) -> dict[str, list[dict]]:
     """Split a GitHub release body into filter buckets.
 
-    Each item is ``{"text": str, "images": [urls]}``. A picture that sits on
-    its own line belongs to the bullet above it.
+    Items can carry a subgroup heading. Standalone paragraphs and numbered
+    instructions stay in the notes without inflating the category counts.
     """
-    sections: dict[str, list[dict]] = {name: [] for name in (*BUCKETS, "other")}
-    current = "other"
+    sections = _empty_sections()
+    current = "intro"
+    group = ""
+    category_level: int | None = None
+    blank = True
     item: dict | None = None
 
     def flush() -> None:
@@ -94,42 +105,69 @@ def parse_release_notes(body: str) -> dict[str, list[dict]]:
         text = str(item.get("text") or "").strip()
         images = [url for url in item.get("images") or [] if url]
         if text or images:
-            sections[current].append({"text": text, "images": images})
+            item.update(text=text, images=images)
+            if group:
+                item["heading"] = group
+            sections[current].append(item)
         item = None
 
     for raw in (body or "").splitlines():
         line = raw.strip()
-        if not line or set(line) <= {"-", "*"}:
+        if not line:
+            blank = True
+            continue
+        if _RULE_RE.fullmatch(line):
+            flush()
+            current, group, category_level = "other", "", None
+            blank = True
             continue
         lowered = line.lower()
         if lowered.startswith("**full changelog") or lowered.startswith("full changelog"):
             continue
-        heading = _heading_of(line)
+        bullet = _BULLET_RE.match(line)
+        heading = None if bullet else _heading_of(line)
         if heading is not None:
             flush()
-            current = classify_section(heading)
+            title, level = heading
+            bucket = classify_section(title)
+            nested = level is not None and category_level is not None and level > category_level
+            if bucket != "other" and not nested:
+                current, group, category_level = bucket, "", level
+            else:
+                top_level = level is not None and category_level is not None and not nested
+                if top_level or (not nested and _OTHER_HEADING_RE.match(title)):
+                    current, category_level = "other", None
+                group = title
+            blank = True
             continue
         images = _images_in(line)
-        text = _plain_text(line)
-        bullet = _BULLET_RE.match(text)
         if bullet:
             flush()
-            item = {"text": bullet.group(1).strip(), "images": images}
+            kind = "numbered" if line[0].isdigit() else "bullet"
+            item = {"text": _plain_text(bullet.group(1)), "images": images, "kind": kind}
+            blank = False
             continue
+        text = _plain_text(line)
         if images and not text:
             if item is None:
-                item = {"text": "", "images": []}
+                item = {"text": "", "images": [], "kind": "paragraph"}
             item["images"].extend(images)
             continue
-        if item is not None and text:
+        if not text:
+            continue
+        if item is not None and (not blank or raw[:1].isspace()):
             item["text"] = f"{item['text']} {text}".strip()
             item["images"].extend(images)
+        else:
+            flush()
+            item = {"text": text, "images": images, "kind": "paragraph"}
+        blank = False
     flush()
     return sections
 
 
 def _empty_sections() -> dict[str, list[dict]]:
-    return {name: [] for name in (*BUCKETS, "other")}
+    return {name: [] for name in ("intro", *BUCKETS, "other")}
 
 
 def _merge_sections(base: dict[str, list[dict]], extra: dict[str, list[dict]]) -> dict[str, list[dict]]:
@@ -176,7 +214,7 @@ def _rewrite_overlay_images(
                 local = (version_dir / url).resolve()
                 if local.is_file():
                     images.append(f"{public_prefix}/{local.name}")
-            rewritten[name].append({"text": item.get("text") or "", "images": images})
+            rewritten[name].append({**item, "images": images})
     return rewritten
 
 
@@ -192,7 +230,10 @@ def _copy_overlay_images(version_dir: Path, dest_dir: Path) -> None:
 
 
 def _counts(sections: dict[str, list[dict]]) -> dict[str, int]:
-    return {name: len(sections.get(name) or []) for name in BUCKETS}
+    return {
+        name: sum(item.get("kind") == "bullet" for item in sections.get(name, []))
+        for name in BUCKETS
+    }
 
 
 def load_majors(overlay_root: Path) -> dict[str, tuple[str, str]]:
@@ -277,6 +318,7 @@ def build_version(
         "tag": tag,
         "title": name,
         "date": payload["date"],
+        "html_url": payload["html_url"],
         "counts": counts,
         "major": major,
         "major_detail": major_detail,
