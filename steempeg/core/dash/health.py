@@ -110,6 +110,19 @@ def _segment_start_seconds(folder: str, stream_idx: int, chunk_num: int) -> Opti
     return base / media_ts
 
 
+def initial_decode_timeline_jump(folder: str, video_chunks=None) -> float | None:
+    """Return the abnormally large DTS gap between the first two Steam fragments."""
+    if video_chunks is None:
+        video_chunks = _stream_chunk_numbers(folder, 0)
+    if len(video_chunks) < 2:
+        return None
+    first = _segment_start_seconds(folder, 0, video_chunks[0])
+    second = _segment_start_seconds(folder, 0, video_chunks[1])
+    if first is not None and second is not None and second - first > _TIMELINE_JUMP_WARN_SEC:
+        return second - first
+    return None
+
+
 def _ffprobe_opens(mpd_path: str, timeout: float = 6.0) -> Optional[bool]:
     """Asks ffprobe whether the manifest opens; None when ffprobe itself could not run."""
     try:
@@ -205,13 +218,9 @@ def assess_segment_folder(
                     f"(video ~{v_start:.1f}s, audio ~{a_start:.1f}s)"
                 )
 
-    if len(v_nums) >= 2:
-        t0 = _segment_start_seconds(folder, 0, v_nums[0])
-        t1 = _segment_start_seconds(folder, 0, v_nums[1])
-        if t0 is not None and t1 is not None:
-            jump = t1 - t0
-            if jump > _TIMELINE_JUMP_WARN_SEC:
-                issues.append(f"Corrupt decode timeline jump: {jump:.0f}s between first fragments")
+    jump = initial_decode_timeline_jump(folder, v_nums)
+    if jump is not None:
+        issues.append(f"Corrupt decode timeline jump: {jump:.0f}s between first fragments")
 
     needs_probe = (
         mpd_kind == "recovered"

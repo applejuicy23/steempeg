@@ -420,7 +420,14 @@ def render_status_circle_frame(
     painter.setBrush(QColor(color))
     painter.drawEllipse(QPointF(), radius, radius)
 
-    if state == "paused":
+    if state == "fixing":
+        painter.setPen(QPen(Qt.GlobalColor.black, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(-5.3, 5.3), QPointF(0.8, -0.8))
+        jaws = QPainterPath(QPointF(1.0, -5.7))
+        jaws.cubicTo(-1.4, -3.7, -1.0, -1.2, 0.9, 0.5)
+        jaws.cubicTo(2.6, 2.1, 5.1, 1.1, 5.9, -1.1)
+        painter.drawPath(jaws)
+    elif state == "paused":
         painter.setBrush(QColor("#1a1a1a"))
         for x in (-4.0, 1.0):
             painter.drawRoundedRect(QRectF(x, -5.0, 3.0, 10.0), 1.5, 1.5)

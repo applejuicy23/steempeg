@@ -882,6 +882,8 @@ class RenderMixin:
         """Update the macOS-style status dot, label, progress bar and percent label."""
         if not hasattr(self.ui, 'label_status'):
             return
+        if state == "rendering" and re.match(r"^(?:\(\d+/\d+\) )?Fixing ", str(text)):
+            state = "fixing"
         if state != "accent":
             self._cancel_transient_status_timer()
         # While the library scan is running, ignore unrelated "Ready" updates that
@@ -922,6 +924,7 @@ class RenderMixin:
             "ready": "#4CAF50",
             "preparing": "#a970ff",
             "rendering": STATUS_COLORS[JobStatus.RENDERING],
+            "fixing": STATUS_COLORS[JobStatus.RENDERING],
             "busy": "#a871ff",
             "paused": "#ffcc00",
             "error": "#ff4444",
@@ -940,7 +943,7 @@ class RenderMixin:
             job = self._dash_ready_queue_job()
             if job is not None:
                 queue_index = int(getattr(job, "queue_index", 0) or 0) or None
-                if state in ("rendering", "busy") and job.status == JobStatus.RENDERING:
+                if state in ("rendering", "fixing", "busy") and job.status == JobStatus.RENDERING:
                     color = render_status_color(JobStatus.RENDERING)
                 elif state == "error":
                     color = render_status_color(JobStatus.ERROR)
@@ -975,7 +978,9 @@ class RenderMixin:
         )
         suppress_queue_badge = library_scan_busy or update_check_busy
         self._status_indicator_state = state
-        if update_check_busy:
+        if state == "fixing":
+            self._paint_status_dot_plain(color)
+        elif update_check_busy:
             self._paint_status_dot_update_spin(color)
         elif library_scan_busy:
             self._paint_status_dot_loading_wave(color)
@@ -1026,7 +1031,7 @@ class RenderMixin:
                     bar.set_progress(0.0)
                 elif state == "busy" and hasattr(bar, "set_scan_bounce"):
                     bar.set_scan_bounce()
-                bar.set_state("ready" if state == "accent" else state)
+                bar.set_state({"accent": "ready", "fixing": "rendering"}.get(state, state))
             else:
                 if percent is not None:
                     bar.setValue(int(percent * 10))
@@ -1037,7 +1042,7 @@ class RenderMixin:
                 bar.setTextVisible(False)
                 chunk = (
                     "qlineargradient(spread:pad, x1:0, y1:0, x2:1, y2:0, stop:0 #6b5a8e, stop:1 #b29ae7)"
-                    if state == "rendering"
+                    if state in ("rendering", "fixing")
                     else color
                 )
                 bar.setStyleSheet(f"""

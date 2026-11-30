@@ -26,6 +26,7 @@ from steempeg.render.gpu_decode import (
     promote_nvdec_command,
 )
 from steempeg.core.dash.mpd import estimate_render_duration_sec
+from steempeg.core.dash.repair import DASH_COPY_TIMESTAMP_FILTER
 
 
 def _popen_cmdline(cmd: str | list[str], *, cwd: str | None, creation_flags: int, priority: str = "normal", **kwargs):
@@ -420,16 +421,81 @@ class RenderThread(QThread):
         try:
             if self._try_smart_trim():
                 return
+            repair_jump = self._original_repair_jump()
+            if repair_jump is not None and self._try_original_repair(repair_jump):
+                return
             try:
-                self._run_export(self.selected_encoder)
+                self._run_export(self.selected_encoder, repair_fallback=repair_jump is not None)
             except _VaapiEncodeFailed as exc:
                 self._check_cancelled()
                 software_encoder = vaapi_software_encoder(self.selected_encoder)
                 logging.warning("VAAPI encode failed; retrying the export with %s. %s", software_encoder, exc)
                 self.progress_signal.emit("Retrying with CPU…")
-                self._run_export(software_encoder)
+                self._run_export(software_encoder, repair_fallback=repair_jump is not None)
         except Exception as exc:
             self.finished_signal.emit(False, str(exc), "")
+
+    def _run_smart_command(self, argv, *, env=None, on_frame=None):
+        if on_frame is not None:
+            argv = [argv[0], "-progress", "pipe:1", "-stats_period", "0.2", "-nostats", *argv[1:]]
+        process = self._start_ffmpeg(
+            argv, cwd=self.save_dir, creation_flags=0x08000000 if sys.platform == "win32" else 0,
+            env=env, has_children=env is not None, can_pause=on_frame is not None,
+        )
+        try:
+            if on_frame is None:
+                output, _ = process.communicate()
+            else:
+                lines = []
+                for line in process.stdout:
+                    key, _, value = line.strip().partition("=")
+                    if key == "frame" and value.isdecimal():
+                        on_frame(int(value))
+                    lines.append(line)
+                output = "".join(lines)
+        finally:
+            self._wait_ffmpeg(process)
+        self._check_cancelled()
+        if process.returncode != 0:
+            raise RuntimeError(output.strip()[-1000:] or f"Process exited with {process.returncode}")
+        return output
+
+    def _original_repair_jump(self) -> float | None:
+        if (
+            (self.trim_start_sec >= 0 and self.trim_duration_sec > 0)
+            or "Original" not in self.quality_text or "Target File" in self.quality_text
+            or "Original" not in self.fps_text or self.audio_only
+            or os.path.splitext(self.output_file)[1].lower() != ".mp4"
+        ):
+            return None
+        from steempeg.core.dash.health import initial_decode_timeline_jump
+
+        for path in self.mpd_paths:
+            if os.path.splitext(path)[1].lower() == ".mpd":
+                jump = initial_decode_timeline_jump(os.path.dirname(path))
+                if jump is not None:
+                    return jump
+        return None
+
+    def _try_original_repair(self, jump: float) -> bool:
+        if len(self.mpd_paths) == 1:
+            from steempeg.render.smart_trim import repair_original_export
+
+            self.progress_signal.emit("Rendering (0.0%)")
+            try:
+                repair_original_export(
+                    self.mpd_paths[0], self.output_file, self.ffmpeg_exe, jump,
+                    mute_audio=self.mute_audio, run=self._run_smart_command,
+                    progress=self.progress_signal.emit, check_cancelled=self._check_cancelled,
+                )
+            except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as exc:
+                self._check_cancelled()
+                logging.warning("Partial repair failed: %s", exc)
+            else:
+                self.finished_signal.emit(True, "", self.output_file)
+                return True
+        self.progress_signal.emit("Partial repair unavailable. Re-encoding the recording…")
+        return False
 
     def _try_smart_trim(self) -> bool:
         script = os.environ.get("STEEMPEG_SMART_TRIM", "").strip()
@@ -445,27 +511,13 @@ class RenderThread(QThread):
 
         from steempeg.render.smart_trim import smart_trim
 
-        def run_command(argv, *, env=None):
-            process = self._start_ffmpeg(
-                argv, cwd=self.save_dir, creation_flags=0x08000000 if sys.platform == "win32" else 0,
-                env=env, has_children=env is not None,
-            )
-            try:
-                output, _ = process.communicate()
-            finally:
-                self._wait_ffmpeg(process)
-            self._check_cancelled()
-            if process.returncode != 0:
-                raise RuntimeError(output.strip()[-1000:] or f"Process exited with {process.returncode}")
-            return output
-
         self.progress_signal.emit("Preparing Smart Trim…")
         try:
             smart_trim(
                 script, self.mpd_paths[0], self.output_file, self.ffmpeg_exe,
                 self.trim_start_sec, self.trim_duration_sec,
                 mute_audio=self.mute_audio, audio_format=self.audio_format,
-                audio_bitrate=self.audio_bitrate_kbps, run=run_command,
+                audio_bitrate=self.audio_bitrate_kbps, run=self._run_smart_command,
                 progress=self.progress_signal.emit, check_cancelled=self._check_cancelled,
             )
         except (OSError, RuntimeError, ValueError) as exc:
@@ -476,7 +528,7 @@ class RenderThread(QThread):
         self.finished_signal.emit(True, "", self.output_file)
         return True
 
-    def _run_export(self, encoder: str) -> None:
+    def _run_export(self, encoder: str, *, repair_fallback=False) -> None:
         temp_files = []
         two_pass_logs: list[str] = []
         concat_file = None
@@ -539,10 +591,7 @@ class RenderThread(QThread):
                 # interval, while leaving real sub-30s gaps (legit capture stalls)
                 # untouched. B-frame reorder is preserved because pts keeps its original
                 # offset from dts. Applied to copy only; re-encode paths don't need it.
-                copy_ts_fix = (
-                    r"-bsf:v setts=dts='PREV_OUTDTS+if(gt(DTS-PREV_INDTS\,30000000)\,16667\,DTS-PREV_INDTS)'"
-                    r":pts='PTS-DTS+PREV_OUTDTS+if(gt(DTS-PREV_INDTS\,30000000)\,16667\,DTS-PREV_INDTS)' "
-                )
+                copy_ts_fix = f'-bsf:v "{DASH_COPY_TIMESTAMP_FILTER}" '
                 
 
                 
@@ -584,14 +633,16 @@ class RenderThread(QThread):
                     cmd = f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" -vn {base_audio} -y "{temp_mp4}"'
                     
                 elif "Original" in self.quality_text and "Target File" not in self.quality_text:
-                    if is_trim:
+                    if is_trim or repair_fallback:
                         # Copy can only begin on a segment keyframe. Steam chunks are
                         # a few seconds, so the file would include that leading gap
                         # and run longer than the trim handles. Re-encode the window.
                         bitrate = self.video_bitrate or "12M"
+                        cut_start = f"-ss {self.trim_start_sec:.3f} " if is_trim else ""
+                        cut_length = f"-t {self.trim_duration_sec:.3f} " if is_trim else ""
                         cmd = (
-                            f'"{self.ffmpeg_exe}" {device_args}-ss {self.trim_start_sec:.3f} {input_fix}'
-                            f'-i "{safe_mpd}" -t {self.trim_duration_sec:.3f} '
+                            f'"{self.ffmpeg_exe}" {device_args}{cut_start}{input_fix}'
+                            f'-i "{safe_mpd}" {cut_length}'
                             f'-vf "scale=trunc(iw/2)*2:trunc(ih/2)*2{upload}" {fps_arg}{v_extra}'
                             f'-c:v {enc} -b:v {bitrate} {pix_args}{base_audio} -y "{temp_mp4}"'
                         )
