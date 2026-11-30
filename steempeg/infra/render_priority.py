@@ -95,7 +95,7 @@ def _apply_posix_priority(process, priority: str) -> None:
     threading.Thread(target=follow_threads, name="ffmpeg-priority", daemon=True).start()
 
 
-def popen_render_command(cmd: str, *, cwd, creation_flags: int, priority: str = "normal", **kwargs):
+def popen_render_command(cmd: str | list[str], *, cwd, creation_flags: int, priority: str = "normal", **kwargs):
     priority = str(priority or "normal")
     priority = priority if priority in _WINDOWS_CLASSES else "normal"
     if sys.platform == "win32":
@@ -116,7 +116,8 @@ def popen_render_command(cmd: str, *, cwd, creation_flags: int, priority: str = 
         return process
     # exec keeps FFmpeg at the tracked PID rather than prioritizing a shell
     # while its actual renderer remains a separate normal-priority child.
-    process = subprocess.Popen(["/bin/sh", "-c", "exec " + cmd], shell=False, cwd=cwd, **kwargs)
+    argv = ["/bin/sh", "-c", "exec " + cmd] if isinstance(cmd, str) else cmd
+    process = subprocess.Popen(argv, shell=False, cwd=cwd, **kwargs)
     if priority == "normal":
         _apply_posix_priority(process, priority)
     else:

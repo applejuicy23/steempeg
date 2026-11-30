@@ -28,7 +28,7 @@ from steempeg.render.gpu_decode import (
 from steempeg.core.dash.mpd import estimate_render_duration_sec
 
 
-def _popen_cmdline(cmd: str, *, cwd: str | None, creation_flags: int, priority: str = "normal", **kwargs):
+def _popen_cmdline(cmd: str | list[str], *, cwd: str | None, creation_flags: int, priority: str = "normal", **kwargs):
     """Run a Windows-style quoted command line on any OS.
 
     On Windows, ``Popen(string, shell=False)`` is a command line. On POSIX the
@@ -88,6 +88,7 @@ class RenderThread(QThread):
         self.current_process = None
         self._process_lock = Lock()
         self._can_pause_process = False
+        self._process_has_children = False
 
     @staticmethod
     def _parse_ffmpeg_time_hms(line: str) -> float | None:
@@ -131,7 +132,8 @@ class RenderThread(QThread):
         self._report_part_progress(part_index, part_count, overall)
 
     def _start_ffmpeg(
-        self, cmd: str, *, cwd: str, creation_flags: int, can_pause: bool = False
+        self, cmd: str | list[str], *, cwd: str, creation_flags: int,
+        can_pause: bool = False, env: dict[str, str] | None = None, has_children: bool = False,
     ) -> subprocess.Popen:
         self._check_cancelled()
         process = _popen_cmdline(
@@ -144,14 +146,16 @@ class RenderThread(QThread):
             universal_newlines=True,
             encoding="utf-8",
             errors="ignore",
+            env=env,
         )
         with self._process_lock:
             self.current_process = process
             cancelled = self.is_cancelled
             self._can_pause_process = can_pause and not cancelled
+            self._process_has_children = has_children
         # Cancel may have arrived while Windows was creating the process.
         if cancelled:
-            self._kill_ffmpeg(process)
+            self._kill_ffmpeg(process, has_children=has_children)
         return process
 
     def _wait_ffmpeg(self, process: subprocess.Popen) -> None:
@@ -163,15 +167,22 @@ class RenderThread(QThread):
             with self._process_lock:
                 self.current_process = None
                 self.is_paused = False
+                self._process_has_children = False
 
     def _check_cancelled(self) -> None:
         if self.is_cancelled:
             raise RuntimeError("Render cancelled by user.")
 
     @staticmethod
-    def _kill_ffmpeg(process: subprocess.Popen) -> None:
+    def _kill_ffmpeg(process: subprocess.Popen, *, has_children: bool = False) -> None:
         if process.poll() is not None:
             return
+        if has_children:
+            from steempeg.infra.process import kill_process_tree
+
+            kill_process_tree(process, label="edgecut")
+            if process.poll() is not None:
+                return
         try:
             # Use the existing process handle, including for a suspended child.
             process.kill()
@@ -357,13 +368,14 @@ class RenderThread(QThread):
             self.is_cancelled = True
             self._can_pause_process = False
             process = self.current_process
+            has_children = self._process_has_children
             if process is not None and self.is_paused and process.poll() is None:
                 try:
                     psutil.Process(process.pid).resume()
                 except psutil.Error:
                     logging.debug("Could not resume FFmpeg PID %s before terminating it", process.pid)
         if process is not None:
-            self._kill_ffmpeg(process)
+            self._kill_ffmpeg(process, has_children=has_children)
 
     def _remove_partial_output(self):
         """Deletes the half-written output file left by a killed finalize step."""
@@ -406,6 +418,8 @@ class RenderThread(QThread):
             return
 
         try:
+            if self._try_smart_trim():
+                return
             try:
                 self._run_export(self.selected_encoder)
             except _VaapiEncodeFailed as exc:
@@ -416,6 +430,51 @@ class RenderThread(QThread):
                 self._run_export(software_encoder)
         except Exception as exc:
             self.finished_signal.emit(False, str(exc), "")
+
+    def _try_smart_trim(self) -> bool:
+        script = os.environ.get("STEEMPEG_SMART_TRIM", "").strip()
+        if (
+            not script or getattr(sys, "frozen", False)
+            or len(self.mpd_paths) != 1
+            or self.trim_start_sec < 0 or self.trim_duration_sec <= 0
+            or "Original" not in self.quality_text or "Original" not in self.fps_text
+            or self.audio_only or (not self.mute_audio and self.audio_format not in {"AAC", "Copy"})
+            or os.path.splitext(self.output_file)[1].lower() != ".mp4"
+        ):
+            return False
+
+        from steempeg.render.smart_trim import smart_trim
+
+        def run_command(argv, *, env=None):
+            process = self._start_ffmpeg(
+                argv, cwd=self.save_dir, creation_flags=0x08000000 if sys.platform == "win32" else 0,
+                env=env, has_children=env is not None,
+            )
+            try:
+                output, _ = process.communicate()
+            finally:
+                self._wait_ffmpeg(process)
+            self._check_cancelled()
+            if process.returncode != 0:
+                raise RuntimeError(output.strip()[-1000:] or f"Process exited with {process.returncode}")
+            return output
+
+        self.progress_signal.emit("Preparing Smart Trim…")
+        try:
+            smart_trim(
+                script, self.mpd_paths[0], self.output_file, self.ffmpeg_exe,
+                self.trim_start_sec, self.trim_duration_sec,
+                mute_audio=self.mute_audio, audio_format=self.audio_format,
+                audio_bitrate=self.audio_bitrate_kbps, run=run_command,
+                progress=self.progress_signal.emit, check_cancelled=self._check_cancelled,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._check_cancelled()
+            logging.info("Smart Trim skipped: %s", exc)
+            self.progress_signal.emit("Smart Trim unavailable. Re-encoding…")
+            return False
+        self.finished_signal.emit(True, "", self.output_file)
+        return True
 
     def _run_export(self, encoder: str) -> None:
         temp_files = []
