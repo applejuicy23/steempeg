@@ -752,7 +752,7 @@ def _stat_block(caption, value_label):
 
 
 def restyle_video_page(ui):
-    """Video tab: title + a 2-column grid of fields + a sliding 'Disable Audio' toggle."""
+    """Build the Video Settings fields and switches."""
     page = ui.tab_video
 
     was_muted = False
@@ -801,13 +801,22 @@ def restyle_video_page(ui):
     grid.addLayout(_field(ui.label_6, ui.combo_encoder), 4, 0)
     grid.addLayout(_field(ui.label_encode_speed, ui.combo_encode_speed), 4, 1)
     grid.setColumnStretch(2, 1)  # empty 3rd column soaks up slack -> fields stay left, columns line up
-    root.addLayout(grid)
-
     toggle = ToggleSwitch()
     toggle.setObjectName("check_mute_audio")
     toggle.setChecked(was_muted)
     ui.check_mute_audio = toggle
-    root.addLayout(_toggle_row(toggle, "Disable Audio (Video Only)"))
+    grid.addLayout(_toggle_row(toggle, "Disable Audio (Video Only)"), 5, 0)
+
+    smart_renderer = ToggleSwitch()
+    smart_renderer.setObjectName("check_smart_renderer")
+    smart_renderer.setAccessibleName("Smart Renderer")
+    smart_renderer.setToolTip(
+        "Check Original MP4 exports for recording problems and repair them when possible."
+    )
+    smart_renderer.setChecked(True)
+    ui.check_smart_renderer = smart_renderer
+    grid.addLayout(_toggle_row(smart_renderer, "Smart Renderer"), 5, 1)
+    root.addLayout(grid)
 
     root.addWidget(_build_pro_encoding_section(ui))
 

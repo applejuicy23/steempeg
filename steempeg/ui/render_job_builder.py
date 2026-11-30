@@ -117,6 +117,7 @@ def apply_job_settings_to_ui(
             "combo_output_preset",
             "check_audio_only",
             "check_mute_audio",
+            "check_smart_renderer",
             "input_filename",
             "size_slider",
         ):
@@ -185,6 +186,8 @@ def apply_job_settings_to_ui(
             ui.check_audio_only.setChecked(settings.audio_only)
         if hasattr(ui, "check_mute_audio"):
             ui.check_mute_audio.setChecked(settings.mute_audio)
+        if hasattr(ui, "check_smart_renderer"):
+            ui.check_smart_renderer.setChecked(settings.smart_renderer)
         if hasattr(ui, "combo_audio_format") and settings.audio_format:
             _set_combo_text(ui.combo_audio_format, settings.audio_format)
         if hasattr(ui, "combo_audio_bitrate") and settings.audio_bitrate_text:
@@ -578,6 +581,7 @@ def snapshot_settings_from_ui(
         encoder_display=encoder_display,
         audio_only=audio_only,
         mute_audio=mute_audio,
+        smart_renderer=(not hasattr(ui, "check_smart_renderer") or ui.check_smart_renderer.isChecked()),
         audio_format=audio_format,
         audio_bitrate_text=audio_bitrate,
         output_basename=output_basename,
@@ -700,6 +704,7 @@ def collect_queue_add_payload(
                 "output_preset": s.output_preset or "Custom",
                 "audio_only": bool(s.audio_only),
                 "mute_audio": bool(s.mute_audio),
+                "smart_renderer": s.smart_renderer,
             }
 
     basename_src = settings or RenderJobSettings(
@@ -744,6 +749,7 @@ def _apply_export_memory_to_settings(
         settings.output_preset = clip_memory.get("output_preset", "Custom")
         settings.audio_only = bool(clip_memory.get("audio_only", False))
         settings.mute_audio = bool(clip_memory.get("mute_audio", False))
+        settings.smart_renderer = bool(clip_memory.get("smart_renderer", True))
         return
     if not existing_export:
         return
@@ -753,6 +759,7 @@ def _apply_export_memory_to_settings(
     settings.output_preset = existing_export.get("output_preset") or "Custom"
     settings.audio_only = bool(existing_export.get("audio_only", False))
     settings.mute_audio = bool(existing_export.get("mute_audio", False))
+    settings.smart_renderer = bool(existing_export.get("smart_renderer", True))
 
 
 def _duration_label_from_mpd(mpd_path: str) -> str:
@@ -966,6 +973,7 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
         fps_text=fps_text,
         audio_only=s.audio_only,
         mute_audio=s.mute_audio,
+        smart_renderer=s.smart_renderer,
         audio_format=s.audio_format,
         audio_bitrate_kbps=audio_bitrate_kbps,
         target_scale_h=target_scale_h,

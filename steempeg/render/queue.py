@@ -88,6 +88,7 @@ class RenderJobSettings:
     pro_preset: str = ""
     pro_tune: str = ""
     pro_keyint_sec: float = 0.0
+    smart_renderer: bool = True
 
 
 @dataclass
@@ -143,6 +144,7 @@ class ResolvedRenderParams:
     preset: str = ""
     tune: str = ""
     keyint_frames: int = 0
+    smart_renderer: bool = True
 
 
 def compute_unique_output_path(save_dir: str, base_filename: str, ext: str) -> str:

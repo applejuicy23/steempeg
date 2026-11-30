@@ -45,13 +45,24 @@ class _VaapiEncodeFailed(RuntimeError):
     pass
 
 
+class _OriginalCopyFailed(RuntimeError):
+    pass
+
+
+_COPY_TIMELINE_ERROR = re.compile(
+    r"non[- ]monoton\w*.*\bdts\b|\bdts\b.*out of order|corrupt(?:ed)? (?:input )?packet",
+    re.IGNORECASE,
+)
+
+
 class RenderThread(QThread):
     progress_signal = Signal(str)  
     finished_signal = Signal(bool, str, str) 
 
-    def __init__(self, mpd_paths, quality_text, output_file, ffmpeg_exe, save_dir, selected_encoder, video_bitrate, fps_text, audio_only, mute_audio, audio_format, audio_bitrate_kbps, target_scale_h=-1, trim_start_sec=-1.0, trim_duration_sec=-1.0, encode_speed="balanced", *, rate_control=pro.RATE_BITRATE, quality_value=-1, two_pass=False, ten_bit=False, preset="", tune="", keyint_frames=0, gpu_decode=False, process_priority="normal"):
+    def __init__(self, mpd_paths, quality_text, output_file, ffmpeg_exe, save_dir, selected_encoder, video_bitrate, fps_text, audio_only, mute_audio, audio_format, audio_bitrate_kbps, target_scale_h=-1, trim_start_sec=-1.0, trim_duration_sec=-1.0, encode_speed="balanced", *, rate_control=pro.RATE_BITRATE, quality_value=-1, two_pass=False, ten_bit=False, preset="", tune="", keyint_frames=0, gpu_decode=False, process_priority="normal", smart_renderer=True):
         super().__init__()
         self.process_priority = process_priority
+        self.smart_renderer = smart_renderer
         self._gpu_decode_enabled = bool(gpu_decode)
         self._nvdec_probed = False
         self._nvdec_color_suffix = ""
@@ -204,6 +215,7 @@ class RenderThread(QThread):
         expected_duration: float,
         step: int,
         steps: int,
+        watch_copy: bool = False,
     ) -> None:
         """Run one ffmpeg invocation for a part; raise on cancel / failure."""
         logging.debug(f"FFmpeg cmd for part {part_index} ({step + 1}/{steps}): {cmd}")
@@ -214,12 +226,15 @@ class RenderThread(QThread):
         progress_duration = expected_duration
         last_ffmpeg_output = []
         last_emitted_pct: list[float] = []
+        copy_error = None
 
         for line in process.stdout:
             if self.is_cancelled:
                 break
 
             clean_line = line.strip()
+            if watch_copy and copy_error is None and _COPY_TIMELINE_ERROR.search(clean_line):
+                copy_error = clean_line
             if "Lsize=" in clean_line:
                 # FFmpeg wrote its trailer and is exiting. Keep Pause from
                 # suspending the last thread before the process can signal exit.
@@ -261,6 +276,8 @@ class RenderThread(QThread):
         self._wait_ffmpeg(process)
         self._check_cancelled()
 
+        if watch_copy and (copy_error or process.returncode != 0):
+            raise _OriginalCopyFailed(copy_error or "\n".join(last_ffmpeg_output))
         if process.returncode != 0:
             error_details = "\n".join(last_ffmpeg_output)
             logging.error(f"FFmpeg ERROR in part {part_index}:\n{error_details}")
@@ -310,6 +327,7 @@ class RenderThread(QThread):
         expected_duration: float,
         step: int,
         steps: int,
+        watch_copy: bool = False,
     ) -> None:
         """Runs one encode. A dead NVDEC child is retried once on the CPU.
 
@@ -318,7 +336,7 @@ class RenderThread(QThread):
         or the export would stop on a broken temporary file.
         """
         gpu_cmd = None
-        if self._gpu_decode_enabled:
+        if self._gpu_decode_enabled and not watch_copy:
             draft = promote_nvdec_command(
                 cpu_cmd, ten_bit=self.ten_bit, color_suffix=""
             )
@@ -361,6 +379,7 @@ class RenderThread(QThread):
             expected_duration=expected_duration,
             step=step,
             steps=steps,
+            watch_copy=watch_copy,
         )
 
     def cancel(self):
@@ -425,15 +444,29 @@ class RenderThread(QThread):
             if repair_jump is not None and self._try_original_repair(repair_jump):
                 return
             try:
-                self._run_export(self.selected_encoder, repair_fallback=repair_jump is not None)
-            except _VaapiEncodeFailed as exc:
+                self._export_with_encoder_fallback(repair_fallback=repair_jump is not None)
+            except _OriginalCopyFailed as exc:
                 self._check_cancelled()
-                software_encoder = vaapi_software_encoder(self.selected_encoder)
-                logging.warning("VAAPI encode failed; retrying the export with %s. %s", software_encoder, exc)
-                self.progress_signal.emit("Retrying with CPU…")
-                self._run_export(software_encoder, repair_fallback=repair_jump is not None)
+                logging.warning("Smart Renderer: Original copy reported a problem: %s", exc)
+                repair_jump = self._original_repair_jump()
+                if repair_jump is not None:
+                    if self._try_original_repair(repair_jump):
+                        return
+                else:
+                    self.progress_signal.emit("Recording problem detected. Re-encoding…")
+                self._export_with_encoder_fallback(repair_fallback=True)
         except Exception as exc:
             self.finished_signal.emit(False, str(exc), "")
+
+    def _export_with_encoder_fallback(self, *, repair_fallback: bool) -> None:
+        try:
+            self._run_export(self.selected_encoder, repair_fallback=repair_fallback)
+        except _VaapiEncodeFailed as exc:
+            self._check_cancelled()
+            software_encoder = vaapi_software_encoder(self.selected_encoder)
+            logging.warning("VAAPI encode failed; retrying the export with %s. %s", software_encoder, exc)
+            self.progress_signal.emit("Retrying with CPU…")
+            self._run_export(software_encoder, repair_fallback=repair_fallback)
 
     def _run_smart_command(self, argv, *, env=None, on_frame=None):
         if on_frame is not None:
@@ -460,13 +493,17 @@ class RenderThread(QThread):
             raise RuntimeError(output.strip()[-1000:] or f"Process exited with {process.returncode}")
         return output
 
+    def _smart_renderer_active(self) -> bool:
+        return (
+            self.smart_renderer
+            and not (self.trim_start_sec >= 0 and self.trim_duration_sec > 0)
+            and "Original" in self.quality_text and "Target File" not in self.quality_text
+            and "Original" in self.fps_text and not self.audio_only
+            and os.path.splitext(self.output_file)[1].lower() == ".mp4"
+        )
+
     def _original_repair_jump(self) -> float | None:
-        if (
-            (self.trim_start_sec >= 0 and self.trim_duration_sec > 0)
-            or "Original" not in self.quality_text or "Target File" in self.quality_text
-            or "Original" not in self.fps_text or self.audio_only
-            or os.path.splitext(self.output_file)[1].lower() != ".mp4"
-        ):
+        if not self._smart_renderer_active():
             return None
         from steempeg.core.dash.health import initial_decode_timeline_jump
 
@@ -536,6 +573,7 @@ class RenderThread(QThread):
         # inherit a corrupt Steam decode timeline, so single-file output needs a final
         # remux pass (instead of a plain move) to rewrite clean container headers.
         self._stream_copy_used = False
+        watch_original_copy = not repair_fallback and self._smart_renderer_active()
         try:
             creation_flags = 0x08000000 if sys.platform == "win32" else 0
             device_args = ""
@@ -706,6 +744,7 @@ class RenderThread(QThread):
                 )
 
                 runs = pre_cmds + [cmd]
+                watch_part = watch_original_copy and safe_mpd.lower().endswith(".mpd")
                 for step, run_cmd in enumerate(runs):
                     try:
                         self._run_encoded_part(
@@ -718,7 +757,10 @@ class RenderThread(QThread):
                             expected_duration=expected_duration,
                             step=step,
                             steps=len(runs),
+                            watch_copy=watch_part,
                         )
+                    except _OriginalCopyFailed:
+                        raise
                     except Exception as exc:
                         if upload and f"-c:v {enc} " in run_cmd and not self.is_cancelled:
                             raise _VaapiEncodeFailed(str(exc)) from exc
@@ -757,8 +799,11 @@ class RenderThread(QThread):
                         remux_cmd, cwd=self.save_dir, creation_flags=creation_flags
                     )
                     remux_tail = []
+                    copy_error = None
                     for line in remux.stdout:
                         clean = line.strip()
+                        if watch_part and copy_error is None and _COPY_TIMELINE_ERROR.search(clean):
+                            copy_error = clean
                         if clean:
                             logging.debug(f"[FFmpeg] {clean}")
                             remux_tail.append(clean)
@@ -768,6 +813,9 @@ class RenderThread(QThread):
                     if self.is_cancelled:
                         self._remove_partial_output()
                         raise Exception("Render cancelled by user.")
+                    if watch_part and (copy_error or remux.returncode != 0):
+                        self._remove_partial_output()
+                        raise _OriginalCopyFailed(copy_error or "\n".join(remux_tail))
                     if remux.returncode != 0:
                         # Header rewrite failed; fall back to the raw copied file so the
                         # user still gets a playable (if slightly mis-tagged) result.

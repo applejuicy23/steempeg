@@ -395,6 +395,11 @@ class PresetMiniEditor(SteempegDialog):
 
         from steempeg.ui.render_panel import _pro_toggle_row, _toggle_row
 
+        self._smart_renderer = ToggleSwitch()
+        self._smart_renderer.setAccessibleName("Smart Renderer")
+        self._smart_renderer.setChecked(True)
+        video.addLayout(_toggle_row(self._smart_renderer, "Smart Renderer"), 3, 1)
+
         self._mute = ToggleSwitch()
         self._mute.setAccessibleName("Disable Audio (Video Only)")
         root.addLayout(_toggle_row(self._mute, "Disable Audio (Video Only)"))
@@ -704,6 +709,7 @@ class PresetMiniEditor(SteempegDialog):
         _set_combo_data(self._speed, normalize_encode_speed(settings.encode_speed))
 
         self._mute.setChecked(bool(settings.mute_audio or settings.audio_only))
+        self._smart_renderer.setChecked(settings.smart_renderer)
         if settings.audio_format:
             _set_combo_text(self._audio_fmt, settings.audio_format)
         m = re.search(r"(\d+)", settings.audio_bitrate_text or "")
@@ -774,6 +780,7 @@ class PresetMiniEditor(SteempegDialog):
             encoder_display=encoder_display,
             audio_only=False,
             mute_audio=mute,
+            smart_renderer=self._smart_renderer.isChecked(),
             audio_format=audio_fmt,
             audio_bitrate_text=audio_br,
             container_format=self._container.currentText() or "MP4",

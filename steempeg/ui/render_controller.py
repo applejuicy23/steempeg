@@ -78,6 +78,7 @@ _DEFAULT_CLIP_SESSION = {
     "output_preset": "Custom",
     "audio_only": False,
     "mute_audio": False,
+    "smart_renderer": True,
 }
 
 
@@ -3460,6 +3461,7 @@ class RenderMixin:
                 container=settings.container_format, codec_text=settings.codec_text,
                 audio_format=settings.audio_format, output_preset=settings.output_preset,
                 audio_only=settings.audio_only, mute_audio=settings.mute_audio,
+                smart_renderer=settings.smart_renderer,
             )
             return state
         ui = self.ui
@@ -3475,6 +3477,8 @@ class RenderMixin:
             state["audio_only"] = bool(ui.check_audio_only.isChecked())
         if hasattr(ui, "check_mute_audio"):
             state["mute_audio"] = bool(ui.check_mute_audio.isChecked())
+        if hasattr(ui, "check_smart_renderer"):
+            state["smart_renderer"] = ui.check_smart_renderer.isChecked()
         return state
 
     def _session_state_for_clip(self, clip_path: str) -> dict:
@@ -3503,6 +3507,7 @@ class RenderMixin:
                 "output_preset": s.output_preset or state["output_preset"],
                 "audio_only": bool(s.audio_only),
                 "mute_audio": bool(s.mute_audio),
+                "smart_renderer": s.smart_renderer,
             }
         )
         saved = (getattr(self, "_queue_job_session_memory", None) or {}).get(job.id)
@@ -3540,6 +3545,7 @@ class RenderMixin:
             "combo_output_preset",
             "check_audio_only",
             "check_mute_audio",
+            "check_smart_renderer",
         ):
             w = getattr(ui, name, None)
             if w is not None and hasattr(w, "blockSignals"):
@@ -3579,6 +3585,8 @@ class RenderMixin:
             ui.check_audio_only.setChecked(bool(state.get("audio_only", False)))
         if hasattr(ui, "check_mute_audio"):
             ui.check_mute_audio.setChecked(bool(state.get("mute_audio", False)))
+        if hasattr(ui, "check_smart_renderer"):
+            ui.check_smart_renderer.setChecked(bool(state.get("smart_renderer", True)))
 
         for w in blockers:
             w.blockSignals(False)
@@ -7036,7 +7044,7 @@ class RenderMixin:
             if mem is not None:
                 for key in (
                     "container", "codec_text", "audio_format", "output_preset",
-                    "audio_only", "mute_audio",
+                    "audio_only", "mute_audio", "smart_renderer",
                 ):
                     mem[key] = _DEFAULT_CLIP_SESSION[key]
         self.refresh_output_format_availability()
@@ -8062,6 +8070,7 @@ class RenderMixin:
                 keyint_frames=params.keyint_frames,
                 gpu_decode=gpu_decode,
                 process_priority=load_render_priority(self),
+                smart_renderer=params.smart_renderer,
             )
             logging.info(
                 "PRO encode: rate=%s quality=%s two_pass=%s ten_bit=%s preset=%s tune=%s keyint=%s",

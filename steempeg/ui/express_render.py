@@ -301,6 +301,7 @@ class ExpressRender(QObject):
             keyint_frames=params.keyint_frames,
             gpu_decode=gpu_decode,
             process_priority=load_render_priority(self._app),
+            smart_renderer=params.smart_renderer,
         )
         self._thread.progress_signal.connect(self._on_progress)
         self._thread.finished_signal.connect(self._on_finished)
