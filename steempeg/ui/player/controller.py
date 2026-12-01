@@ -3229,6 +3229,25 @@ class PlayerMixin(VideoSurfaceInput):
             return False
         player = self.player
         try:
+            # On Linux the DASH demuxer can remain latched in EOF after the
+            # clip finishes.  A regular seek then either raises MPV_ERROR
+            # or is silently ignored, which makes the playhead appear stuck
+            # at the right edge until the centre Play button restarts the
+            # stream.  Re-open the same MPD at the requested position, just
+            # like the transport restart path does, so dragging works from
+            # the finished state as well.
+            if (
+                sys.platform.startswith("linux")
+                and bool(getattr(player, "eof_reached", False))
+                and not getattr(self, "_restart_from_eof", False)
+                and str(getattr(player, "path", "") or "").lower().rsplit(",", 2)[0].endswith(".mpd")
+            ):
+                path = player.path
+                player.loadfile(path, start=max(0.0, float(position_sec)))
+                self._restart_from_eof = True
+                self._ignore_vlc_until = time.time() + 0.75
+                self._kick_linux_embed_surface()
+                return True
             player.seek(float(position_sec), reference="absolute", precision=precision)
             return True
         except SystemError as exc:
