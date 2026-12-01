@@ -751,6 +751,7 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
 
     def open_clip(self) -> None:
         """Creates the mpv handle on the video surface and starts playing the clip."""
+        from steempeg.core.dash.clip_playback import saved_clip_playback_url
         from steempeg.core.dash.discovery import find_mpd_paths
         from steempeg.core.dash.mpd import parse_duration_seconds
 
@@ -780,7 +781,7 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         self._prefetch_marker_sprite()
         self._load_timeline_marks(play_path)
         self._replay_deadline = None
-        self._player.play(play_path)
+        self._player.play(saved_clip_playback_url(play_path, play_path, self._info.path))
         self._player.pause = False
         self._poll.start()
 

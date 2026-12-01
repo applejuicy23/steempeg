@@ -1246,7 +1246,7 @@ class PlayerMixin(VideoSurfaceInput):
                 if at_end:
                     if (
                         sys.platform.startswith("linux")
-                        and str(path).lower().endswith(".mpd")
+                        and str(path).lower().rsplit(",", 2)[0].endswith(".mpd")
                         and not getattr(self, "_is_switching", False)
                         and not getattr(self, "_awaiting_first_frame", False)
                     ):
@@ -5142,6 +5142,10 @@ class PlayerMixin(VideoSurfaceInput):
 
         self._current_mpd_abs_path = abs_path
         self._current_play_abs_path = play_path
+        from steempeg.core.dash.clip_playback import saved_clip_playback_url
+
+        playback_url = saved_clip_playback_url(abs_path, play_path, clip_path)
+        self._current_clip_playback_url = playback_url if playback_url != play_path else None
         self._eof_rewind_pending = 0
         self._restart_from_eof = False
 
@@ -5154,7 +5158,7 @@ class PlayerMixin(VideoSurfaceInput):
                 self._clear_preview_switch_gates()
                 self._clear_remux_quality_hold()
                 return
-            self.player.play(play_path)
+            self.player.play(playback_url)
             # Quality-switch restore: stay paused at t=0 until seek lands (avoids
             # audible restart-from-start while Buffering is shown).
             want_seek = seek_after is not None and float(seek_after) > 0.05
@@ -5169,7 +5173,7 @@ class PlayerMixin(VideoSurfaceInput):
                     self._clear_preview_switch_gates()
                     self._clear_remux_quality_hold()
                     return
-                self.player.play(play_path)
+                self.player.play(playback_url)
                 want_seek = seek_after is not None and float(seek_after) > 0.05
                 self.player.pause = bool(want_seek) or bool(
                     getattr(self, "_remux_quality_hold_active", False)
@@ -6312,7 +6316,10 @@ class PlayerMixin(VideoSurfaceInput):
         if not player:
             return False
         try:
-            have = self._norm_media_path(getattr(player, "path", None))
+            player_path = getattr(player, "path", None)
+            if player_path and player_path == getattr(self, "_current_clip_playback_url", None):
+                return True
+            have = self._norm_media_path(player_path)
         except Exception:
             return False
         return bool(have) and have == want
