@@ -981,7 +981,9 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
             self._timeline.set_duration(self._duration_ms)
         if position is None and not at_end:
             return
-        position_ms = self._duration_ms if at_end else max(0.0, float(position) * 1000)
+        position_ms = (
+            self._timeline.canvas.visual_ms if position is None else max(0.0, float(position) * 1000)
+        )
         if self._duration_ms:
             position_ms = min(position_ms, self._duration_ms)
         playing = not paused and not at_end
@@ -992,9 +994,6 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
             self._replay_deadline = None
             self._timeline.force_jump(position_ms, seek=False)
         self._timeline.set_vlc_time(position_ms, playing)
-        if at_end and self._timeline.canvas.drag_state != "playhead":
-            if self._timeline.canvas.visual_ms != position_ms:
-                self._timeline.force_jump(position_ms, seek=False)
         self._time_label.setText(
             f"{format_player_time(position_ms)} / {format_player_time(self._duration_ms)}"
         )
@@ -1009,11 +1008,7 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         if player is None:
             return
         try:
-            if self._replay_deadline is None and (
-                bool(player.eof_reached) or (
-                    self._duration_ms and (player.time_pos or 0) * 1000 >= self._duration_ms - 50
-                )
-            ):
+            if self._replay_deadline is None and bool(player.eof_reached):
                 if not self._restart_playback():
                     return
                 paused = False
@@ -1048,7 +1043,7 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         try:
             at_end = bool(player.eof_reached)
             path = player.path if at_end and sys.platform.startswith("linux") else None
-            if path and path.lower().endswith(".mpd"):
+            if path and path.lower().rsplit(",", 2)[0].endswith(".mpd"):
                 # A completed DASH stream can keep returning EOF on a normal seek.
                 player.loadfile(path, start=target_ms / 1000.0)
             else:

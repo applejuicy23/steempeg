@@ -1227,22 +1227,6 @@ class PlayerMixin(VideoSurfaceInput):
             )
             was_paused = bool(self.player.pause)
             if was_paused or at_end:
-                if not at_end:
-                    rendered = getattr(self, "_rendered_media_path", None)
-                    cached = getattr(self, "_rendered_duration_cache", None)
-                    if rendered and cached and cached[0] == os.path.normpath(rendered):
-                        dur = cached[1]
-                    elif rendered:
-                        # The duration probe can run outside this click. Keep the
-                        # transport responsive while the rendered file is opening.
-                        dur = getattr(self.player, "duration", None)
-                    else:
-                        dur = self._playback_duration_sec()
-                    try:
-                        pos = self.player.time_pos
-                    except Exception:
-                        pos = None
-                    at_end = bool(dur and pos is not None and float(pos) >= float(dur) - 0.05)
                 if at_end:
                     if (
                         sys.platform.startswith("linux")
@@ -5324,16 +5308,21 @@ class PlayerMixin(VideoSurfaceInput):
         if hasattr(self, 'custom_timeline') and not self.custom_timeline.isEnabled():
             return
 
-        # After seek / clip switch: still drive the playhead, but skip EOF latch
-        # so a stale eof_reached cannot pause / snap to end over the new seek.
+        # Ignore an EOF sample left over from before a seek or clip switch.
         ignoring_stale = time.time() < getattr(self, '_ignore_vlc_until', 0)
 
         try:
+            if self.player.seeking:
+                return
+            at_end = bool(self.player.eof_reached)
+            if at_end and ignoring_stale:
+                return
             duration_sec = self._playback_duration_sec()
             if duration_sec is None or duration_sec <= 0:
                 return
                 
             time_sec = self.player.time_pos
+            canvas = getattr(getattr(self, "custom_timeline", None), "canvas", None)
             
 
             current_dw = getattr(self.player, 'dwidth', None)
@@ -5350,12 +5339,11 @@ class PlayerMixin(VideoSurfaceInput):
             max_ms = 48 * 3600 * 1000
             duration_ms = max(0, min(duration_ms, max_ms))
             
-            # MPV sometimes returns None for time_pos at the exact moment the video ends
+            # If EOF arrives without a position, retain the last timeline position.
             if time_sec is None:
-                if getattr(self.player, 'eof_reached', False) and not ignoring_stale:
-                    time_sec = duration_sec 
-                else:
+                if not at_end or canvas is None:
                     return
+                time_sec = canvas.visual_ms / 1000.0
                     
             # Keep sub-ms for smooth extrapolation (int trunc made 16ms polls stair-step).
             current_ms = float(time_sec) * 1000.0
@@ -5364,42 +5352,18 @@ class PlayerMixin(VideoSurfaceInput):
             if hasattr(self, "_record_salvage_playback_evidence"):
                 self._record_salvage_playback_evidence()
 
-            canvas = getattr(getattr(self, 'custom_timeline', None), 'canvas', None)
             user_scrubbing = canvas is not None and canvas.drag_state == 'playhead'
-            end_slop = 50
-            if 0 < duration_ms < 5000:
-                # Short clips: don't treat "near end" as EOF until MPV says so,
-                # otherwise the playhead freezes short of the bar.
-                end_slop = 15
-            at_end = (
-                getattr(self.player, 'eof_reached', False)
-                or (duration_ms > 0 and current_ms >= duration_ms - end_slop)
-            )
-
-            # The old EOF may still be visible while a replay seek is in flight.
-            if at_end and not ignoring_stale and not getattr(self, "_restart_from_eof", False):
-                # Snap to true end so the scrubber fills the purple bar (lost when
-                # we switched from rewind-to-0 to pause-at-EOF in 39.3).
-                current_ms = float(duration_ms) if duration_ms > 0 else current_ms
+            if at_end:
+                self._restart_from_eof = False
                 if not user_scrubbing:
                     if not self.player.pause:
                         self.player.pause = True
                     self._sync_play_button_icon(paused=True)
-                if (
-                    not user_scrubbing
-                    and hasattr(self, 'custom_timeline')
-                    and duration_ms > 0
-                ):
-                    canvas = getattr(self.custom_timeline, 'canvas', None)
-                    if canvas is not None:
-                        canvas.visual_ms = float(duration_ms)
-                        canvas.target_ms = float(duration_ms)
-                        canvas.vlc_last_update_time = time.time()
-            elif not at_end:
+            else:
                 self._eof_rewind_pending = 0
                 self._restart_from_eof = False
 
-            is_playing = not self.player.pause
+            is_playing = not self.player.pause and not at_end
 
             # Remux quality switch: keep stick + clock pinned until seek lands.
             # Buffering overlay: freeze wall-clock extrapolation (scroller must not
