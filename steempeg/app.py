@@ -6841,6 +6841,10 @@ def main():
     parser.add_argument('--update-handler', action='store_true')
     parser.add_argument('--job', type=str, default="")
     parser.add_argument('--background', action='store_true')
+    parser.add_argument(
+        "--experimental-native-scale", action="store_true",
+        help="Try whole-window live Qt DPI scaling on Windows for this session",
+    )
     args, unknown = parser.parse_known_args()
 
     from steempeg.infra.tls_ca import ensure_tls_ca_bundle
@@ -6943,9 +6947,13 @@ def main():
     startup_scale = normalize_interface_scale(settings.get(KEY_INTERFACE_SCALE))
     with qt_interface_scale(startup_scale):
         app = QApplication(sys.argv)
-    app.timeline_interface_scale = InterfaceScaleController(
-        startup_scale, tuple(value for value, _ in INTERFACE_SCALE_LABELS if value), app
-    )
+    scale_steps = tuple(value for value, _ in INTERFACE_SCALE_LABELS if value)
+    if args.experimental_native_scale and sys.platform == "win32":
+        from steempeg.ui.windows_native_scale import install_native_scale
+
+        app.native_interface_scale = install_native_scale(app, startup_scale, scale_steps)
+    else:
+        app.timeline_interface_scale = InterfaceScaleController(startup_scale, scale_steps, app)
     app.setApplicationName("Steempeg")
     app.setApplicationDisplayName("Steempeg")
     from steempeg.ui.popup_dismiss import install_popup_opener_dismiss

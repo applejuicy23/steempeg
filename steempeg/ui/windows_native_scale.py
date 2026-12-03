@@ -1,0 +1,160 @@
+"""Opt-in live DPI probe for the exact Qt build tested on Windows."""
+from __future__ import annotations
+
+import ctypes
+import logging
+import math
+import os
+import platform
+import sys
+import time
+from pathlib import Path
+
+from PySide6 import QtGui
+from PySide6.QtCore import QEvent, QRect, Qt, qVersion
+from shiboken6 import isValid
+
+from steempeg.ui.interface_scale import InterfaceScale, InterfaceScaleController
+
+_LOG = logging.getLogger(__name__)
+_TESTED_QT_VERSION = "6.11.2"
+_SET_GLOBAL_FACTOR = "?setGlobalFactor@QHighDpiScaling@@SAXN@Z"
+
+
+def install_native_scale(app, startup_percent, steps):
+    """Resolve the named export from PySide's own Qt DLL before installing keys."""
+    if (sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64")
+            or app.platformName() != "windows" or qVersion() != _TESTED_QT_VERSION):
+        _LOG.warning("Native live DPI disabled: unsupported Qt %s / %s / %s",
+                     qVersion(), app.platformName(), platform.machine())
+        return None
+
+    try:
+        library = ctypes.CDLL(str(Path(QtGui.__file__).with_name("Qt6Gui.dll")))
+        setter = getattr(library, _SET_GLOBAL_FACTOR)
+        setter.argtypes = [ctypes.c_double]
+        setter.restype = None
+    except (OSError, AttributeError) as exc:
+        _LOG.warning("Native live DPI disabled: Qt export unavailable (%s)", exc)
+        return None
+
+    baseline = 1.0
+    if not startup_percent:
+        try:
+            baseline = float(os.environ.get("QT_SCALE_FACTOR", "1"))
+        except ValueError:
+            baseline = 1.0
+        if not math.isfinite(baseline) or baseline <= 0:
+            baseline = 1.0
+    return WindowsNativeScale(app, startup_percent, steps, setter, baseline)
+
+
+class WindowsNativeScale(InterfaceScaleController):
+    def __init__(self, app, startup_percent, steps, set_global_factor, baseline):
+        super().__init__(startup_percent, steps, app)
+        self._app = app
+        self._set_global_factor = set_global_factor
+        self._baseline = baseline
+        self._enabled = True
+        app.installEventFilter(self)
+        _LOG.info("Native live DPI experiment active at %d%% (Qt %s)", self.scale.percent, qVersion())
+
+    def eventFilter(self, obj, event):
+        if not self._enabled or event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            return False
+        mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        if mods not in (ctrl, ctrl | Qt.KeyboardModifier.ShiftModifier):
+            return False
+        key = event.key()
+        if key not in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus):
+            return False
+        if event.type() == QEvent.Type.KeyPress:
+            self.step(-1 if key == Qt.Key.Key_Minus else 1)
+        event.accept()
+        return True
+
+    def _apply(self):
+        previous, target = self.scale.percent, self._target
+        if not self._enabled or target == previous:
+            return
+        started = time.perf_counter()
+        windows, visible = self._snapshot_windows()
+        try:
+            self._apply_native_factor(previous, target, windows, visible)
+        except Exception:
+            self._enabled = False
+            self._app.removeEventFilter(self)
+            _LOG.exception("Native live DPI failed at %d%%; disabling the experiment", target)
+            try:
+                self._apply_native_factor(previous, previous, windows, visible, verify=False)
+            except Exception:
+                _LOG.exception("Native live DPI rollback failed; restart in regular mode")
+            return
+        self.scale = InterfaceScale(target, target)
+        self.changed.emit(self.scale)
+        _LOG.info("Native live DPI applied: %d%% in %.1f ms",
+                  target, (time.perf_counter() - started) * 1000)
+
+    def _snapshot_windows(self):
+        windows = self._app.allWindows()
+        widgets = {
+            widget.windowHandle(): widget for widget in self._app.topLevelWidgets()
+            if widget.windowHandle() is not None
+        }
+        visible = []
+        for window in windows:
+            screen = window.screen()
+            if screen is None or not window.isVisible():
+                continue
+            preserve_frame = (
+                window.isTopLevel() and window.windowState() == Qt.WindowState.WindowNoState
+                and window.type() in (Qt.WindowType.Window, Qt.WindowType.Dialog, Qt.WindowType.Tool)
+            )
+            frame = None
+            if preserve_frame:
+                frame = QRect(window.geometry())
+                frame.translate(-screen.geometry().topLeft())
+            visible.append((window, widgets.get(window), screen, window.devicePixelRatio(), frame))
+        return windows, visible
+
+    def _apply_native_factor(self, previous, target, windows, visible, *, verify=True):
+        factor = target / previous
+        self._set_global_factor(self._baseline * target / 100)
+        for window in windows:
+            if isValid(window) and window.screen() is not None:
+                # The private setter refreshes QScreen. Existing QWindows still
+                # cache their DPR until Qt's screen-change handler refreshes it.
+                window.screenChanged.emit(window.screen())
+
+        for window, widget, screen, _, frame in visible:
+            if not isValid(window) or not window.isVisible():
+                continue
+            if widget is not None and not isValid(widget):
+                widget = None
+            if frame is not None and window.screen() == screen:
+                origin = screen.geometry().topLeft()
+                host = widget if widget is not None else window
+                host.setGeometry(
+                    origin.x() + round(frame.x() / factor),
+                    origin.y() + round(frame.y() / factor),
+                    round(frame.width() / factor),
+                    round(frame.height() / factor),
+                )
+            elif widget is not None and window.windowState() in (
+                Qt.WindowState.WindowMaximized, Qt.WindowState.WindowFullScreen
+            ):
+                # Windows already resized the platform window in logical pixels.
+                # Give QWidget the same size without changing its window state.
+                widget.resize(window.size())
+            window.requestUpdate()
+
+        for window, _, screen, dpr, _ in visible:
+            if not isValid(window) or not window.isVisible():
+                continue
+            if (verify and window.screen() == screen
+                    and not math.isclose(window.devicePixelRatio(), dpr * factor, abs_tol=0.01)):
+                raise RuntimeError(
+                    f"{window.objectName() or window.title()!r}: window DPR "
+                    f"{window.devicePixelRatio():.3f}, expected {dpr * factor:.3f}"
+                )
