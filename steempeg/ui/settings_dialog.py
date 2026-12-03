@@ -1883,6 +1883,11 @@ class SettingsDialog(SteempegDialog):
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
+        btn_restart = QPushButton("Restart App")
+        btn_restart.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_restart.clicked.connect(self._restart_app)
+        self._btn_restart = btn_restart
+        actions.addWidget(btn_restart)
         actions.addStretch(1)
         btn_cancel = QPushButton("Cancel")
         btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -3054,7 +3059,7 @@ class SettingsDialog(SteempegDialog):
             if btn is getattr(self, "_btn_apply", None):
                 btn.setStyleSheet(about_sec + "QPushButton#settingsApplyBtn { padding: 6px 14px; }")
                 continue
-            if btn is getattr(self, "_btn_cancel", None):
+            if btn in (self._btn_cancel, self._btn_restart):
                 btn.setStyleSheet(about_sec)
                 continue
             btn.setStyleSheet(sec_qss)
