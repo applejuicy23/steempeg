@@ -577,6 +577,7 @@ class SettingsDialog(SteempegDialog):
 
     def refresh_before_opening(self) -> None:
         """Refresh values sourced from live state rather than saved preferences."""
+        self._settings_search.clear()
         with QSignalBlocker(self._chk_autostart):
             self._chk_autostart.setChecked(read_autostart_enabled())
         settings = _load_settings(self._app)
@@ -629,6 +630,7 @@ class SettingsDialog(SteempegDialog):
         export_row = QHBoxLayout()
         export_row.setSpacing(8)
         self._edit_export_folder = QLineEdit()
+        self._edit_export_folder.setAccessibleName("Export folder")
         self._edit_export_folder.setPlaceholderText(default_export_dir())
         self._committed_export_folder = resolve_permanent_export_folder(settings)
         self._edit_export_folder.setText(self._committed_export_folder)
@@ -962,6 +964,7 @@ class SettingsDialog(SteempegDialog):
         scale_label = QLabel("Scale")
         scale_label.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
         self._combo_interface_scale = QComboBox()
+        self._combo_interface_scale.setAccessibleName("Interface scale")
         self._combo_interface_scale.setMaxVisibleItems(8)
         from steempeg.ui.library.library_styles import install_library_vertical_scrollbar
 
@@ -1732,6 +1735,7 @@ class SettingsDialog(SteempegDialog):
         color_row = QHBoxLayout()
         color_row.addWidget(QLabel("Accent color"))
         self._pro_accent_button = QPushButton()
+        self._pro_accent_button.setAccessibleName("Accent color")
         self._pro_accent_button.setIconSize(QSize(16, 16))
         self._pro_accent_button.clicked.connect(self._pick_pro_accent)
         color_row.addWidget(self._pro_accent_button)
@@ -1805,6 +1809,7 @@ class SettingsDialog(SteempegDialog):
         shot_row = QHBoxLayout()
         shot_row.setSpacing(8)
         self._edit_screenshots = QLineEdit()
+        self._edit_screenshots.setAccessibleName("Screenshots folder")
         self._edit_screenshots.setPlaceholderText(default_screenshots_dir())
         self._edit_screenshots.setText(resolve_screenshots_folder(settings))
         btn_browse_shots = QPushButton("Browse…")
@@ -1921,14 +1926,27 @@ class SettingsDialog(SteempegDialog):
     def _mount_settings_frame(self, root: QVBoxLayout):
         """Puts the built pages into the picked frame: rail + cards, one scroll, or classic tabs."""
         from steempeg.ui import ui_theme as ut
+        from steempeg.ui.settings_search import SettingsSearch
         from steempeg.ui.widgets.setting_help import place_setting_help
 
+        self._settings_search = SettingsSearch(self, self._settings_page_visible)
+        self._settings_search.setting_selected.connect(self._reveal_search_result)
+        self._settings_search.results_visible.connect(self._show_settings_search_results)
+        self._settings_search_scroll = _scroll_settings_tab(
+            self._settings_search.results_body, self._settings_body_bg()
+        )
+        self._settings_search_scroll.hide()
+        classic_tabs = self._settings_layout == settings_layouts.SETTINGS_LAYOUT_TABS
         place_setting_help(self._pane_controls.layout())
-        for _title, _page, page_layout in self._settings_pages:
+        for index, (title, _page, page_layout) in enumerate(self._settings_pages):
             place_setting_help(page_layout)
+            # PRO and Ko-fi already have their own panels.
+            if title not in ("PRO", "Ko-fi"):
+                settings_layouts.regroup_page_into_cards(page_layout, framed=not classic_tabs)
+            self._settings_search.index_page(index, title, page_layout)
             yield
 
-        if self._settings_layout == settings_layouts.SETTINGS_LAYOUT_TABS:
+        if classic_tabs:
             tabs = QTabWidget()
             tabs.setStyleSheet(ut.settings_dialog_tabs_stylesheet())
             tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -1939,15 +1957,14 @@ class SettingsDialog(SteempegDialog):
                 else:
                     tabs.addTab(tab, title)
             self._settings_tabs = tabs
-            root.addWidget(tabs, 1)
+            self._settings_search.setMaximumWidth(settings_layouts.SETTINGS_RAIL_WIDTH)
+            root.addWidget(self._settings_search)
+            body = QHBoxLayout()
+            body.addWidget(tabs, 1)
+            body.addWidget(self._settings_search_scroll, 1)
+            root.addLayout(body, 1)
             return
 
-        for title, _page, page_layout in self._settings_pages:
-            # These pages already provide their own banner and padding.
-            if title in ("PRO", "Ko-fi"):
-                continue
-            settings_layouts.regroup_page_into_cards(page_layout)
-            yield
         pages = [(title, page) for title, page, _layout in self._settings_pages]
 
         def wrap_on_dialog_face(page: QWidget) -> QScrollArea:
@@ -1965,6 +1982,26 @@ class SettingsDialog(SteempegDialog):
                 yield
         self._settings_frame = frame
         self._settings_tabs = frame.stack
+        frame.rail.layout().insertWidget(0, self._settings_search)
+        frame.layout().addWidget(self._settings_search_scroll, 1)
+        for button in frame.buttons:
+            button.pressed.connect(self._settings_search.clear)
+
+    def _show_settings_search_results(self, active: bool) -> None:
+        self._settings_tabs.setVisible(not active)
+        self._settings_search_scroll.setVisible(active)
+        if active:
+            self._settings_search_scroll.verticalScrollBar().setValue(0)
+
+    def _settings_page_visible(self, index: int) -> bool:
+        if isinstance(self._settings_tabs, QTabWidget):
+            return self._settings_tabs.isTabVisible(index)
+        return not self._settings_frame.buttons[index].isHidden()
+
+    def _reveal_search_result(self, target: QWidget) -> None:
+        self._settings_search_scroll.ensureWidgetVisible(target, 0, 20)
+        if target.isEnabled() and target.focusPolicy() != Qt.FocusPolicy.NoFocus:
+            target.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _settings_body_bg(self) -> str:
         """Fill behind the pages: shell gray for classic tabs, the dialog face for card frames."""
@@ -2217,6 +2254,7 @@ class SettingsDialog(SteempegDialog):
             self._settings_frame.set_page_visible(index, visible, fallback=fallback)
         self._sync_pro_promo_banner()
         self._refresh_kofi_links()
+        self._settings_search.refresh()
 
     def _set_hide_kofi(self, hidden: bool) -> None:
         self._hide_kofi = bool(hidden)
@@ -2402,6 +2440,7 @@ class SettingsDialog(SteempegDialog):
                 pass
         self._sync_pro_promo_banner()
         self._pro_appearance_options.setVisible(self._steempeg_pro)
+        self._settings_search.refresh()
 
     def _set_pro_appearance(self, key: str, value: bool | str) -> None:
         self._save_setting(key, value)
@@ -2968,9 +3007,10 @@ class SettingsDialog(SteempegDialog):
             # 26px min-height and a border, which is taller than the spin, so
             # the glyphs draw outside the box. Filter time fields leave that
             # editor alone and put the face on the field itself.
-            if isinstance(edit.parentWidget(), QSpinBox):
+            if isinstance(edit.parentWidget(), QSpinBox) or edit.objectName() == "settingsSearchInput":
                 continue
             edit.setStyleSheet(edit_qss)
+        self._settings_search.apply_chrome()
 
         from steempeg.ui.smart_deletor_panel import _field_style
 
@@ -3039,6 +3079,8 @@ class SettingsDialog(SteempegDialog):
             card.setStyleSheet(card_qss)
         bg = self._settings_body_bg()
         for scroll in self.findChildren(QScrollArea):
+            if scroll.objectName() == settings_layouts.RAIL_SCROLL_OBJECT_NAME:
+                continue
             inner = scroll.widget()
             if inner is None:
                 continue

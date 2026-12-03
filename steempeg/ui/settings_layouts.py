@@ -47,8 +47,9 @@ SETTINGS_LAYOUT_LABELS: tuple[tuple[str, str], ...] = (
 SECTION_TITLE_PROPERTY = "settingsSectionTitle"
 CARD_OBJECT_NAME = "settingsCard"
 RAIL_BUTTON_OBJECT_NAME = "settingsRailButton"
+RAIL_SCROLL_OBJECT_NAME = "settingsRailScroll"
 
-_RAIL_WIDTH = 188
+SETTINGS_RAIL_WIDTH = 188
 _RAIL_ICON_PX = 16
 # Room between the glyph and the page name. Qt's own icon gap is 4px.
 _RAIL_ICON_GAP = 12
@@ -288,21 +289,25 @@ def settings_page_title_stylesheet() -> str:
     )
 
 
-def _start_card(page_layout: QVBoxLayout) -> QVBoxLayout:
+def _start_card(page_layout: QVBoxLayout, *, framed: bool) -> QVBoxLayout:
     """Appends an empty section card to the page and returns its layout."""
     card = QFrame()
-    card.setObjectName(CARD_OBJECT_NAME)
-    card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-    card.setStyleSheet(settings_card_stylesheet())
     card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
     card_layout = QVBoxLayout(card)
-    card_layout.setContentsMargins(14, 12, 14, 14)
-    card_layout.setSpacing(8)
+    if framed:
+        card.setObjectName(CARD_OBJECT_NAME)
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        card.setStyleSheet(settings_card_stylesheet())
+        card_layout.setContentsMargins(14, 12, 14, 14)
+        card_layout.setSpacing(8)
+    else:
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(page_layout.spacing())
     page_layout.addWidget(card)
     return card_layout
 
 
-def regroup_page_into_cards(page_layout: QVBoxLayout) -> None:
+def regroup_page_into_cards(page_layout: QVBoxLayout, *, framed: bool = True) -> None:
     """Moves a flat settings page into cards, one card per section title.
 
     Stretches from the flat page are dropped; one stretch goes back at the end
@@ -319,11 +324,11 @@ def regroup_page_into_cards(page_layout: QVBoxLayout) -> None:
         if widget is None and child_layout is None:
             continue
         if widget is not None and widget.property(SECTION_TITLE_PROPERTY):
-            card_layout = _start_card(page_layout)
+            card_layout = _start_card(page_layout, framed=framed)
             card_layout.addWidget(widget)
             continue
         if card_layout is None:
-            card_layout = _start_card(page_layout)
+            card_layout = _start_card(page_layout, framed=framed)
         if widget is not None:
             card_layout.addWidget(widget)
         else:
@@ -335,20 +340,37 @@ def _build_rail(titles: list[str]) -> tuple[QFrame, list[QPushButton]]:
     """Builds the left section rail with one checkable pill per page."""
     rail = QFrame()
     rail.setObjectName("settingsRail")
-    rail.setFixedWidth(_RAIL_WIDTH)
+    rail.setFixedWidth(SETTINGS_RAIL_WIDTH)
     rail.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
     rail.setStyleSheet("QFrame#settingsRail { background: transparent; border: none; }")
     rail_layout = QVBoxLayout(rail)
     rail_layout.setContentsMargins(0, 4, 10, 4)
     rail_layout.setSpacing(6)
-    rail_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
+    navigation = QWidget()
+    nav_layout = QVBoxLayout(navigation)
+    nav_layout.setContentsMargins(0, 0, 0, 0)
+    nav_layout.setSpacing(6)
     buttons: list[QPushButton] = []
     for title in titles:
-        btn = SettingsRailButton(title, rail)
-        rail_layout.addWidget(btn)
+        btn = SettingsRailButton(title, navigation)
+        nav_layout.addWidget(btn)
         buttons.append(btn)
-    rail_layout.addStretch(1)
+    nav_layout.addStretch(1)
+
+    scroll = QScrollArea()
+    scroll.setObjectName(RAIL_SCROLL_OBJECT_NAME)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setWidgetResizable(True)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setWidget(navigation)
+    navigation.setAutoFillBackground(False)
+    scroll.viewport().setAutoFillBackground(False)
+    scroll.setStyleSheet(
+        f"QScrollArea#{RAIL_SCROLL_OBJECT_NAME} {{ background: transparent; border: none; }}"
+    )
+    rail_layout.addWidget(scroll, 1)
     return rail, buttons
 
 
