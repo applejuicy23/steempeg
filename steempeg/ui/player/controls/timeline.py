@@ -32,11 +32,13 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QImage,
+    QKeySequence,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
     QRegion,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -58,6 +60,7 @@ from steempeg.ui.pro_appearance import accent_qcolor
 from steempeg.infra.paths import get_resource_path
 from steempeg.ui import design_tokens as tok
 from steempeg.ui.edit_marker_dialog import EditSteamMarkerDialog
+from steempeg.ui.interface_scale import InterfaceScale
 from steempeg.ui.marker_icons import TIMELINE_MARKER_LOGICAL
 from steempeg.ui.player.thumbnails import PreviewSniperWorker, preview_bucket_sec, MAX_BATCH_SEC
 from steempeg.core.steam_screenshots import timeline_json_start_utc
@@ -402,6 +405,7 @@ class TimelineCanvas(QWidget):
     # Seek strip height: Steam Game Recording bar ≈13px at 2560×1440 (= Large).
     # S/M/L keep this height — only digits / ticks scale.
     _TRACK_H = 13.0
+    _TRACK_PAD = 12.0
     # Leave room above the strip for timeline pins (20px logical).
     _TRACK_Y = float(TIMELINE_MARKER_LOGICAL + 10)
     _CANVAS_H = int(_TRACK_Y + _TRACK_H + _RULER_GAP + _MAJOR_TICK_H + _BOTTOM_PAD)
@@ -420,9 +424,11 @@ class TimelineCanvas(QWidget):
     duplicate_marker_requested = Signal(object)
     # Host chrome (Marker settings gear) follows empty vs non-empty pin list.
     marker_chrome_changed = Signal()
+    interaction_finished = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.interface_scale = InterfaceScale()
         self.duration_ms = 0
         self.setMouseTracking(True)
 
@@ -623,8 +629,18 @@ class TimelineCanvas(QWidget):
             + self._MAJOR_TICK_H
             + self._BOTTOM_PAD
         )
-        self.setMinimumHeight(self._CANVAS_H)
+        self.setMinimumHeight(self.scaled_height)
         self.update()
+
+    @property
+    def scaled_height(self) -> int:
+        return self.interface_scale.pixels(self._CANVAS_H)
+
+    def set_interface_scale(self, scale: InterfaceScale) -> None:
+        self.interface_scale = scale
+        self.setMinimumHeight(self.scaled_height)
+        self.resize(self.width(), self.scaled_height)
+        self.dismiss_hover_tools()
 
     def apply_tooltip_theme(self) -> None:
         """Re-tint floating scrub tip + hover preview after Default ↔ TrueDark switch."""
@@ -686,7 +702,7 @@ class TimelineCanvas(QWidget):
 
     def _apply_marker_track_y(self, y: float) -> None:
         """Apply groove Y + canvas height; notify the scroll host if height changed."""
-        prev_h = int(getattr(self, "_CANVAS_H", 0) or 0)
+        prev_h = self.scaled_height
         self._TRACK_Y = float(y)
         self._CANVAS_H = int(
             self._TRACK_Y
@@ -695,12 +711,13 @@ class TimelineCanvas(QWidget):
             + self._MAJOR_TICK_H
             + self._BOTTOM_PAD
         )
-        self.setMinimumHeight(self._CANVAS_H)
-        if self._CANVAS_H != prev_h:
+        height = self.scaled_height
+        self.setMinimumHeight(height)
+        if height != prev_h:
             w = self.parentWidget()
             while w is not None:
                 if hasattr(w, "_recompute_container_height"):
-                    self.resize(max(1, self.width()), self._CANVAS_H)
+                    self.resize(max(1, self.width()), height)
                     w._recompute_container_height()
                     break
                 w = w.parentWidget()
@@ -1416,8 +1433,10 @@ class TimelineCanvas(QWidget):
         """Return 'trim_l', 'trim_r', or None. Vertical grab zone matches paint + hover cursor."""
         if not self.is_trim_mode:
             return None
+        scale = self.interface_scale.factor
+        y /= scale
         track_y, track_height = self._TRACK_Y, self._TRACK_H
-        hit_tolerance = 10.0
+        hit_tolerance = 10.0 * scale
         vertical_pad = 10.0
         if y < track_y - vertical_pad or y > track_y + track_height + vertical_pad:
             return None
@@ -1578,11 +1597,13 @@ class TimelineCanvas(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         
-        width = float(self.width())
-        pad = 12.0
+        scale = self.interface_scale.factor
+        width = self.width() / scale
+        pad = self._TRACK_PAD
         usable_w = width - (pad * 2)
 
         painter.fillRect(self.rect(), QColor(_timeline_strip_fill()))
+        painter.scale(scale, scale)
         
         track_height = self._TRACK_H
         track_y = self._TRACK_Y
@@ -1606,12 +1627,12 @@ class TimelineCanvas(QWidget):
 
         if self.duration_ms <= 0: return
         
-        fill_x_end = self.ms_to_x(self.visual_ms)
+        fill_x_end = self._x_for_time(self.visual_ms)
         painter.fillRect(QRectF(pad, track_y, fill_x_end - pad, track_height), accent_qcolor(self.fill_color))
         
         if self.is_trim_mode:
-            start_x = self.ms_to_x(self.trim_start_ms)
-            end_x = self.ms_to_x(self.trim_end_ms)
+            start_x = self._x_for_time(self.trim_start_ms)
+            end_x = self._x_for_time(self.trim_end_ms)
             painter.fillRect(QRectF(start_x, track_y, end_x - start_x, track_height), self.trim_body_color)
             painter.fillRect(QRectF(start_x, track_y - 2.0, 4.0, track_height + 4.0), self.trim_handle_color)
             painter.fillRect(QRectF(end_x - 4.0, track_y - 2.0, 4.0, track_height + 4.0), self.trim_handle_color)
@@ -1620,8 +1641,8 @@ class TimelineCanvas(QWidget):
         for seg_start, seg_end, seg_mode in getattr(self, 'mode_segments', []):
             if seg_mode in (0, 1): 
                 continue
-            sx = self.ms_to_x(seg_start)
-            ex = self.ms_to_x(min(seg_end, self.duration_ms))
+            sx = self._x_for_time(seg_start)
+            ex = self._x_for_time(min(seg_end, self.duration_ms))
             if ex - sx <= 0:
                 continue
             seg_rect = QRectF(sx, track_y, ex - sx, track_height)
@@ -1641,14 +1662,14 @@ class TimelineCanvas(QWidget):
             painter.setPen(QPen(QColor(240, 200, 60), 2, Qt.DashLine))
             dash_y = int(track_y + track_height + 1)
             for a, b in self.clip_ranges:
-                ax = self.ms_to_x(a)
-                bx = self.ms_to_x(min(b, self.duration_ms))
+                ax = self._x_for_time(a)
+                bx = self._x_for_time(min(b, self.duration_ms))
                 if bx - ax > 0:
                     painter.drawLine(int(ax), dash_y, int(bx), dash_y)
 
         for marker in self._markers_in_duration():
             if marker['is_round']:
-                m_x = self.ms_to_x(marker['time_ms'])
+                m_x = self._x_for_time(marker['time_ms'])
                 # Draw a 2px-wide tick mark over the purple background,
                 # but BEFORE the white playhead bar is drawn at the end of the function!
                 painter.fillRect(QRectF(m_x - 1.0, track_y, 2.0, track_height), QColor(255, 255, 255, 140))
@@ -1689,7 +1710,7 @@ class TimelineCanvas(QWidget):
 
         current_sec = float(start_sec)
         while current_sec <= end_sec + 1e-6:
-            x = self.ms_to_x(current_sec * 1000.0)
+            x = self._x_for_time(current_sec * 1000.0)
             x_pix = round(x)
             if step >= 1:
                 is_major = int(round(current_sec)) % int(major_every) == 0
@@ -1730,7 +1751,7 @@ class TimelineCanvas(QWidget):
         conn_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
 
         def draw_marker(marker, is_hovered):
-            m_x = self.ms_to_x(marker["time_ms"])
+            m_x = self._x_for_time(marker["time_ms"])
             pix = self.get_icon_pixmap(marker)
             if not pix:
                 return
@@ -1787,7 +1808,7 @@ class TimelineCanvas(QWidget):
         
         for marker in sorted_markers:
             if marker != hovered_m:
-                m_x = self.ms_to_x(marker['time_ms'])
+                m_x = self._x_for_time(marker['time_ms'])
                 
                 # If the distance to the previous marker is less than one pin, fade it
                 if (m_x - last_drawn_x) < marker_width:
@@ -1809,7 +1830,7 @@ class TimelineCanvas(QWidget):
         if getattr(self, 'is_hovering', False) and not getattr(self, 'is_hovering_trim_handle', False) and self.drag_state == 'none' and not getattr(self, 'hovered_marker', None):
             if getattr(self, 'has_custom_scroller', False):
                 ghost_w = float(getattr(self, 'master_scroller_w', self.master_scroller_img.width()))
-                ghost_x = max(pad, min(self.hover_x - (ghost_w / 2.0), width - pad - ghost_w))
+                ghost_x = max(pad, min(self.hover_x / scale - (ghost_w / 2.0), width - pad - ghost_w))
                 ghost_y = track_y - self.master_head_h
                 painter.save()
                 painter.setRenderHint(QPainter.Antialiasing, True)
@@ -1819,7 +1840,7 @@ class TimelineCanvas(QWidget):
                 painter.restore()
             else:
                 ghost_w = 4.0
-                ghost_x = max(pad, min(self.hover_x - (ghost_w / 2.0), width - pad - ghost_w))
+                ghost_x = max(pad, min(self.hover_x / scale - (ghost_w / 2.0), width - pad - ghost_w))
                 painter.fillRect(QRectF(ghost_x, track_y - 4.0, ghost_w, track_height + 8.0), QColor(255, 255, 255, 80))
 
         #  ULTRA SCROLLER ASSEMBLY 
@@ -1855,14 +1876,18 @@ class TimelineCanvas(QWidget):
                 if 0 <= marker["time_ms"] <= self.duration_ms)
 
     def ms_to_x(self, ms):
-        pad = 12.0
-        usable_w = float(self.width()) - (pad * 2)
-        if self.duration_ms <= 0 or usable_w <= 0: return pad
-        x = pad + (ms / self.duration_ms) * usable_w
-        return max(pad, min(x, float(self.width()) - pad))
+        return self._x_for_time(ms) * self.interface_scale.factor
+
+    def _x_for_time(self, ms):
+        """Map time to the unscaled coordinates used by the painter."""
+        pad = self._TRACK_PAD
+        usable_w = self.width() / self.interface_scale.factor - (pad * 2)
+        if self.duration_ms <= 0 or usable_w <= 0:
+            return pad
+        return pad + max(0.0, min(ms / self.duration_ms, 1.0)) * usable_w
 
     def x_to_ms(self, x):
-        pad = 12.0
+        pad = self._TRACK_PAD * self.interface_scale.factor
         usable_w = float(self.width()) - (pad * 2)
         if usable_w <= 0: return 0
         relative_x = max(0.0, min(x - pad, usable_w))
@@ -1952,6 +1977,8 @@ class TimelineCanvas(QWidget):
         """Return the marker under canvas coords (x, y), or None."""
         from steempeg.ui.marker_icons import TIMELINE_MARKER_LOGICAL
 
+        scale = self.interface_scale.factor
+        x, y = x / scale, y / scale
         on_strip = self._markers_on_strip()
         track_y = float(self._TRACK_Y)
         track_h = float(self._TRACK_H)
@@ -1969,7 +1996,7 @@ class TimelineCanvas(QWidget):
         best = None
         best_dx = None
         for marker in self._markers_in_duration():
-            m_x = self.ms_to_x(marker["time_ms"])
+            m_x = self._x_for_time(marker["time_ms"])
             pix = self.get_icon_pixmap(marker)
             if pix:
                 dpr = max(float(pix.devicePixelRatio() or 1.0), 1.0)
@@ -2437,7 +2464,7 @@ class TimelineCanvas(QWidget):
             press = self._marker_press
             dx = float(x) - float(press["x"])
             dy = float(y) - float(press["y"])
-            if (dx * dx + dy * dy) ** 0.5 >= self._MARKER_DRAG_THRESHOLD_PX:
+            if (dx * dx + dy * dy) ** 0.5 >= self._MARKER_DRAG_THRESHOLD_PX * self.interface_scale.factor:
                 self.drag_state = "marker"
                 self.pause_requested.emit()
                 if hasattr(self, "text_tooltip"):
@@ -2494,6 +2521,7 @@ class TimelineCanvas(QWidget):
                 self.resume_requested.emit()
         self.drag_state = 'none'
         self._marker_press = None
+        self.interaction_finished.emit()
 
     def _finalize_marker_drag(self, marker: dict) -> None:
         """Clamp, de-dupe exact ms, persist, refresh open Marker Settings."""
@@ -2686,7 +2714,8 @@ class TimelineOverviewScrollBar(QScrollBar):
         self.update()
 
     def _groove_rect(self) -> QRect:
-        return self.rect().adjusted(self._M_L, self._M_T, -self._M_R, -self._M_B)
+        px = self._canvas.interface_scale.pixels
+        return self.rect().adjusted(px(self._M_L), px(self._M_T), -px(self._M_R), -px(self._M_B))
 
     def _scroll_fraction(self) -> float:
         gmin, gmax = int(self.minimum()), int(self.maximum())
@@ -2723,7 +2752,8 @@ class TimelineOverviewScrollBar(QScrollBar):
         gw = max(1, groove.width())
         if span <= 0:
             return QRect(groove.left(), groove.top(), gw, groove.height())
-        thumb_w = max(self._MIN_THUMB_W, int(round(gw * page / float(span + page))))
+        thumb_w = max(self._canvas.interface_scale.pixels(self._MIN_THUMB_W),
+                      int(round(gw * page / float(span + page))))
         thumb_w = min(thumb_w, gw)
         usable = max(0, gw - thumb_w)
         x = groove.left() + int(round(usable * (int(self.value()) - gmin) / float(span)))
@@ -2731,6 +2761,8 @@ class TimelineOverviewScrollBar(QScrollBar):
 
     def paintEvent(self, event):
         # Full custom paint so the white stick cannot be covered by QSS.
+        if self._canvas is None:
+            return
         groove = self._groove_rect()
         if groove.width() <= 1 or groove.height() <= 1:
             return
@@ -2739,6 +2771,7 @@ class TimelineOverviewScrollBar(QScrollBar):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.fillRect(self.rect(), QColor(_timeline_strip_fill()))
+        scale = self._canvas.interface_scale.factor
 
         # Capsule track (full round ends).
         radius = float(groove.height()) * 0.5
@@ -2759,16 +2792,16 @@ class TimelineOverviewScrollBar(QScrollBar):
                 # Ideal thumb would sit further along as it shrinks; map that
                 # offset into the clamped outer pill (0 at start → flush right).
                 slack = outer_w - true_w
-                inner_w = max(2.0, true_w)
+                inner_w = max(2.0 * scale, true_w)
                 # Keep a visible sliver even at extreme zoom.
-                if inner_w > outer_w - 1.0:
-                    inner_w = max(2.0, outer_w - 1.0)
+                if inner_w > outer_w - scale:
+                    inner_w = max(2.0 * scale, outer_w - scale)
                     slack = outer_w - inner_w
                 inner_x = float(thumb.left()) + t * slack
-                inset = 1.0
-                inner_h = max(2.0, float(thumb.height()) - inset * 2.0)
+                inset = scale
+                inner_h = max(2.0 * scale, float(thumb.height()) - inset * 2.0)
                 inner_y = float(thumb.top()) + inset
-                inner_r = max(1.0, inner_h * 0.5)
+                inner_r = max(scale, inner_h * 0.5)
                 painter.setBrush(
                     accent_qcolor(self._THUMB_INNER_HOVER if active else self._THUMB_INNER)
                 )
@@ -2785,24 +2818,26 @@ class TimelineOverviewScrollBar(QScrollBar):
                 ms = float(getattr(canvas, "visual_ms", 0) or 0)
                 ratio = max(0.0, min(1.0, ms / duration))
                 x = float(groove.left()) + ratio * float(groove.width())
-                x = max(float(groove.left()) + 2.0, min(float(groove.right()) - 2.0, x))
-                stick_w = 3.0
+                edge = 2.0 * scale
+                x = max(float(groove.left()) + edge, min(float(groove.right()) - edge, x))
+                stick_w = 3.0 * scale
                 painter.setBrush(self._MARK)
                 painter.drawRoundedRect(
                     QRectF(
                         x - stick_w * 0.5,
-                        float(groove.top()) + 1.0,
+                        float(groove.top()) + scale,
                         stick_w,
-                        max(2.0, float(groove.height()) - 2.0),
+                        max(edge, float(groove.height()) - edge),
                     ),
-                    1.0,
-                    1.0,
+                    scale,
+                    scale,
                 )
 
         painter.end()
 
 
 class CustomTimelineWidget(QScrollArea):
+    interface_scale_changed = Signal(object)
     pause_requested = Signal()        
     seek_requested = Signal(int)      
     resume_requested = Signal()
@@ -2867,30 +2902,99 @@ class CustomTimelineWidget(QScrollArea):
         overview.setStyleSheet(self._overview_bar_stylesheet())
         self.zoom_level = 1.0
         self.update_scrollbar_visibility()
+        self._pending_interface_scale = None
+        self._scaled_view_geometry = None
+        self._scale_view_anchor = None
+        self._scale_restore_timer = QTimer(self)
+        self._scale_restore_timer.setSingleShot(True)
+        self._scale_restore_timer.timeout.connect(self._restore_scaled_viewport)
+        self.canvas.interaction_finished.connect(self._apply_pending_interface_scale)
+        overview.sliderReleased.connect(self._apply_pending_interface_scale)
+        controller = getattr(QApplication.instance(), "timeline_interface_scale", None)
+        if controller is not None:
+            controller.changed.connect(self.set_interface_scale)
+            self.set_interface_scale(controller.scale)
+            for keys, direction in (
+                (("Ctrl++", "Ctrl+=", "Ctrl+Shift++", "Ctrl+Shift+="), 1),
+                (("Ctrl+-",), -1),
+            ):
+                shortcut = QShortcut(self)
+                shortcut.setKeys([QKeySequence(key) for key in keys])
+                shortcut.activated.connect(lambda step=direction: controller.step(step))
+
+    def set_interface_scale(self, scale: InterfaceScale) -> None:
+        bar = self.horizontalScrollBar()
+        if self.canvas.drag_state != "none" or bar.isSliderDown():
+            self._pending_interface_scale = scale
+            return
+        self._pending_interface_scale = None
+        if scale == self.canvas.interface_scale:
+            return
+        if scale.factor == self.canvas.interface_scale.factor:
+            self.canvas.interface_scale = scale
+            return
+
+        geometry = self._viewport_geometry()
+        if not self._scale_restore_timer.isActive() and geometry != self._scaled_view_geometry:
+            old_scroll, viewport_width, _, _ = geometry
+            self._scale_view_anchor = (
+                old_scroll == bar.minimum(),
+                old_scroll == bar.maximum(),
+                self.canvas.x_to_ms(old_scroll + viewport_width / 2),
+            )
+
+        self.canvas.set_interface_scale(scale)
+        self._apply_timeline_chrome_stylesheet()
+        bar.setStyleSheet(self._overview_bar_stylesheet())
+        self._recompute_container_height()
+        # QScrollArea can recompute its viewport after the stylesheet change.
+        self._scale_restore_timer.start(0)
+        self.interface_scale_changed.emit(scale)
+
+    def _viewport_geometry(self):
+        return (
+            self.horizontalScrollBar().value(), self.viewport().width(),
+            self.canvas.width(), self.canvas.duration_ms,
+        )
+
+    def _restore_scaled_viewport(self) -> None:
+        bar = self.horizontalScrollBar()
+        at_left, at_right, center_ms = self._scale_view_anchor
+        self._resize_canvas_to_viewport()
+        if at_left:
+            bar.setValue(bar.minimum())
+        elif at_right:
+            bar.setValue(bar.maximum())
+        else:
+            bar.setValue(round(self.canvas.ms_to_x(center_ms) - self.viewport().width() / 2))
+        # Preserve the original time across consecutive scale changes instead
+        # of treating the rounded scrollbar value as a fresh user position.
+        self._scaled_view_geometry = self._viewport_geometry()
+        bar.update()
+
+    def _apply_pending_interface_scale(self) -> None:
+        if self._pending_interface_scale is not None:
+            self.set_interface_scale(self._pending_interface_scale)
 
     def _recompute_container_height(self) -> None:
-        canvas_h = int(getattr(self.canvas, "_CANVAS_H", TimelineCanvas._CANVAS_H))
-        top_gap = int(getattr(self, "_timeline_top_gap", 0))
-        bar_h = int(getattr(self, "_timeline_bar_h", 13))
-        bottom_gap = int(getattr(self, "_timeline_bottom_gap", 5))
-        total_h = canvas_h + top_gap + bar_h + bottom_gap
-        # Add 6px to the overall height of the container to compensate for the padding-top.
-        self.setFixedHeight(total_h + 6)
+        total_h = (
+            self.canvas._CANVAS_H + self._timeline_top_gap
+            + self._timeline_bar_h + self._timeline_bottom_gap + 6
+        )
+        self.setFixedHeight(self.canvas.interface_scale.pixels(total_h))
 
     def _overview_bar_stylesheet(self) -> str:
-        top_gap = int(getattr(self, "_timeline_top_gap", 0))
-        bar_h = int(getattr(self, "_timeline_bar_h", 13))
-        bottom_gap = int(getattr(self, "_timeline_bottom_gap", 5))
+        px = self.canvas.interface_scale.pixels
         return f"""
             QScrollBar:horizontal {{
-                height: {bar_h}px;
+                height: {px(self._timeline_bar_h)}px;
                 background: transparent;
                 border: none;
-                margin: {top_gap}px 4px {bottom_gap}px 4px;
+                margin: {px(self._timeline_top_gap)}px {px(4)}px {px(self._timeline_bottom_gap)}px;
             }}
             QScrollBar::handle:horizontal {{
                 background: transparent;
-                min-width: 30px;
+                min-width: {px(TimelineOverviewScrollBar._MIN_THUMB_W)}px;
             }}
             QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
                 width: 0px;
@@ -2900,26 +3004,9 @@ class CustomTimelineWidget(QScrollArea):
     def _apply_timeline_chrome_stylesheet(self) -> None:
         from steempeg.ui import ui_theme as ut
 
-        top_gap = int(getattr(self, "_timeline_top_gap", 0))
-        bar_h = int(getattr(self, "_timeline_bar_h", 13))
-        bottom_gap = int(getattr(self, "_timeline_bottom_gap", 5))
         self.setStyleSheet(
-            ut.timeline_strip_stylesheet()
-            + f"""
-            QScrollBar:horizontal {{
-                height: {bar_h}px;
-                background: transparent;
-                border: none;
-                margin: {top_gap}px 4px {bottom_gap}px 4px;
-            }}
-            QScrollBar::handle:horizontal {{
-                background: transparent;
-                min-width: 30px;
-            }}
-            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
-                width: 0px;
-            }}
-        """
+            ut.timeline_strip_stylesheet(scale=self.canvas.interface_scale)
+            + self._overview_bar_stylesheet()
         )
 
     def apply_strip_size(self, size: object | None = None) -> None:
@@ -2939,7 +3026,7 @@ class CustomTimelineWidget(QScrollArea):
         overview = self.horizontalScrollBar()
         if overview is not None:
             overview.setStyleSheet(self._overview_bar_stylesheet())
-        self.canvas.resize(max(1, self.canvas.width()), self.canvas._CANVAS_H)
+        self.canvas.resize(max(1, self.canvas.width()), self.canvas.scaled_height)
         self.updateGeometry()
         self.update_scrollbar_visibility()
         if hasattr(overview, "refresh_caret"):
@@ -2984,6 +3071,9 @@ class CustomTimelineWidget(QScrollArea):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._resize_canvas_to_viewport()
+
+    def _resize_canvas_to_viewport(self):
         base_width = self.viewport().width()
         new_width = max(base_width, int(base_width * self.zoom_level))
         self.canvas.setMinimumWidth(new_width)

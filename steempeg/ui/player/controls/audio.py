@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
 from steempeg.infra.paths import get_resource_path
 from steempeg.ui import design_tokens as tok
+from steempeg.ui.interface_scale import InterfaceScale
 from steempeg.ui.player_boost import (
     VOLUME_CEILING_DEFAULT,
     get_volume_boost_ceiling,
@@ -37,6 +38,39 @@ def _drag_value_font() -> QFont:
     from PySide6.QtGui import QFont as _QF
 
     return tok.ui_qfont(9, weight=_QF.Weight.Bold)
+
+
+def apply_level_control_scale(control, scale: InterfaceScale, chip: int, icon_size) -> None:
+    """Keep control geometry, its slider hit area, and hover animation in sync."""
+    px = scale.pixels
+    expanded = not control.slider.isHidden()
+    if control.anim_max.state() == QPropertyAnimation.State.Running:
+        expanded = control.anim_max.endValue() != getattr(control, "_collapsed_w", 44)
+    control.anim.stop()
+    control.anim_max.stop()
+    size = px(chip)
+    control.setFixedHeight(size)
+    control.btn_icon.setFixedSize(size, size)
+    control.btn_icon.setIconSize(QSize(*(px(value) for value in icon_size)))
+    control.btn_icon.setStyleSheet(_round_btn_style(size))
+
+    width, height = px(LEVEL_SLIDER_WIDTH), px(30)
+    label_w, label_h = px(LEVEL_LABEL_W), px(20)
+    slider_x = px(level_slider_x(chip))
+    label_x = slider_x + width + px(LEVEL_LABEL_GAP)
+    control.slider.set_interface_scale(scale)
+    control.slider.setFixedSize(width, height)
+    control.slider.move(slider_x, max(0, (size - height) // 2))
+    control.lbl_percent.setFixedSize(label_w, label_h)
+    control.lbl_percent.move(label_x, max(0, (size - label_h) // 2))
+    font = _drag_value_font()
+    font.setPointSizeF(font.pointSizeF() * scale.factor)
+    control.lbl_percent.setFont(font)
+    control._collapsed_w = px(chip + 4)
+    control._expand_w = label_x + label_w
+    control.setFixedWidth(control._expand_w if expanded else control._collapsed_w)
+    control.slider.setVisible(expanded)
+    control.lbl_percent.setVisible(expanded)
 
 
 class VolumeControlWidget(QWidget):
@@ -270,15 +304,8 @@ class VolumeControlWidget(QWidget):
         self.lbl_percent.move(sx + LEVEL_SLIDER_WIDTH + LEVEL_LABEL_GAP, max(0, (btn_size - 20) // 2))
         self._expand_w = level_expand_width(btn_size)
 
-    def apply_density(self, dense) -> None:
+    def apply_density(self, dense, scale: InterfaceScale = InterfaceScale()) -> None:
         """Scale round mute button with chrome density (keep circular radius)."""
         sz = int(getattr(dense, "chrome_chip", 40) or 40)
-        self.setFixedHeight(sz)
-        collapsed = sz + 4
-        self.setFixedWidth(collapsed)
-        self.btn_icon.setFixedSize(sz, sz)
-        self.btn_icon.setStyleSheet(_round_btn_style(sz))
         icon = max(16, sz - 16)
-        self.btn_icon.setIconSize(QSize(icon, icon))
-        self._collapsed_w = collapsed
-        self._layout_strip(sz)
+        apply_level_control_scale(self, scale, sz, (icon, icon))

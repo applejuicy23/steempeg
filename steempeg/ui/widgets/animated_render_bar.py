@@ -61,6 +61,9 @@ class AnimatedRenderBar(QWidget):
     def setTextVisible(self, _visible):
         pass
 
+    def set_interface_scale(self, scale) -> None:
+        self.setFixedHeight(scale.pixels(_BAR_H))
+
     def setValue(self, value):
         self.set_progress(float(value) / 10.0)
 

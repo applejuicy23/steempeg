@@ -289,15 +289,17 @@ def sync_preview_zoom_chrome(
 
     if font_px is None or chip is None or chip_icon is None:
         try:
+            from steempeg.ui.interface_scale import InterfaceScale
             from steempeg.ui.player_header_layout import player_header_density
 
             dense = player_header_density(app)
+            px = getattr(app, "_footer_interface_scale", InterfaceScale)().pixels
             if font_px is None:
-                font_px = max(11, int(dense.header_font))
+                font_px = px(max(11, int(dense.header_font)))
             if chip is None:
-                chip = max(24, int(dense.header_chip))
+                chip = px(max(24, int(dense.header_chip)))
             if chip_icon is None:
-                chip_icon = max(12, int(dense.header_chip_icon))
+                chip_icon = px(max(12, int(dense.header_chip_icon)))
         except Exception:
             font_px = font_px or 12
             chip = chip or 30

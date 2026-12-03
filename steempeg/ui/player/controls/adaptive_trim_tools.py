@@ -13,7 +13,7 @@ When both pills sit on the shared bottom row, markers share the same Y as
 the trim-tool circles. Markers alone under theater/fs stay anchored to that
 cluster.
 
-Portable shell (``_portable_shell``): markers always inline on the footer row;
+Portable shell (``_portable_shell``): markers stay inline at the startup scale;
 trim tools use the same width/crowding drop-below rule as desktop (narrow shell
 or crowded right rail). Desktop compressed width keeps the adaptive two-step
 squeeze above.
@@ -26,7 +26,6 @@ from PySide6.QtWidgets import QHBoxLayout, QSpacerItem, QSizePolicy, QWidget
 # Steam Deck landscape and similarly narrow shells.
 _NARROW_SHELL_W = 1280
 _DROP_GAP_PX = 10
-_TIMER_CUSHION_PX = 100
 # Gap between trim tools and Trim / marker cluster when markers are stacked.
 _TRIM_LEFT_NUDGE_PX = 28
 # Hard gap when both overlays share the bottom row (nudge alone is too small).
@@ -172,8 +171,8 @@ def _trim_mode_active(app) -> bool:
 
 
 def _packed_right_width(app, *, include_tools: bool, include_markers: bool) -> int:
-    """Approximate width of the right chrome rail (hints + gaps)."""
-    packed = 0
+    """Width of the inline controls at the current scale and layout spacing."""
+    widths = []
     names: list[str] = []
     if include_markers:
         names.extend(("btn_add_marker", "btn_marker_settings", "marker_pill"))
@@ -184,7 +183,7 @@ def _packed_right_width(app, *, include_tools: bool, include_markers: bool) -> i
     seen: set[int] = set()
     for name in names:
         wdg = getattr(app, name, None)
-        if wdg is None:
+        if wdg is None or (wdg.isHidden() and name != "trim_tools_pill"):
             continue
         wid = id(wdg)
         if wid in seen:
@@ -195,15 +194,19 @@ def _packed_right_width(app, *, include_tools: bool, include_markers: bool) -> i
         ) is not None:
             continue
         seen.add(wid)
-        packed += max(wdg.sizeHint().width(), 24) + 10
-    return packed
+        widths.append(max(wdg.minimumWidth(), min(wdg.sizeHint().width(), wdg.maximumWidth())))
+    trim = getattr(app, "btn_trim", None)
+    _, layout = _right_host(trim) if trim is not None else (None, None)
+    spacing = max(0, layout.spacing()) if layout is not None else 0
+    margin = layout.contentsMargins().right() if layout is not None else 0
+    return sum(widths) + spacing * max(0, len(widths) - 1) + margin
 
 
 def _usable_right_half(app) -> int:
     row = getattr(app, "_footer_controls_row", None)
     if row is None or row.width() <= 0:
         return 0
-    return max(0, row.width() // 2 - _TIMER_CUSHION_PX)
+    return row.right_rail_budget()
 
 
 def _should_drop_below(app) -> bool:
@@ -246,19 +249,20 @@ def _should_drop_below(app) -> bool:
 def _should_stack_markers(app) -> bool:
     """Stack markers only after tools have already relieved the rail.
 
-    Portable: never stack — markers stay inline. Desktop second compress
-    step: ignore trim-tools width (they sit under Trim or are hidden) so
-    markers do not drop earlier than the tools pill.
+    Portable uses the same collision check when live scaling enlarges the row.
+    Ignore trim-tools width (they sit under Trim or are hidden) so markers
+    do not drop earlier than the tools pill.
     """
-    if _is_portable_shell(app):
+    row = getattr(app, "_footer_controls_row", None)
+    portable = _is_portable_shell(app)
+    if portable and (row is None or not row.has_enlarged_interface()):
         return False
 
     ui = getattr(app, "ui", None)
     win_w = int(ui.width()) if ui is not None else 0
-    if win_w <= _NARROW_SHELL_W:
+    if not portable and win_w <= _NARROW_SHELL_W:
         return True
 
-    row = getattr(app, "_footer_controls_row", None)
     markers = getattr(app, "marker_pill", None)
     if row is None or markers is None or row.width() <= 0:
         return False

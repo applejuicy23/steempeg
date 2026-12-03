@@ -12,6 +12,8 @@ from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
 from steempeg.infra.paths import get_resource_path
 from steempeg.ui import design_tokens as tok
+from steempeg.ui.interface_scale import InterfaceScale
+from steempeg.ui.player.controls.audio import apply_level_control_scale
 from steempeg.ui.player_boost import (
     SPEED_CEILING_DEFAULT,
     SPEED_UNITY_VALUE,
@@ -277,14 +279,7 @@ class SpeedControlWidget(QWidget):
         self.lbl_percent.move(sx + LEVEL_SLIDER_WIDTH + LEVEL_LABEL_GAP, max(0, (btn_size - 20) // 2))
         self._expand_w = level_expand_width(btn_size)
 
-    def apply_density(self, dense) -> None:
+    def apply_density(self, dense, scale: InterfaceScale = InterfaceScale()) -> None:
         """Scale round speed button with chrome density (keep circular radius)."""
         sz = int(getattr(dense, "chrome_chip", 40) or 40)
-        self.setFixedHeight(sz)
-        collapsed = sz + 4
-        self.setFixedWidth(collapsed)
-        self.btn_icon.setFixedSize(sz, sz)
-        self.btn_icon.setStyleSheet(_round_btn_style(sz))
-        self.btn_icon.setIconSize(QSize(max(28, sz - 4), max(12, sz // 2 - 4)))
-        self._collapsed_w = collapsed
-        self._layout_strip(sz)
+        apply_level_control_scale(self, scale, sz, (max(28, sz - 4), max(12, sz // 2 - 4)))

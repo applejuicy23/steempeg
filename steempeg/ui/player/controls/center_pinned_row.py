@@ -28,6 +28,7 @@ class CenterPinnedRow(QWidget):
         self._center = center
         self._left = left
         self._right = right
+        self._interface_factor = 1.0
         self.on_resized: Callable[[], None] | None = None
 
         for side in (left, right):
@@ -68,12 +69,13 @@ class CenterPinnedRow(QWidget):
         try:
             text = c.text() if hasattr(c, "text") else ""
             if text:
-                text_w = c.fontMetrics().horizontalAdvance(text) + 12
+                text_w = c.fontMetrics().horizontalAdvance(text) + round(12 * self._interface_factor)
         except Exception:
             text_w = 0
         # "00:00:00 / 00:00:00" ≈ 155–170px at 13px bold; floor covers 3h+ clips.
-        w = max(hint.width(), c.minimumSizeHint().width(), c.minimumWidth(), text_w, 170)
-        h = max(hint.height(), c.minimumSizeHint().height(), 16)
+        w = max(hint.width(), c.minimumSizeHint().width(), c.minimumWidth(),
+                text_w, round(170 * self._interface_factor))
+        h = max(hint.height(), c.minimumSizeHint().height(), round(16 * self._interface_factor))
         # True geometric center horizontally — never follows side content.
         x = max(0, (self.width() - w) // 2)
         band = self.height()
@@ -85,7 +87,25 @@ class CenterPinnedRow(QWidget):
 
     def refresh_center(self) -> None:
         """Call after the center label text changes (e.g. long duration format)."""
+        previous_width = self._center.width()
         self._reposition_center()
+        if self._center.width() != previous_width and callable(self.on_resized):
+            self.on_resized()
+
+    def right_rail_budget(self) -> int:
+        """Space to the right of the actual centered label, including clearance."""
+        self._reposition_center()
+        right_edge = self._right.geometry().right() + 1
+        clearance = round(15 * self._interface_factor)
+        return max(0, right_edge - (self._center.geometry().right() + 1) - clearance)
+
+    def has_enlarged_interface(self) -> bool:
+        return self._interface_factor > 1.0
+
+    def set_interface_scale(self, scale) -> None:
+        self._interface_factor = scale.factor
+        self.updateGeometry()
+        self.refresh_center()
 
     def sizeHint(self) -> QSize:
         h = 0

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from steempeg.core.rendered_media import is_sane_media_duration
 from steempeg.infra.paths import get_resource_path
 from steempeg.ui.icon_assets import tinted_pixmap
+from steempeg.ui.interface_scale import InterfaceScale
 from steempeg.ui.player.mpv_osd import MpvPlayPausePulse
 from steempeg.ui.player.surface_input import VideoSurfaceInput
 from steempeg.ui.pro_appearance import set_accent_stylesheet, themed_asset_path
@@ -59,12 +60,17 @@ def format_player_time(ms: float) -> str:
     return f"{minutes}:{secs:02d}"
 
 
-def build_express_player_qss() -> str:
+def build_express_player_qss(scale: InterfaceScale = InterfaceScale()) -> str:
     """Builds the window stylesheet from the active theme tokens."""
     from steempeg.ui.ui_density import COMFORT
 
     palette = ut.active_palette()
     c = ut._frameless_card_dialog_colors()
+    px = scale.pixels
+    scaled_export_font = (
+        f"font-size: {QApplication.font().pointSizeF() * scale.factor:.4f}pt;"
+        if scale.factor != 1 and QApplication.font().pointSizeF() > 0 else ""
+    )
     return f"""
     QWidget#ExpressPlayer {{ background-color: {palette.bg_shell}; }}
     QFrame#ExpressHeader {{
@@ -85,7 +91,7 @@ def build_express_player_qss() -> str:
         font-weight: 700; background: transparent;
     }}
     QLabel#ExpressTime {{
-        color: #cccccc; font-family: {tok.FONT_APP}; font-size: 13px; font-weight: bold;
+        color: #cccccc; font-family: {tok.FONT_APP}; font-size: {px(13)}px; font-weight: bold;
         background: transparent;
     }}
     QPushButton#ExpressFlat {{
@@ -94,13 +100,13 @@ def build_express_player_qss() -> str:
     }}
     QPushButton#ExpressFlat:hover {{ color: #ffffff; background: rgba(255, 255, 255, 22); }}
     QPushButton#ExpressIconBtn {{
-        background: transparent; border: none; border-radius: 20px; padding: 0;
+        background: transparent; border: none; border-radius: {px(20)}px; padding: 0;
     }}
     QPushButton#ExpressIconBtn:hover {{ background: rgba(255, 255, 255, 30); }}
     QPushButton#ExpressPill {{
         background-color: {c["btn_bg"]}; color: white; border: 1px solid {c["btn_border"]};
-        border-radius: 15px; padding: 0 14px; min-height: 30px;
-        font-family: {tok.FONT_APP}; font-size: 12px; font-weight: bold;
+        border-radius: {px(15)}px; padding: 0 {px(14)}px; min-height: {px(30)}px;
+        font-family: {tok.FONT_APP}; font-size: {px(12)}px; font-weight: bold;
     }}
     QPushButton#ExpressPill:hover {{
         background-color: {c["btn_hover_bg"]}; border: 1px solid {c["btn_hover_border"]};
@@ -108,17 +114,18 @@ def build_express_player_qss() -> str:
     QPushButton#ExpressPill:pressed {{ background-color: {c["btn_pressed_bg"]}; }}
     QPushButton#ExpressMain, QPushButton#ExpressArrow {{
         background-color: {c["accent_bg"]}; color: {c["accent_fg"]};
-        border: 1px solid {c["accent_border"]}; min-height: 30px; font-weight: bold;
+        border: 1px solid {c["accent_border"]}; min-height: {px(30)}px;
+        font-weight: bold; {scaled_export_font}
     }}
     QPushButton#ExpressMain {{
-        border-top-left-radius: 15px; border-bottom-left-radius: 15px;
+        border-top-left-radius: {px(15)}px; border-bottom-left-radius: {px(15)}px;
         border-top-right-radius: 0; border-bottom-right-radius: 0;
-        border-right: none; padding: 0 14px 0 16px;
+        border-right: none; padding: 0 {px(14)}px 0 {px(16)}px;
     }}
     QPushButton#ExpressArrow {{
-        border-top-right-radius: 15px; border-bottom-right-radius: 15px;
+        border-top-right-radius: {px(15)}px; border-bottom-right-radius: {px(15)}px;
         border-top-left-radius: 0; border-bottom-left-radius: 0;
-        padding: 0 10px 0 8px;
+        padding: 0 {px(10)}px 0 {px(8)}px;
     }}
     QPushButton#ExpressMain:hover, QPushButton#ExpressArrow:hover {{
         background-color: {c["accent_hover_bg"]}; border-color: {c["title"]};
@@ -396,7 +403,11 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
 
     def apply_ui_theme_chrome(self) -> None:
         """Repaints the window when the user switches theme (Default / TrueDark / OLED)."""
-        self.setStyleSheet(build_express_player_qss())
+        scale = (
+            self._timeline.canvas.interface_scale
+            if hasattr(self, "_footer_scale_layouts") else InterfaceScale()
+        )
+        self.setStyleSheet(build_express_player_qss(scale))
         from steempeg.ui.player_zoom_chrome import sync_preview_zoom_chrome
 
         sync_preview_zoom_chrome(self)
@@ -641,6 +652,7 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         transport.addStretch(1)
         center_lay.addLayout(transport)
         center_lay.addSpacing(4)
+        center_gap = center_lay.itemAt(center_lay.count() - 1).spacerItem()
         self._time_label = QLabel("0:00 / 0:00")
         self._time_label.setObjectName("ExpressTime")
         self._time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -686,7 +698,44 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         row.setMinimumHeight(70)
         lay.addWidget(row)
         self._footer = footer
+        self._footer_scale_layouts = (left_lay, transport, right_lay)
+        self._footer_scale_center = (center, row, center_gap)
+        self._timeline.interface_scale_changed.connect(self._apply_footer_interface_scale)
+        if self._timeline.canvas.interface_scale.factor != 1:
+            self._apply_footer_interface_scale(self._timeline.canvas.interface_scale)
         return footer
+
+    def _apply_footer_interface_scale(self, scale: InterfaceScale) -> None:
+        from steempeg.ui.ui_density import COMFORT
+
+        px = scale.pixels
+        self.setStyleSheet(build_express_player_qss(scale))
+        layout = self._footer.layout()
+        layout.setContentsMargins(px(15), px(10), px(15), px(12))
+        layout.setSpacing(px(6))
+        for controls, spacing in zip(self._footer_scale_layouts, (6, 6, 8)):
+            controls.setSpacing(px(spacing))
+        center, row, gap = self._footer_scale_center
+        center.setFixedWidth(px(220))
+        gap.changeSize(0, px(4))
+        center.layout().invalidate()
+        row.setMinimumHeight(px(70))
+        row.set_interface_scale(scale)
+        self._volume.apply_density(COMFORT, scale)
+        for btn, size, icon in (
+            (self._btn_fullscreen, 40, 22), (self._btn_skip_back, 40, 28),
+            (self._btn_play, 48, 40), (self._btn_skip_forward, 40, 28),
+        ):
+            btn.setFixedSize(px(size), px(size))
+            btn.setIconSize(QSize(px(icon), px(icon)))
+        self._apply_trim_button_scale(self._timeline.is_trim_mode)
+
+    def _apply_trim_button_scale(self, active: bool) -> None:
+        scale = self._timeline.canvas.interface_scale
+        self._btn_trim.setFixedHeight(scale.pixels(30))
+        icon = scale.pixels(16)
+        self._btn_trim.setIconSize(QSize(icon, icon))
+        self._btn_trim.setStyleSheet(tok.scaled_trim_button_style(active, scale, QApplication.font()))
 
     def _build_result_strip(self) -> QFrame:
         """Hidden strip that appears after an Express render finishes."""
@@ -1144,11 +1193,10 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         if cancel:
             self._btn_trim.setIcon(QIcon(get_resource_path("cancel.png")))
             self._btn_trim.setText(" Cancel")
-            self._btn_trim.setStyleSheet(tok.STYLE_TRIM_CANCEL_BUTTON)
         else:
             self._btn_trim.setIcon(QIcon(get_resource_path("trim_icon.png")))
             self._btn_trim.setText(" Trim")
-            self._btn_trim.setStyleSheet(tok.STYLE_TRIM_BUTTON)
+        self._apply_trim_button_scale(cancel)
         self._refresh_express_tooltip()
 
     def current_trim_ms(self) -> tuple[int, int] | None:

@@ -164,6 +164,7 @@ class LevelGradientSlider(GradientSlider):
     def __init__(self, orientation=Qt.Horizontal, parent=None):
         super().__init__(orientation, parent)
         self.setMinimumHeight(24)
+        self._interface_factor = 1.0
         # Transparent so QSS from the old linevolume path never fights us.
         self.setStyleSheet("background: transparent; border: none;")
         # Absolute slider value at the "normal" hinge (e.g. 100% volume /
@@ -210,15 +211,19 @@ class LevelGradientSlider(GradientSlider):
         ]
 
     def _handle_r(self) -> float:
-        return LEVEL_HANDLE_R
+        return LEVEL_HANDLE_R * self._interface_factor
 
     def _groove_h(self) -> float:
-        return _LEVEL_GROOVE_H
+        return _LEVEL_GROOVE_H * self._interface_factor
 
     def _handle_rim(self) -> float:
         # Old solid purple knob had no white ring; keep a thin rim so the thumb
         # still reads at mid-track without looking detached from the groove tip.
-        return 1.0
+        return self._interface_factor
+
+    def set_interface_scale(self, scale) -> None:
+        self._interface_factor = scale.factor
+        self.update()
 
     def _track(self):
         # Inset by handle radius: ~80px groove inside LEVEL_SLIDER_WIDTH, full knob.
@@ -249,9 +254,10 @@ class LevelGradientSlider(GradientSlider):
         uf = self._unity_frac()
         if uf is not None:
             tx = x0 + uf * track_w
+            width = self._interface_factor
             painter.setBrush(QColor(255, 255, 255, 170))
             painter.drawRect(
-                QRectF(tx - 0.5, cy - groove_h / 2.0 - 2.0, 1.0, groove_h + 4.0)
+                QRectF(tx - width / 2, cy - groove_h / 2 - 2 * width, width, groove_h + 4 * width)
             )
 
         frac = self._frac()

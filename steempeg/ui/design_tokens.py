@@ -502,6 +502,23 @@ STYLE_TRIM_BUTTON = with_tooltip_style(_TRIM_BUTTON_BODY)
 STYLE_TRIM_CANCEL_BUTTON = with_tooltip_style(_TRIM_CANCEL_BUTTON_BODY)
 
 
+def scaled_trim_button_style(active, scale, font):
+    if scale.factor == 1:
+        return STYLE_TRIM_CANCEL_BUTTON if active else STYLE_TRIM_BUTTON
+    body = _TRIM_CANCEL_BUTTON_BODY if active else _TRIM_BUTTON_BODY
+    px = scale.pixels
+    body = body.replace("2px solid", f"{max(1, px(2))}px solid")
+    # Leave room for the border inside Qt's rounded corner at fractional scales.
+    radius = max(1, px(30) // 2 - max(1, px(2)))
+    body = body.replace("border-radius: 15px", f"border-radius: {radius}px")
+    body = body.replace("padding: 0 12px", f"padding: 0 {px(12)}px")
+    font_size = (
+        f"{max(1, px(font.pixelSize()))}px" if font.pixelSize() > 0
+        else f"{font.pointSizeF() * scale.factor:.4f}pt"
+    )
+    return with_tooltip_style(body.replace("font-weight: bold;", f"font-weight: bold; font-size: {font_size};"))
+
+
 def _rebuild_trim_button_styles() -> None:
     global STYLE_TRIM_BUTTON, STYLE_TRIM_CANCEL_BUTTON
     STYLE_TRIM_BUTTON = with_tooltip_style(_TRIM_BUTTON_BODY)

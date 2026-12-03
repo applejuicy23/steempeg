@@ -1882,6 +1882,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
             # Dot sits in the same 40px column as "0%" so they stack vertically.
             dot_col = qtw.QWidget()
+            self._dash_dot_column = dot_col
             dot_col.setFixedSize(_PCT_COL_WIDTH, _STATUS_ROW_H)
             dot_col_layout = qtw.QHBoxLayout(dot_col)
             dot_col_layout.setContentsMargins(0, 0, 0, 0)
@@ -1891,6 +1892,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             dot_col_layout.addStretch()
 
             ready_cluster = qtw.QWidget()
+            self._dash_ready_cluster = ready_cluster
             ready_cluster.setFixedHeight(_STATUS_ROW_H)
             ready_cluster_layout = qtw.QHBoxLayout(ready_cluster)
             ready_cluster_layout.setContentsMargins(0, 0, 0, 0)
@@ -2470,6 +2472,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 if not hasattr(self, 'custom_timeline'):
                     logging.info("Startup: creating CustomTimelineWidget")
                     self.custom_timeline = CustomTimelineWidget()
+                    self.custom_timeline.interface_scale_changed.connect(self._apply_player_interface_scale)
                     self.custom_timeline.canvas.marker_store.set_cache_dir(self.cache_dir)
                 self.custom_timeline.canvas.marker_chrome_changed.connect(
                     self.sync_marker_settings_button_visible,
@@ -2477,6 +2480,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 )
                 v_layout.addWidget(self.custom_timeline)
                 v_layout.addSpacing(6)
+                self._footer_timeline_gap = v_layout.itemAt(v_layout.count() - 1).spacerItem()
                 # ROW 2: Volume/Speed | pinned timer | tools — timer never leaves center
                 logging.info("Startup: volume/speed controls")
                 from steempeg.ui.player.controls.center_pinned_row import CenterPinnedRow
@@ -2781,6 +2785,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 self._apply_playback_button_styles()
                 
                 v_layout.addLayout(h_layout)
+                self._footer_scaled_layouts = ((lw, 10), (rw, 10), (h_layout, 8))
                 
                 from PySide6.QtWidgets import QSplitter, QWidget, QVBoxLayout
                 # 1. Original button insert
@@ -4125,18 +4130,22 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             font=font, radius=radius, pad=pad
         )
 
+    def _dash_button_metrics(self, dense):
+        px = self._footer_interface_scale().pixels
+        vertical, horizontal = (1, 8) if dense.compact else (6, 14)
+        height = px(dense.dash_btn_h)
+        return height, px(dense.dash_font), height // 2, f"{px(vertical)}px {px(horizontal)}px"
+
     def _refresh_dash_secondary_button_styles(self, dense) -> None:
         """Logs + Leave (non-deferred) — secondary button family in dark themes."""
         from steempeg.ui import ui_theme as ut
 
-        pad = "1px 8px" if dense.compact else "6px 14px"
-        radius = max(8, dense.dash_btn_h // 2)
-        font = dense.dash_font
+        height, font, radius, pad = self._dash_button_metrics(dense)
 
         btn_logs = getattr(self.ui, "btn_logs", None)
         if btn_logs is not None:
             btn_logs.setMinimumSize(0, 0)
-            btn_logs.setFixedHeight(dense.dash_btn_h)
+            btn_logs.setFixedHeight(height)
             if ut.get_ui_theme() != ut.UI_THEME_DEFAULT:
                 _theme_style(
                     btn_logs,
@@ -4153,7 +4162,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         leave_btn = getattr(self, "_btn_queue_leave_resume", None)
         if leave_btn is not None:
             try:
-                leave_btn.setFixedHeight(dense.dash_btn_h)
+                leave_btn.setFixedHeight(height)
                 if hasattr(self, "_paint_desktop_queue_leave_resume"):
                     has_jobs = bool(getattr(self, "render_queue", None)) and len(
                         self.render_queue
@@ -4583,6 +4592,95 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         info = getattr(self, "btn_player_header_info", None)
         if info is not None:
             reattach_tooltip_style(info)
+        if self._footer_interface_scale().factor != 1:
+            self._apply_footer_interface_scale(dense=dense)
+
+    def _footer_interface_scale(self):
+        from steempeg.ui.interface_scale import InterfaceScale
+
+        canvas = getattr(getattr(self, "custom_timeline", None), "canvas", None)
+        return canvas.interface_scale if canvas is not None else InterfaceScale()
+
+    def _apply_trim_button_scale(self, active: bool) -> None:
+        scale = self._footer_interface_scale()
+        self.btn_trim.setFixedHeight(scale.pixels(30))
+        if not self.btn_trim.icon().isNull():
+            icon = scale.pixels(16)
+            self.btn_trim.setIconSize(QSize(icon, icon))
+        self.btn_trim.setStyleSheet(tok.scaled_trim_button_style(active, scale, QApplication.font()))
+        feedback = getattr(self.btn_trim, "_press_feedback_filter", None)
+        if feedback is not None:
+            feedback.sync_rest()
+
+    def _apply_footer_interface_scale(self, scale=None, *, dense=None) -> None:
+        from steempeg.ui import ui_theme as ut
+        from steempeg.ui.player.controls.adaptive_trim_tools import schedule_sync_trim_tools_placement
+        from steempeg.ui.ui_density import COMFORT
+        from steempeg.ui.widgets.press_feedback import install_press_feedback
+
+        layouts = getattr(self, "_footer_scaled_layouts", None)
+        if layouts is None:
+            return
+        scale = scale or self._footer_interface_scale()
+        dense = dense or getattr(self, "_ui_density", None) or COMFORT
+        px = scale.pixels
+        footer = self.player_footer_frame.layout()
+        footer.setContentsMargins(px(15), px(12), px(15), px(12))
+        footer.setSpacing(px(5))
+        self._footer_timeline_gap.changeSize(0, px(6))
+        for layout, gap in layouts:
+            layout.setSpacing(px(gap))
+        footer.invalidate()
+
+        for control in (self.volume_control, self.speed_control):
+            control.apply_density(dense, scale)
+        self.ui.label_time.setMinimumWidth(px(170))
+        self.ui.label_time.setStyleSheet(
+            f"color: #cccccc; font-size: {px(13)}px; font-weight: bold; background: transparent;"
+        )
+        self._footer_controls_row.set_interface_scale(scale)
+
+        chip = px(dense.chrome_chip)
+        for pill in (self.pill_container, self.trim_tools_pill, self.marker_pill):
+            pill.layout().setContentsMargins(px(5), 0, px(5), 0)
+            pill.layout().setSpacing(px(4))
+            pill.setStyleSheet(ut.player_chrome_pill_stylesheet(radius=px(dense.chrome_chip // 2)))
+        for button in (self.btn_theater, self.btn_fullscreen, self.btn_clipcut1,
+                       self.btn_clipcut2, self.btn_clipcutback, self.btn_add_marker,
+                       self.btn_marker_settings, self.btn_screenshot):
+            button.setFixedSize(chip, chip)
+            screenshot = button is self.btn_screenshot
+            radius = px(max(6, dense.chrome_chip // 6) if screenshot else dense.chrome_chip // 2)
+            hover = 30 if screenshot else 40
+            pressed = 50 if screenshot else 60
+            button.setStyleSheet(tok.with_tooltip_style(f"""
+                QPushButton {{ background: transparent; border: none; border-radius: {radius}px; }}
+                QPushButton:hover {{ background: rgba(255, 255, 255, {hover}); }}
+                QPushButton:pressed {{ background: rgba(255, 255, 255, {pressed}); }}
+            """))
+            self._sync_chrome_button_icon_size(button, self._player_chrome_icon_size(dense))
+        self._apply_theater_button_icon(closed=bool(getattr(self, "is_theater", False)))
+        self._apply_trim_button_scale(self.custom_timeline.is_trim_mode)
+        for button, width, height, icon in (
+            (self.ui.btn_play, dense.play_w, dense.play_h, 48),
+            (self.ui.btn_skip_back, dense.skip_w, dense.skip_h, 32),
+            (self.ui.btn_skip_forward, dense.skip_w, dense.skip_h, 32),
+        ):
+            button.setMinimumSize(px(width), px(height))
+            button.setMaximumSize(px(80 if button is self.ui.btn_play else 40), px(48))
+            button.setIconSize(QSize(px(icon), px(icon)))
+            install_press_feedback(button).sync_rest_icon_size()
+        schedule_sync_trim_tools_placement(self)
+
+    def _apply_player_interface_scale(self, scale) -> None:
+        from steempeg.ui.player_header_layout import apply_player_header_density
+        from steempeg.ui.ui_density import COMFORT
+
+        self._apply_footer_interface_scale(scale)
+        apply_player_header_density(self)
+        self._apply_render_dashboard_density(
+            getattr(self, "_ui_density", None) or COMFORT, scale_only=True
+        )
 
         help_btn = getattr(getattr(self, "ui", None), "btn_preset_help", None)
         if help_btn is not None:
@@ -5923,7 +6021,9 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             return
         from PySide6.QtCore import QSize
 
-        sz = int(icon_sz if icon_sz is not None else self._player_chrome_icon_size())
+        sz = self._footer_interface_scale().pixels(
+            icon_sz if icon_sz is not None else self._player_chrome_icon_size()
+        )
         btn.setIconSize(QSize(sz, sz))
 
     def _apply_theater_button_icon(self, *, closed: bool = False) -> None:
@@ -5934,7 +6034,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         from PySide6.QtCore import QSize
         from steempeg.ui.icon_assets import theater_mode_icon
 
-        sz = self._player_chrome_icon_size()
+        sz = self._footer_interface_scale().pixels(self._player_chrome_icon_size())
         icon = theater_mode_icon(sz, closed=closed)
         btn.setIcon(icon)
         sizes = icon.availableSizes()
@@ -6367,6 +6467,8 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
         # --- Render status dashboard ---
         self._apply_render_dashboard_density(dense)
+        if self._footer_interface_scale().factor != 1:
+            self._apply_footer_interface_scale(dense=dense)
 
     def _apply_queue_density(self, dense):
         """Render queue chrome from the right pane's density."""
@@ -6374,30 +6476,32 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         if panel is not None and hasattr(panel, "apply_density"):
             panel.apply_density(dense)
 
-    def _apply_render_dashboard_density(self, dense) -> None:
+    def _apply_render_dashboard_density(self, dense, *, scale_only: bool = False) -> None:
         dash = getattr(self, "render_dashboard", None)
         if dash is None:
             return
+        scale = self._footer_interface_scale()
+        px = scale.pixels
         if not dash.objectName():
             dash.setObjectName("renderDashboard")
         lay = dash.layout()
         if lay is not None:
             lay.setContentsMargins(
-                dense.dash_margin_h,
-                dense.dash_margin_v,
-                dense.dash_margin_h,
-                dense.dash_margin_v,
+                px(dense.dash_margin_h),
+                px(dense.dash_margin_v),
+                px(dense.dash_margin_h),
+                px(dense.dash_margin_v),
             )
-            lay.setSpacing(dense.dash_spacing)
+            lay.setSpacing(px(dense.dash_spacing))
         # Gap between summary row and progress bar — was stuck at 12px forever.
         header = getattr(self, "_dash_header_block", None)
         if header is not None:
-            header.setSpacing(dense.dash_spacing)
+            header.setSpacing(px(dense.dash_spacing))
         btn_row = getattr(self, "_dash_btn_row", None)
         if btn_row is not None:
-            btn_row.setSpacing(8 if dense.compact else 12)
+            btn_row.setSpacing(px(8 if dense.compact else 12))
         # Keep a stable card radius (not tied to button height).
-        dash_r = 10 if dense.compact else 12
+        dash_r = px(10 if dense.compact else 12)
         from steempeg.ui import ui_theme as ut
 
         if ut.get_ui_theme() != ut.UI_THEME_DEFAULT:
@@ -6415,10 +6519,10 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         bottom_text = getattr(self, "bottom_text_label", None)
         if bottom_text is not None:
             bottom_text.setStyleSheet(
-                f"color: #e0e0e0; font-size: {dense.dash_font}px; font-weight: bold; {_status_font}"
+                f"color: #e0e0e0; font-size: {px(dense.dash_font)}px; font-weight: bold; {_status_font}"
             )
             if dense.compact:
-                bottom_text.setMaximumHeight(dense.dash_font + 6)
+                bottom_text.setMaximumHeight(px(dense.dash_font + 6))
             else:
                 bottom_text.setMaximumHeight(16777215)
         # Preserve Ready/Rendering colour — density used to wipe it to default white.
@@ -6435,18 +6539,30 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         status = getattr(self.ui, "label_status", None)
         if status is not None:
             status.setStyleSheet(
-                f"background: transparent; border: none; font-size: {dense.dash_font}px; "
+                f"background: transparent; border: none; font-size: {px(dense.dash_font)}px; "
                 f"font-weight: bold; color: {status_color}; {_status_font}"
             )
-            status.setMinimumWidth(48 if dense.compact else 120)
+            status.setMinimumWidth(px(48 if dense.compact else 120))
+            status.setMaximumWidth(px(280))
         pct = getattr(self, "label_pct", None)
         if pct is not None:
             pct.setStyleSheet(
-                f"color: #ffffff; font-weight: bold; font-size: {max(9, dense.dash_font - 1)}px; {_status_font}"
+                f"color: #ffffff; font-weight: bold; font-size: {px(max(9, dense.dash_font - 1))}px; {_status_font}"
             )
+            pct.setFixedWidth(px(40))
+        column = getattr(self, "_dash_dot_column", None)
+        if column is not None:
+            column.setFixedSize(px(40), px(24))
+        cluster = getattr(self, "_dash_ready_cluster", None)
+        if cluster is not None:
+            cluster.setFixedHeight(px(24))
+            cluster.layout().setSpacing(px(4))
+        bar = getattr(self.ui, "progress_render", None)
+        if isinstance(bar, AnimatedRenderBar):
+            bar.set_interface_scale(scale)
         icon = getattr(self, "bottom_icon_label", None)
         if icon is not None:
-            icon_sz = 14 if dense.compact else 24
+            icon_sz = px(14 if dense.compact else 24)
             icon.setFixedSize(icon_sz, icon_sz)
         dot = getattr(self, "status_dot", None)
         if dot is not None:
@@ -6475,9 +6591,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             else:
                 self._paint_status_dot_plain(status_color)
 
-        pad = "1px 8px" if dense.compact else "6px 14px"
-        radius = max(8, dense.dash_btn_h // 2)
-        font = dense.dash_font
+        height, font, radius, pad = self._dash_button_metrics(dense)
         style_map = {
             "btn_start": getattr(self, "_dash_btn_style_start", None),
             "btn_pause": getattr(self, "_dash_btn_style_pause", None),
@@ -6488,7 +6602,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             if btn is None:
                 continue
             btn.setMinimumSize(0, 0)
-            btn.setFixedHeight(dense.dash_btn_h)
+            btn.setFixedHeight(height)
             if template:
                 btn.setStyleSheet(
                     self._fmt_dash_btn(template, font=font, radius=radius, pad=pad)
@@ -6497,7 +6611,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         settings_btn = getattr(self, "btn_render_settings", None)
         settings_style = getattr(self, "_dash_btn_style_render_settings", None)
         if settings_btn is not None and settings_style:
-            settings_btn.setFixedHeight(dense.dash_btn_h)
+            settings_btn.setFixedHeight(height)
             settings_btn.setStyleSheet(
                 self._fmt_dash_btn(settings_style, font=font, radius=radius, pad=pad)
             )
@@ -6507,7 +6621,9 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             self._sync_dash_queue_status_chrome()
         if hasattr(self, "_pin_dash_queue_header_buttons"):
             self._pin_dash_queue_header_buttons()
-        if hasattr(self, "apply_desktop_render_layout"):
+        if scale_only:
+            QTimer.singleShot(0, self._settle_portable_like_dash)
+        elif hasattr(self, "apply_desktop_render_layout"):
             self.apply_desktop_render_layout()
 
     def apply_hidden_shell_splitter_handles(self) -> None:
@@ -6816,15 +6932,20 @@ def main():
         QApplication.setAttribute(_Qt.ApplicationAttribute.AA_DontUseNativeDialogs)
 
     from steempeg.infra.cache import read_json
+    from steempeg.ui.interface_scale import InterfaceScaleController
     from steempeg.ui.settings_prefs import (
-        KEY_INTERFACE_SCALE, normalize_interface_scale, qt_interface_scale,
+        INTERFACE_SCALE_LABELS, KEY_INTERFACE_SCALE, normalize_interface_scale, qt_interface_scale,
     )
 
     settings = read_json(os.path.join(get_save_directory(), "cache", "settings.json"))
     if not isinstance(settings, dict):
         settings = {}
-    with qt_interface_scale(normalize_interface_scale(settings.get(KEY_INTERFACE_SCALE))):
+    startup_scale = normalize_interface_scale(settings.get(KEY_INTERFACE_SCALE))
+    with qt_interface_scale(startup_scale):
         app = QApplication(sys.argv)
+    app.timeline_interface_scale = InterfaceScaleController(
+        startup_scale, tuple(value for value, _ in INTERFACE_SCALE_LABELS if value), app
+    )
     app.setApplicationName("Steempeg")
     app.setApplicationDisplayName("Steempeg")
     from steempeg.ui.popup_dismiss import install_popup_opener_dismiss

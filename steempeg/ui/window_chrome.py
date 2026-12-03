@@ -912,6 +912,16 @@ class SteempegTitleBar(QWidget):
         self.btn_title_dev.clicked.connect(self.dev_requested.emit)
         self.btn_title_dev.hide()
         title_actions.addWidget(self.btn_title_dev, 0, Qt.AlignmentFlag.AlignVCenter)
+        scale_controller = getattr(QApplication.instance(), "timeline_interface_scale", None)
+        if scale_controller is not None:
+            self._scale_badge = QLabel()
+            self._scale_badge.setObjectName("TitleBarScale")
+            self._scale_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._scale_badge.setAccessibleName("Player interface scale")
+            self._scale_badge.setToolTip("Player interface scale · Ctrl + / Ctrl −")
+            title_actions.addWidget(self._scale_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+            scale_controller.changed.connect(self._update_scale_badge)
+            self._update_scale_badge(scale_controller.scale)
         root.addLayout(title_actions)
 
         traffic_divider = QFrame()
@@ -1209,8 +1219,21 @@ class SteempegTitleBar(QWidget):
                 border: none;
                 margin: 0px;
             }}
+            QLabel#TitleBarScale {{
+                color: #dddddd;
+                background-color: rgba(255, 255, 255, 0.07);
+                border: 1px solid rgba(255, 255, 255, 0.15);
+                border-radius: 5px;
+                font-size: 11px;
+                font-weight: bold;
+                min-width: 29px;
+                padding: 1px 5px;
+            }}
             """
         )
+
+    def _update_scale_badge(self, scale) -> None:
+        self._scale_badge.setText(f"{scale.percent}%")
 
     def _on_never_show_update_available_toggled(self, checked: bool) -> None:
         if not checked:

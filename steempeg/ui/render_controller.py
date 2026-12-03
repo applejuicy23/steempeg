@@ -994,7 +994,7 @@ class RenderMixin:
 
         status_label = self.ui.label_status
         dense = getattr(self, "_ui_density", None)
-        status_font = int(getattr(dense, "dash_font", 14) or 14)
+        status_font = self._footer_interface_scale().pixels(int(getattr(dense, "dash_font", 14) or 14))
         self._status_indicator_color = color
         status_label.setStyleSheet(
             f"background: transparent; border: none; font-size: {status_font}px; font-weight: bold; "
@@ -1151,7 +1151,9 @@ class RenderMixin:
         dense = getattr(self, "_ui_density", None)
         # Match Ready queue number badge circle (comfort 24 / compact 22).
         sz = 22 if dense is not None and getattr(dense, "compact", False) else 24
-        glyph = max(14, sz - 4)
+        px = self._footer_interface_scale().pixels
+        glyph = px(max(14, sz - 4))
+        sz = px(sz)
         self._status_indicator_color = color
         self._status_update_spin_color = color
         self._status_update_spin_size = sz
@@ -1213,7 +1215,8 @@ class RenderMixin:
         dense = getattr(self, "_ui_density", None)
         # Same height as queue badge / update-spin; slightly wider for three dots.
         h = 22 if dense is not None and getattr(dense, "compact", False) else 24
-        w = 28 if h <= 22 else 32
+        px = self._footer_interface_scale().pixels
+        w, h = px(28 if h <= 22 else 32), px(h)
         self._status_indicator_color = color
         self._status_loading_wave_color = color
         self._status_loading_wave_size = (w, h)
@@ -1303,7 +1306,9 @@ class RenderMixin:
             return
         dense = getattr(self, "_ui_density", None)
         sz = 22 if dense is not None and getattr(dense, "compact", False) else 24
-        font = 12 if sz <= 22 else 13
+        px = self._footer_interface_scale().pixels
+        font = px(12 if sz <= 22 else 13)
+        sz = px(sz)
         dot.setFixedSize(sz, sz)
         dot.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # Construction pins Ready cluster to 24px (plain 12px dot). Grow with badge
@@ -1319,7 +1324,7 @@ class RenderMixin:
             col = dot.parentWidget()
             if col is not None and col.maximumHeight() < sz:
                 col.setFixedHeight(sz)
-                col.setMinimumWidth(max(int(col.minimumWidth()), 40))
+                col.setMinimumWidth(max(int(col.minimumWidth()), px(40)))
         except RuntimeError:
             pass
         self._status_indicator_color = color
@@ -1384,7 +1389,7 @@ class RenderMixin:
         status_label = getattr(self.ui, "label_status", None)
         if status_label is not None:
             dense = getattr(self, "_ui_density", None)
-            status_font = int(getattr(dense, "dash_font", 14) or 14)
+            status_font = self._footer_interface_scale().pixels(int(getattr(dense, "dash_font", 14) or 14))
             status_label.setStyleSheet(
                 f"background: transparent; border: none; font-size: {status_font}px; "
                 f"font-weight: bold; color: {color}; font-family: Segoe UI, Arial, sans-serif;"
@@ -2628,12 +2633,12 @@ class RenderMixin:
         status_row = 24
         pct_row = max(6, font + 6)
         metric = (mv * 2) + (sp * 2) + status_row + pct_row + btn_h + 2
-        metric = max(metric, 120)
+        metric = self._footer_interface_scale().pixels(max(metric, 120))
         dash = getattr(self, "render_dashboard", None)
         if dash is None:
             return metric
         hint = self._unconstrained_dash_height_hint()
-        if hint >= 80:
+        if hint >= self._footer_interface_scale().pixels(80):
             # Honour free hint when it is in a sane band; never let a glued
             # (collapsed) hint shrink us below metrics.
             if hint <= metric + 64:
@@ -2762,7 +2767,7 @@ class RenderMixin:
         from PySide6.QtWidgets import QSizePolicy
 
         dense = getattr(self, "_ui_density", None)
-        btn_h = int(getattr(dense, "dash_btn_h", 36) or 36)
+        btn_h = self._footer_interface_scale().pixels(int(getattr(dense, "dash_btn_h", 36) or 36))
         names = ("btn_start", "btn_pause", "btn_cancel", "btn_logs")
         ui = getattr(self, "ui", None)
         pinned = []
@@ -6836,12 +6841,11 @@ class RenderMixin:
 
         from steempeg.ui.icon_assets import load_icon
 
-        dense = getattr(self, "_ui_density", None)
-        font = int(getattr(dense, "dash_font", 13) or 13)
-        btn_h = int(getattr(dense, "dash_btn_h", 36) or 36)
-        pad = "1px 8px" if getattr(dense, "compact", False) else "6px 14px"
-        radius = max(8, btn_h // 2)
-        icon_sz = 16
+        from steempeg.ui.ui_density import COMFORT
+
+        dense = getattr(self, "_ui_density", None) or COMFORT
+        btn_h, font, radius, pad = self._dash_button_metrics(dense)
+        icon_sz = self._footer_interface_scale().pixels(16)
         btn.setFixedHeight(btn_h)
         btn.setIconSize(QSize(icon_sz, icon_sz))
         if deferred:

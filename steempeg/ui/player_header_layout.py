@@ -17,6 +17,7 @@ from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QWidget
 
 from steempeg.ui import design_tokens as tok
+from steempeg.ui.interface_scale import InterfaceScale
 from steempeg.ui.ui_density import COMFORT, UiDensity
 
 KEY_PLAYER_HEADER_LAYOUT = "player_header_layout"
@@ -84,22 +85,24 @@ def player_header_density(app) -> UiDensity:
 
 def player_header_icon_px(app) -> int:
     """Game-icon box size for the title cluster."""
-    return max(16, int(getattr(player_header_density(app), "header_icon", 24) or 24))
+    px = getattr(app, "_footer_interface_scale", InterfaceScale)().pixels
+    return px(max(16, player_header_density(app).header_icon))
 
 
 def player_header_font_px(app) -> int:
-    return max(11, int(getattr(player_header_density(app), "header_font", 13) or 13))
+    px = getattr(app, "_footer_interface_scale", InterfaceScale)().pixels
+    return px(max(11, player_header_density(app).header_font))
 
 
 def player_header_title_qfont(font_px: int | None = None) -> QFont:
     """Bold Segoe stack matching Large / construction — pixel size only varies."""
-    px = max(11, int(font_px or COMFORT.header_font))
+    px = max(1, int(font_px or COMFORT.header_font))
     return tok.ui_qfont(pixel_size=px, weight=QFont.Weight.Bold)
 
 
 def player_header_chip_qfont(font_px: int | None = None) -> QFont:
     """Bold Segoe stack for header status / portable chips — size only varies."""
-    px = max(11, int(font_px or COMFORT.header_font))
+    px = max(1, int(font_px or COMFORT.header_font))
     return tok.ui_qfont(pixel_size=px, weight=QFont.Weight.Bold)
 
 
@@ -214,7 +217,7 @@ def format_player_header_html(
     """Build rich text for ``custom_text_label`` based on the active layout mode."""
     mode = normalize_header_layout(layout if layout is not None else _current_layout)
     title_plain = (title or "").strip() or "—"
-    fs = max(11, int(font_px or COMFORT.header_font))
+    fs = max(1, int(font_px or COMFORT.header_font))
     # Inline size + family: Qt rich text often ignores QLabel stylesheet fonts.
     # Family must be in the span or Medium/Small can resolve a different face.
     # Single Segoe token in HTML; full stack stays on QFont / QSS.
@@ -1206,6 +1209,8 @@ def apply_player_header_density(app, dense: UiDensity | None = None) -> None:
     if not _widget_alive(header):
         return
 
+    scale = getattr(app, "_footer_interface_scale", InterfaceScale)()
+    px = scale.pixels
     pad_h = max(6, int(dense.header_pad_h))
     pad_v = max(4, int(dense.header_pad_v))
     icon_px = max(16, int(dense.header_icon))
@@ -1225,24 +1230,24 @@ def apply_player_header_density(app, dense: UiDensity | None = None) -> None:
 
     lay = header.layout()
     if lay is not None:
-        lay.setContentsMargins(pad_h, pad_v, pad_h, pad_v + PLAYER_HEADER_CANVAS_GAP)
-        lay.setSpacing(max(6, pad_h))
+        lay.setContentsMargins(px(pad_h), px(pad_v), px(pad_h), px(pad_v + PLAYER_HEADER_CANVAS_GAP))
+        lay.setSpacing(px(max(6, pad_h)))
 
     header.setFixedHeight(
-        min_h + PLAYER_HEADER_CANVAS_GAP + int(PLAYER_HEADER_FRAME_BORDER_V)
+        px(min_h + PLAYER_HEADER_CANVAS_GAP + int(PLAYER_HEADER_FRAME_BORDER_V))
     )
     header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     title = getattr(app, "player_header_title", None)
     if _widget_alive(title):
-        title.setMinimumHeight(content_h)
+        title.setMinimumHeight(px(content_h))
 
     label = getattr(app, "custom_text_label", None)
     if _widget_alive(label):
         # QFont pins the document default; stylesheet backs non-rich fallbacks.
-        label.setFont(player_header_title_qfont(font_px))
+        label.setFont(player_header_title_qfont(px(font_px)))
         label.setStyleSheet(
-            f"color: white; font-size: {font_px}px; {_header_title_font_css()}"
+            f"color: white; font-size: {px(font_px)}px; {_header_title_font_css()}"
             "background: transparent; border: none;"
         )
 
@@ -1273,12 +1278,12 @@ def apply_player_header_density(app, dense: UiDensity | None = None) -> None:
             src = QPixmap(path) if path else QPixmap()
             shape = ICON_SHAPE_CIRCLE if is_unknown else None
             shaped = (
-                shaped_game_icon_pixmap(src, icon_px, shape)
+                shaped_game_icon_pixmap(src, px(icon_px), shape)
                 if not src.isNull()
                 else None
             )
             icon_lbl.setStyleSheet("background: transparent; border: none;")
-            apply_square_icon(icon_lbl, shaped, icon_px)
+            apply_square_icon(icon_lbl, shaped, px(icon_px))
         except Exception:
             pass
 
@@ -1288,8 +1293,8 @@ def apply_player_header_density(app, dense: UiDensity | None = None) -> None:
         from steempeg.ui.design_tokens import with_tooltip_style
         from steempeg.ui.icon_assets import playinfo_icons
 
-        hit = max(18, chip - 8)
-        glyph = max(12, min(chip_icon, hit - 4))
+        hit = px(max(18, chip - 8))
+        glyph = px(max(12, min(chip_icon, max(18, chip - 8) - 4)))
         idle, hot = playinfo_icons(glyph)
         app._player_header_info_icon_idle = idle
         app._player_header_info_icon_hot = hot
@@ -1313,13 +1318,13 @@ def apply_player_header_density(app, dense: UiDensity | None = None) -> None:
     from steempeg.ui.icon_assets import close_clip_icon, preview_settings_icon
 
     chip_qss_tail = (
-        f"border-radius: 8px; padding: 0px; {_header_chip_font_css()}"
+        f"border-radius: {px(8)}px; padding: 0px; {_header_chip_font_css()}"
     )
     preview = getattr(app, "btn_preview_settings", None)
     if _widget_alive(preview):
-        preview.setFixedSize(chip, chip)
-        preview.setIcon(preview_settings_icon(chip_icon))
-        preview.setIconSize(QSize(chip_icon, chip_icon))
+        preview.setFixedSize(px(chip), px(chip))
+        preview.setIcon(preview_settings_icon(px(chip_icon)))
+        preview.setIconSize(QSize(px(chip_icon), px(chip_icon)))
         preview.setStyleSheet(
             "QPushButton {"
             "background-color: rgba(74, 159, 216, 0.18); color: #4a9fd8;"
@@ -1331,9 +1336,9 @@ def apply_player_header_density(app, dense: UiDensity | None = None) -> None:
         )
     close_btn = getattr(app, "btn_close_clip", None)
     if _widget_alive(close_btn):
-        close_btn.setFixedSize(chip, chip)
-        close_btn.setIcon(close_clip_icon(chip_icon))
-        close_btn.setIconSize(QSize(chip_icon, chip_icon))
+        close_btn.setFixedSize(px(chip), px(chip))
+        close_btn.setIcon(close_clip_icon(px(chip_icon)))
+        close_btn.setIconSize(QSize(px(chip_icon), px(chip_icon)))
         close_btn.setStyleSheet(
             "QPushButton {"
             "background-color: rgba(224, 85, 85, 0.18); color: #e05555;"
@@ -1346,30 +1351,31 @@ def apply_player_header_density(app, dense: UiDensity | None = None) -> None:
 
     divider = getattr(app, "player_header_divider", None)
     if _widget_alive(divider):
-        divider.setFixedHeight(max(18, chip - 8))
+        divider.setFixedHeight(px(max(18, chip - 8)))
     # Divider sits in the actions row (spacing 6); pad its right side so both
     # gaps match the header spacing that separates it from the status chips.
     gap_item = getattr(app, "_player_header_divider_gap", None)
     actions = getattr(app, "player_header_actions", None)
     if gap_item is not None and _widget_alive(actions) and lay is not None:
-        inner = actions.layout().spacing() if actions.layout() is not None else 6
+        inner = px(6)
+        actions.layout().setSpacing(inner)
         gap_item.changeSize(max(0, lay.spacing() - inner), 0)
         actions.layout().invalidate()
 
     # Portable "| Choose a Clip" cluster — keep chip height with the header.
     choose = getattr(app, "btn_portable_add_clip", None)
     if _widget_alive(choose) and hasattr(choose, "setFixedHeight"):
-        choose.setFixedHeight(chip)
+        choose.setFixedHeight(px(chip))
         choose.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
     pipe = getattr(app, "portable_add_clip_divider", None)
     if _widget_alive(pipe) and hasattr(pipe, "setFixedHeight"):
-        pipe.setFixedHeight(max(18, chip - 8))
+        pipe.setFixedHeight(px(max(18, chip - 8)))
 
     # + Queue / In queue — Fixed height only (content width; no reserved slot).
     for name in ("btn_portable_add_to_queue", "btn_portable_in_queue"):
         qbtn = getattr(app, name, None)
         if _widget_alive(qbtn):
-            qbtn.setFixedHeight(chip)
+            qbtn.setFixedHeight(px(chip))
             qbtn.setMinimumWidth(0)
             qbtn.setMaximumWidth(16777215)
             qbtn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -1382,10 +1388,12 @@ def apply_player_header_density(app, dense: UiDensity | None = None) -> None:
 
     # Status chips (Healthy / Preview) pick up pad + min height on next refresh;
     # store so callers can read without importing density.
-    app._player_header_status_pad = str(dense.header_status_pad)
-    app._player_header_status_min_h = chip
-    app._player_header_status_font = font_px
-    app._player_header_status_icon = max(14, chip_icon)
+    app._player_header_status_pad = re.sub(
+        r"(\d+)px", lambda match: f"{px(int(match[1]))}px", dense.header_status_pad
+    )
+    app._player_header_status_min_h = px(chip)
+    app._player_header_status_font = px(font_px)
+    app._player_header_status_icon = px(max(14, chip_icon))
 
     refresh_player_header_text(app)
     if hasattr(app, "update_clip_health_button"):
@@ -1402,7 +1410,7 @@ def apply_player_header_density(app, dense: UiDensity | None = None) -> None:
         from steempeg.ui.player_zoom_chrome import sync_preview_zoom_chrome
 
         sync_preview_zoom_chrome(
-            app, font_px=font_px, chip=chip, chip_icon=chip_icon
+            app, font_px=px(font_px), chip=px(chip), chip_icon=px(chip_icon)
         )
     except Exception:
         pass

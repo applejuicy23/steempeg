@@ -2903,11 +2903,6 @@ class PlayerMixin(VideoSurfaceInput):
         """Sync the Trim / Cancel button and tools pill with trim mode."""
         if not hasattr(self, "btn_trim"):
             return
-        from steempeg.ui.design_tokens import (
-            STYLE_TRIM_BUTTON,
-            STYLE_TRIM_CANCEL_BUTTON,
-        )
-
         if active:
             cancel_icon_path = get_resource_path("cancel.png")
             if os.path.exists(cancel_icon_path):
@@ -2916,7 +2911,6 @@ class PlayerMixin(VideoSurfaceInput):
             else:
                 self.btn_trim.setIcon(QIcon())
                 self.btn_trim.setText("❌ Cancel")
-            self.btn_trim.setStyleSheet(STYLE_TRIM_CANCEL_BUTTON)
             # Visibility animated in sync_trim_tools_placement.
         else:
             trim_icon_path = get_resource_path("trim_icon.png")
@@ -2926,14 +2920,8 @@ class PlayerMixin(VideoSurfaceInput):
             else:
                 self.btn_trim.setIcon(QIcon())
                 self.btn_trim.setText("✂️ Trim")
-            self.btn_trim.setStyleSheet(STYLE_TRIM_BUTTON)
             self._apply_video_border(False)
-        try:
-            filt = getattr(self.btn_trim, "_press_feedback_filter", None)
-            if filt is not None:
-                filt.sync_rest()
-        except Exception:
-            pass
+        self._apply_trim_button_scale(active)
         from steempeg.ui.player.controls.adaptive_trim_tools import (
             sync_trim_tools_placement,
         )

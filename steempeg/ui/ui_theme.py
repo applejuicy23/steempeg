@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from steempeg.ui import design_tokens as tok
+from steempeg.ui.interface_scale import InterfaceScale
 
 KEY_UI_THEME = "ui_theme"
 
@@ -719,15 +720,17 @@ def queue_pin_button_stylesheet(dense) -> str:
     """
 
 
-def timeline_strip_stylesheet() -> str:
+def timeline_strip_stylesheet(
+    *, scale: InterfaceScale = InterfaceScale()
+) -> str:
     """Custom timeline scroll area — groove zone lighter than #HudFrame footer."""
     p = _active
     return f"""
         QScrollArea {{
             border: none;
             background: {p.bg_timeline_strip};
-            border-radius: 8px;
-            padding: 6px 12px 0px 12px;
+            border-radius: {scale.pixels(8)}px;
+            padding: {scale.pixels(6)}px {scale.pixels(12)}px 0px {scale.pixels(12)}px;
         }}
         QScrollArea > QWidget#qt_scrollarea_viewport {{ background: transparent; }}
         QScrollArea > QWidget > QWidget {{ background: transparent; }}
