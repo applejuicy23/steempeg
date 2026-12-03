@@ -22,6 +22,7 @@ class InterfaceScaleController(QObject):
     """Share one runtime scale and coalesce rapid shortcut presses."""
 
     changed = Signal(object)
+    shortcuts_enabled_changed = Signal(bool)
 
     def __init__(self, startup_percent: int, steps: tuple[int, ...], parent=None):
         super().__init__(parent)
@@ -29,13 +30,25 @@ class InterfaceScaleController(QObject):
         self.scale = InterfaceScale(startup_percent, startup_percent)
         self._steps = steps
         self._target = startup_percent
+        self.shortcuts_enabled = True
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._apply)
 
     def step(self, direction: int) -> None:
+        if not self.shortcuts_enabled:
+            return
         index = self._steps.index(self._target)
         self.request_percent(self._steps[max(0, min(index + direction, len(self._steps) - 1))])
+
+    def set_shortcuts_enabled(self, enabled: bool) -> None:
+        if enabled == self.shortcuts_enabled:
+            return
+        self.shortcuts_enabled = enabled
+        if not enabled:
+            self._timer.stop()
+            self._target = self.scale.percent
+        self.shortcuts_enabled_changed.emit(enabled)
 
     def request_percent(self, percent: int) -> None:
         if percent in self._steps and percent != self._target:

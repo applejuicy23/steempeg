@@ -9,6 +9,8 @@ from contextlib import contextmanager
 # ----- Interface scale -----
 
 KEY_INTERFACE_SCALE = "interface_scale"
+KEY_LIVE_INTERFACE_SCALE = "live_interface_scale"
+KEY_EXPERIMENTAL_NATIVE_SCALE = "experimental_native_scale"
 _INTERFACE_SCALE_PERCENTAGES = (*range(50, 130, 10), 125, 130, 140, 150)
 INTERFACE_SCALE_LABELS = (
     (0, "Auto (system)"),

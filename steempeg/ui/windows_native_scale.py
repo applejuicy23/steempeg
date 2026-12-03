@@ -60,7 +60,8 @@ class WindowsNativeScale(InterfaceScaleController):
         _LOG.info("Native live DPI experiment active at %d%% (Qt %s)", self.scale.percent, qVersion())
 
     def eventFilter(self, obj, event):
-        if not self._enabled or event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+        if (not self._enabled or not self.shortcuts_enabled
+                or event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)):
             return False
         mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
         ctrl = Qt.KeyboardModifier.ControlModifier

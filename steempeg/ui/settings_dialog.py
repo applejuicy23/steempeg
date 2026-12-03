@@ -172,8 +172,10 @@ from steempeg.ui.settings_prefs import (
     KEY_STEEMPEG_PRO,
     KEY_DISPLAY_TIMEZONE,
     KEY_FFMPEG_LOG_LEVEL,
+    KEY_EXPERIMENTAL_NATIVE_SCALE,
     KEY_HWDEC_PREVIEW,
     KEY_INTERFACE_SCALE,
+    KEY_LIVE_INTERFACE_SCALE,
     KEY_MARKER_TRIM_OFFSET_MS,
     KEY_MARKERS_ON_STRIP,
     KEY_MEDIA_CACHE_LIMIT_GB,
@@ -1768,6 +1770,22 @@ class SettingsDialog(SteempegDialog):
 
         # ----- Advanced -----
         advanced, a = _tab_page(self)
+        a.addWidget(self._section("Experimental features"))
+        self._chk_live_interface_scale = SteempegCheckBox("Live Interface Scale")
+        self._chk_live_interface_scale.setChecked(bool(settings.get(KEY_LIVE_INTERFACE_SCALE, True)))
+        a.addWidget(self._chk_live_interface_scale)
+        a.addWidget(self._hint("Change the interface scale with Ctrl + and Ctrl − while Steempeg is open."))
+        self._chk_native_interface_scale = None
+        if sys.platform == "win32":
+            self._chk_native_interface_scale = SteempegCheckBox("Use native Qt scaling (experimental)")
+            self._chk_native_interface_scale.setChecked(
+                bool(settings.get(KEY_EXPERIMENTAL_NATIVE_SCALE, False))
+            )
+            a.addWidget(self._chk_native_interface_scale)
+            a.addWidget(self._hint(
+                "Scale the whole interface on supported Qt builds. Restart Steempeg to apply."
+            ))
+
         a.addWidget(self._section("Fullscreen"))
         self._chk_test_new_fullscreen = SteempegCheckBox(
             "Skip grey flash on fullscreen enter/exit",
@@ -3844,6 +3862,9 @@ class SettingsDialog(SteempegDialog):
         pending[KEY_INTERFACE_SCALE] = normalize_interface_scale(
             self._combo_interface_scale.currentData()
         )
+        pending[KEY_LIVE_INTERFACE_SCALE] = self._chk_live_interface_scale.isChecked()
+        if self._chk_native_interface_scale is not None:
+            pending[KEY_EXPERIMENTAL_NATIVE_SCALE] = self._chk_native_interface_scale.isChecked()
         opened_theme = normalize_ui_theme(
             getattr(self, "_committed_ui_theme", DEFAULT_UI_THEME)
         )
@@ -4164,6 +4185,13 @@ class SettingsDialog(SteempegDialog):
 
         merged = dict(prev)
         merged.update(pending)
+        qt_app = QApplication.instance()
+        scale_controller = (
+            getattr(qt_app, "native_interface_scale", None)
+            or getattr(qt_app, "timeline_interface_scale", None)
+        )
+        if scale_controller is not None:
+            scale_controller.set_shortcuts_enabled(pending[KEY_LIVE_INTERFACE_SCALE])
         if self._settings_snapshot is not None:
             self._settings_snapshot.record_save(prev, pending)
         try:

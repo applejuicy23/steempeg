@@ -3054,6 +3054,8 @@ class CustomTimelineWidget(QScrollArea):
             ):
                 shortcut = QShortcut(self)
                 shortcut.setKeys([QKeySequence(key) for key in keys])
+                shortcut.setEnabled(controller.shortcuts_enabled)
+                controller.shortcuts_enabled_changed.connect(shortcut.setEnabled)
                 shortcut.activated.connect(lambda step=direction: controller.step(step))
 
     def set_interface_scale(self, scale: InterfaceScale) -> None:
