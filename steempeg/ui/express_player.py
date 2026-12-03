@@ -825,6 +825,8 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         except (OSError, ValueError):
             logging.debug("Express player: could not read DASH duration", exc_info=True)
         self._timeline.set_duration(self._duration_ms)
+        if self._timeline.canvas.set_repeat_clip(self._info.path):
+            self._show_trim_button_state(cancel=True)
         logging.info("Express player: play %s", play_path)
         self._attach_hover_preview(play_path)
         self._prefetch_marker_sprite()
@@ -1020,6 +1022,8 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
                 return
             duration = player.duration
             position = player.time_pos
+            if not self._timeline.canvas.sync_repeat_player(player, position):
+                return
             paused = bool(player.pause)
             at_end = bool(player.eof_reached)
         except Exception:

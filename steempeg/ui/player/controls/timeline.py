@@ -31,6 +31,7 @@ from PySide6.QtGui import (
     QCursor,
     QFont,
     QFontMetrics,
+    QIcon,
     QImage,
     QKeySequence,
     QPainter,
@@ -394,7 +395,11 @@ class _TimelineMarkerTip(QFrame):
 
 
 class TimelineCanvas(QWidget):
-    """ The inner canvas of the timeline (the one that stretches when you zoom) """
+    """The timeline canvas, including the expanded content when zoomed."""
+
+    _session_repeat_ranges = {}
+    repeat_changed = Signal()
+
     # Class defaults = Large (pre-pref baseline). Instance attrs follow Settings S/M/L.
     _RULER_GAP = 4
     _MAJOR_TICK_H = 11
@@ -452,6 +457,11 @@ class TimelineCanvas(QWidget):
         self.user_seek_lock_time = 0 
         
         self.is_trim_mode = False
+        self.repeat_enabled = False
+        self._repeat_clip = None
+        self._repeat_player = None
+        self._mpv_repeat_bounds = None
+        self._repeat_last_ms = None
         self.trim_start_ms = 0.0
         self.trim_end_ms = 0.0
         
@@ -866,6 +876,13 @@ class TimelineCanvas(QWidget):
         mp.end()
 
         self.master_scroller_img = master
+        self._repeat_scroller_img = master.copy()
+        tint = QPainter(self._repeat_scroller_img)
+        tint.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+        gold = QColor(self.trim_handle_color)
+        gold.setAlpha(128)
+        tint.fillRect(master.rect(), gold)
+        tint.end()
         self.master_scroller_w = float(head_w)
         self.has_custom_scroller = True
 
@@ -1458,6 +1475,68 @@ class TimelineCanvas(QWidget):
             self.vlc_last_update_time = time.time()
         self.update()
 
+    @property
+    def repeat_bounds(self):
+        end = min(self.trim_end_ms, self.duration_ms)
+        if self.repeat_enabled and self.is_trim_mode and end > self.trim_start_ms:
+            return self.trim_start_ms, end
+        return None
+
+    def set_repeat_clip(self, path):
+        key = os.path.normcase(os.path.abspath(path)) if path else None
+        if key == self._repeat_clip:
+            return False
+        self._repeat_clip = key
+        bounds = self._session_repeat_ranges.get(key)
+        if bounds:
+            self.is_trim_mode = True
+            self.trim_start_ms, self.trim_end_ms = bounds
+        self.set_repeat_enabled(bool(bounds))
+        return bool(bounds)
+
+    def set_repeat_enabled(self, enabled):
+        self.repeat_enabled = enabled
+        self._repeat_last_ms = None
+        self._remember_repeat_range()
+        self.repeat_changed.emit()
+        self.update()
+
+    def _remember_repeat_range(self):
+        if self._repeat_clip is None:
+            return
+        if self.repeat_enabled and self.is_trim_mode:
+            self._session_repeat_ranges[self._repeat_clip] = (self.trim_start_ms, self.trim_end_ms)
+        else:
+            self._session_repeat_ranges.pop(self._repeat_clip, None)
+
+    def sync_repeat_player(self, player, position):
+        """Apply mpv's frame-accurate A–B loop and detect its wrap on the UI clock."""
+        bounds = self.repeat_bounds
+        if self._repeat_player is not player:
+            self._repeat_player = player
+            self._mpv_repeat_bounds = None
+        if bounds != self._mpv_repeat_bounds:
+            if bounds:
+                start, end = bounds
+                player.ab_loop_a = start / 1000.0
+                player.ab_loop_b = end / 1000.0
+            else:
+                player.ab_loop_a = "no"
+                player.ab_loop_b = "no"
+            self._mpv_repeat_bounds = bounds
+            self._remember_repeat_range()
+            self._repeat_last_ms = None
+            if bounds and (position is None or not start <= position * 1000 < end):
+                player.seek(start / 1000.0, reference="absolute", precision="exact")
+                self.force_jump(start, seek=False)
+                return False
+        return True
+
+    def _clamp_playhead(self, ms):
+        bounds = self.repeat_bounds
+        start, end = bounds or (0.0, float(self.duration_ms))
+        return max(start, min(float(ms), end))
+
     def set_vlc_time(self, vlc_ms, is_playing):
         was_playing = self.is_playing
         self.is_playing = bool(is_playing)
@@ -1467,6 +1546,13 @@ class TimelineCanvas(QWidget):
         if time.time() < getattr(self, "user_seek_lock_time", 0):
             return
         vlc_ms = float(vlc_ms)
+        if self.repeat_bounds:
+            last_ms = self._repeat_last_ms
+            self._repeat_last_ms = vlc_ms
+            if is_playing and last_ms is not None and vlc_ms < last_ms:
+                self.force_jump(vlc_ms, seek=False)
+                return
+            vlc_ms = self._clamp_playhead(vlc_ms)
         speed = max(float(self.playback_speed) or 1.0, 1e-6)
 
         if was_playing and not self.is_playing:
@@ -1527,6 +1613,8 @@ class TimelineCanvas(QWidget):
         self.update()
 
     def disable_trim_mode(self):
+        if self.repeat_enabled:
+            self.set_repeat_enabled(False)
         self.is_trim_mode = False
         self.trim_start_ms = 0.0
         self.trim_end_ms = 0.0
@@ -1547,7 +1635,7 @@ class TimelineCanvas(QWidget):
             if self.is_playing:
                 self.visual_ms += delta_ms * self.playback_speed
                 
-            self.visual_ms = max(0.0, min(self.visual_ms, float(self.duration_ms)))
+            self.visual_ms = self._clamp_playhead(self.visual_ms)
             self.update() # Rendering the frame: the canvas stretches, but the stick lives on!
             return
 
@@ -1567,7 +1655,7 @@ class TimelineCanvas(QWidget):
             else:
                 self.visual_ms += drift * 0.3
 
-        self.visual_ms = max(0.0, min(self.visual_ms, float(self.duration_ms)))
+        self.visual_ms = self._clamp_playhead(self.visual_ms)
         self.update()
         self._refresh_overview_playhead_marker()
 
@@ -1849,7 +1937,8 @@ class TimelineCanvas(QWidget):
             handle_w = 4.0
             # Centering a standard white stick
             handle_x = fill_x_end - (handle_w / 2.0) 
-            painter.fillRect(QRectF(handle_x, track_y - 4.0, handle_w, track_height + 8.0), self.handle_color)
+            color = QColor("#ffe680") if self.repeat_bounds else self.handle_color
+            painter.fillRect(QRectF(handle_x, track_y - 4.0, handle_w, track_height + 8.0), color)
         else:
             
             handle_w = float(getattr(self, 'master_scroller_w', 10.0))
@@ -1866,7 +1955,8 @@ class TimelineCanvas(QWidget):
         
             painter.scale(1.001, 1.001) 
             
-            painter.drawImage(QPointF(0.0, 0.0), self.master_scroller_img)
+            image = self._repeat_scroller_img if self.repeat_bounds else self.master_scroller_img
+            painter.drawImage(QPointF(0.0, 0.0), image)
             
             painter.restore()
 
@@ -1901,12 +1991,9 @@ class TimelineCanvas(QWidget):
         # Express: a screenshot pin opens that shot, and the marker menu stays away.
         if getattr(self, "light_screenshot_marks", False):
             marker = self._marker_at(x, y)
-            if marker is not None and marker.get("icon_key") == "screenshot":
+            if event.button() == Qt.LeftButton and marker is not None and marker.get("icon_key") == "screenshot":
                 self.screenshot_preview_requested.emit(marker)
                 return
-            if event.button() == Qt.RightButton:
-                return
-
         # CHECK ICON CLICK
         if event.button() == Qt.RightButton:
             # Hit-test at press — do not rely on hover alone. Opening a QMenu
@@ -1915,7 +2002,7 @@ class TimelineCanvas(QWidget):
             marker = self._marker_at(x, y)
             if marker is None:
                 marker = getattr(self, 'hovered_marker', None)
-            if marker:
+            if marker and not getattr(self, "light_screenshot_marks", False):
                 self.hovered_marker = marker
                 self.show_marker_context_menu(event.globalPosition().toPoint(), marker)
             else:
@@ -2044,8 +2131,9 @@ class TimelineCanvas(QWidget):
 
     def show_marker_context_menu(self, pos, marker):
         from steempeg.ui import ui_theme as ut
+        from steempeg.ui.asset_menu import AssetMenu
 
-        menu = QMenu(self)
+        menu = AssetMenu(self)
         ut.set_stylesheet_if_changed(menu, ut.context_menu_stylesheet())
         self._prepare_immersive_safe_menu(menu)
         
@@ -2081,6 +2169,12 @@ class TimelineCanvas(QWidget):
         
         # NEW SCREENSHOT BUTTON
         action_screenshot = menu.addAction("📸 Take Screenshot Here")
+        action_repeat = self._add_repeat_action(menu, float(marker.get("time_ms") or 0))
+        for item in menu.actions():
+            emoji, separator, label = item.text().partition(" ")
+            if separator:
+                item.setProperty("inlineEmoji", emoji)
+                item.setText(label)
 
         self._context_menu_open = True
         self.hovered_marker = marker
@@ -2092,7 +2186,9 @@ class TimelineCanvas(QWidget):
             self._resync_hover_after_menu()
         
         # Handle clicks
-        if action_edit and action == action_edit:
+        if action_repeat and action == action_repeat:
+            self.set_repeat_enabled(not self.repeat_enabled)
+        elif action_edit and action == action_edit:
             self.edit_user_marker(marker)
         elif action_duplicate and action == action_duplicate:
             self.duplicate_marker_requested.emit(marker)
@@ -2111,13 +2207,24 @@ class TimelineCanvas(QWidget):
 
     def show_track_context_menu(self, pos, time_ms):
         from steempeg.ui import ui_theme as ut
+        from steempeg.ui.asset_menu import AssetMenu
 
-        menu = QMenu(self)
+        menu = AssetMenu(self)
         ut.set_stylesheet_if_changed(menu, ut.context_menu_stylesheet())
         self._prepare_immersive_safe_menu(menu)
 
-        action_add_marker = menu.addAction("📍 Add Marker Here")
-        action_screenshot = menu.addAction("📸 Take Screenshot Here")
+        express = getattr(self, "light_screenshot_marks", False)
+        action_add_marker = action_screenshot = None
+        if not express:
+            action_add_marker = menu.addAction(
+                QIcon(get_resource_path("pointuser.png")), "Add Marker Here"
+            )
+            action_screenshot = menu.addAction(
+                QIcon(get_resource_path("camera.png")), "Take Screenshot Here"
+            )
+        repeat = self._add_repeat_action(menu, time_ms)
+        if express and repeat is None:
+            return
 
         self._context_menu_open = True
         try:
@@ -2126,10 +2233,26 @@ class TimelineCanvas(QWidget):
             self._context_menu_open = False
             self._resync_hover_after_menu()
         
-        if action == action_add_marker:
+        if action is None:
+            return
+        if action == repeat:
+            self.set_repeat_enabled(not self.repeat_enabled)
+        elif action == action_add_marker:
             self.add_marker_requested.emit(float(time_ms))
         elif action == action_screenshot:
             self.screenshot_requested.emit(float(time_ms))
+
+    def _add_repeat_action(self, menu, time_ms):
+        if self.repeat_enabled or (
+            self.is_trim_mode and self.trim_start_ms <= time_ms <= self.trim_end_ms
+        ):
+            from steempeg.ui.icon_assets import tinted_pixmap
+
+            action = menu.addAction("Stop repeating" if self.repeat_enabled else "Always Repeat")
+            action.setIcon(QIcon(tinted_pixmap("clipcutback.png", "#ffe680", 16)))
+            action.setIconVisibleInMenu(True)
+            return action
+        return None
 
     def _resync_hover_after_menu(self) -> None:
         """Re-hit-test under the cursor after a popup Leave/grab cycle."""
@@ -2610,23 +2733,32 @@ class TimelineCanvas(QWidget):
     def update_playhead(self, mouse_x):
         # Use the SAME padded mapping as x_to_ms/ms_to_x, otherwise the playhead is
         # drawn off from where the cursor clicked (up to ±pad px, worst at the edges).
-        self.visual_ms = max(0.0, min(self.x_to_ms(mouse_x), float(self.duration_ms)))
+        self.visual_ms = self._clamp_playhead(self.x_to_ms(mouse_x))
         self.target_ms = self.visual_ms
         self.vlc_last_update_time = time.time()
-        self.seek_requested.emit(int(self.visual_ms))
+        self._request_playhead_seek()
         self.update()
         self._refresh_overview_playhead_marker()
         
     def force_jump(self, new_position_ms, *, seek=True):
         if self.duration_ms <= 0: return
-        self.visual_ms = max(0.0, min(float(new_position_ms), float(self.duration_ms)))
+        self.visual_ms = self._clamp_playhead(new_position_ms)
         self.target_ms = self.visual_ms
         self.vlc_last_update_time = time.time()
         self.user_seek_lock_time = time.time() + 0.15 
         if seek:
-            self.seek_requested.emit(int(self.visual_ms))
+            self._request_playhead_seek()
         self.update()
         self._refresh_overview_playhead_marker()
+
+    def _request_playhead_seek(self):
+        bounds = self.repeat_bounds
+        target = self.visual_ms
+        if bounds:
+            start, end = bounds
+            # B itself is the loop trigger. Seeking there can hit EOF directly.
+            target = min(target, max(start, end - 1.0))
+        self.seek_requested.emit(int(target))
     def leaveEvent(self, event):
         # Popup grab (context menu) synthesizes Leave even while the cursor is
         # still over this canvas — keep marker hover so selection/RMB stay alive.
@@ -2861,6 +2993,8 @@ class CustomTimelineWidget(QScrollArea):
         self.setHorizontalScrollBar(overview)
 
         self.canvas = TimelineCanvas(self)
+        self.canvas.repeat_changed.connect(self._apply_timeline_chrome_stylesheet)
+        self.canvas.trim_changed.connect(lambda *_: self.canvas._remember_repeat_range())
         overview.set_canvas(self.canvas)
         self.canvas._overview_bar = overview
         self.setWidget(self.canvas)
@@ -3005,7 +3139,9 @@ class CustomTimelineWidget(QScrollArea):
         from steempeg.ui import ui_theme as ut
 
         self.setStyleSheet(
-            ut.timeline_strip_stylesheet(scale=self.canvas.interface_scale)
+            ut.timeline_strip_stylesheet(
+                repeating=self.canvas.repeat_enabled, scale=self.canvas.interface_scale
+            )
             + self._overview_bar_stylesheet()
         )
 

@@ -3305,6 +3305,7 @@ class PlayerMixin(VideoSurfaceInput):
         if not hasattr(self, 'custom_timeline'):
             return
         tl = self.custom_timeline
+        tl.canvas.set_repeat_clip(None)
         tl.disable_trim_mode()
         if hasattr(tl, 'preview_widget'):
             tl.preview_widget.hide()
@@ -3343,6 +3344,8 @@ class PlayerMixin(VideoSurfaceInput):
 
         if hasattr(self, "player") and self.player:
             try:
+                if hasattr(self, "custom_timeline"):
+                    self.custom_timeline.canvas.sync_repeat_player(self.player, None)
                 self.player.pause = True
             except Exception:
                 pass
@@ -5311,6 +5314,16 @@ class PlayerMixin(VideoSurfaceInput):
                 
             time_sec = self.player.time_pos
             canvas = getattr(getattr(self, "custom_timeline", None), "canvas", None)
+            if canvas is not None:
+                if not getattr(self, "_pending_trim_restore", None) and canvas.set_repeat_clip(
+                    getattr(self, "_preview_clip_path", None)
+                ):
+                    canvas.set_duration(round(duration_sec * 1000))
+                    self._set_trim_button_active(True)
+                    self.update_final_setup(trim_only=True)
+                if not canvas.sync_repeat_player(self.player, time_sec):
+                    self._ignore_playback_stall(0.6)
+                    return
             
 
             current_dw = getattr(self.player, 'dwidth', None)

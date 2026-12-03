@@ -721,13 +721,13 @@ def queue_pin_button_stylesheet(dense) -> str:
 
 
 def timeline_strip_stylesheet(
-    *, scale: InterfaceScale = InterfaceScale()
+    *, repeating: bool = False, scale: InterfaceScale = InterfaceScale()
 ) -> str:
     """Custom timeline scroll area — groove zone lighter than #HudFrame footer."""
     p = _active
     return f"""
         QScrollArea {{
-            border: none;
+            border: {max(1, scale.pixels(1))}px solid {"#ffcc00" if repeating else "transparent"};
             background: {p.bg_timeline_strip};
             border-radius: {scale.pixels(8)}px;
             padding: {scale.pixels(6)}px {scale.pixels(12)}px 0px {scale.pixels(12)}px;
