@@ -247,7 +247,7 @@ Steempeg stands on the shoulders of giants:
 | **[PyAV](https://github.com/pyav-org/pyav)**   | Python bindings for libav         |
 | **[MPV](https://github.com/mpv-player/mpv)**   | In-app video playback             |
 | **[PySide6](https://www.qt.io/qt-for-python)** | Desktop UI framework              |
-| **[edgecut](https://github.com/ZeroMarker/edgecut)** | Frame-accurate cutting for Smart Renderer |
+| **[edgecut](https://github.com/ZeroMarker/edgecut)** | Reference for Smart Renderer’s selective re-encoding and stream copy |
 
 
 ---
