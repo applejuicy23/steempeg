@@ -43,6 +43,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QAbstractSlider,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -2822,7 +2823,10 @@ class TimelineOverviewScrollBar(QScrollBar):
     def __init__(self, orientation, parent=None):
         super().__init__(orientation, parent)
         self._canvas = None
+        self._menu_open = False
         self.setMouseTracking(True)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_context_menu)
 
     def set_canvas(self, canvas) -> None:
         self._canvas = canvas
@@ -2837,6 +2841,45 @@ class TimelineOverviewScrollBar(QScrollBar):
 
     def refresh_caret(self) -> None:
         self.update()
+
+    def contextMenuEvent(self, event):  # noqa: N802
+        self._show_context_menu(event.pos())
+        event.accept()
+
+    def _show_context_menu(self, position: QPoint) -> None:
+        from steempeg.ui import ui_theme as ut
+        from steempeg.ui.asset_menu import AssetMenu
+
+        menu = AssetMenu(self)
+        ut.set_stylesheet_if_changed(menu, ut.context_menu_stylesheet())
+        actions = (
+            ("Scroll here", QAbstractSlider.SliderAction.SliderMove),
+            ("Left edge", QAbstractSlider.SliderAction.SliderToMinimum),
+            ("Right edge", QAbstractSlider.SliderAction.SliderToMaximum),
+            ("Page left", QAbstractSlider.SliderAction.SliderPageStepSub),
+            ("Page right", QAbstractSlider.SliderAction.SliderPageStepAdd),
+            ("Scroll left", QAbstractSlider.SliderAction.SliderSingleStepSub),
+            ("Scroll right", QAbstractSlider.SliderAction.SliderSingleStepAdd),
+        )
+        for label, action_type in actions:
+            action = menu.addAction(label)
+            action.setData(action_type)
+        self._menu_open = True
+        self.update()
+        try:
+            chosen = menu.exec(self.mapToGlobal(position))
+        finally:
+            self._menu_open = False
+            self.update()
+        if chosen is not None:
+            action_type = chosen.data()
+            if action_type == QAbstractSlider.SliderAction.SliderMove:
+                ratio = max(0.0, min(1.0, position.x() / max(1, self.width())))
+                self.setValue(self.minimum() + round(
+                    ratio * (self.maximum() - self.minimum())
+                ))
+            else:
+                self.triggerAction(action_type)
 
     def _groove_rect(self) -> QRect:
         px = self._canvas.interface_scale.pixels
@@ -2904,7 +2947,7 @@ class TimelineOverviewScrollBar(QScrollBar):
         painter.drawRoundedRect(QRectF(groove), radius, radius)
 
         thumb = self._thumb_rect(groove)
-        active = self.underMouse() or self.isSliderDown()
+        active = self.underMouse() or self.isSliderDown() or self._menu_open
         if thumb.width() > 0 and thumb.height() > 0:
             painter.setBrush(accent_qcolor(self._THUMB_HOVER if active else self._THUMB))
             painter.drawRoundedRect(QRectF(thumb), radius, radius)
@@ -2913,16 +2956,13 @@ class TimelineOverviewScrollBar(QScrollBar):
             true_w = self._true_thumb_width(groove)
             outer_w = float(thumb.width())
             if true_w + 0.5 < outer_w:
-                t = self._scroll_fraction()
-                # Ideal thumb would sit further along as it shrinks; map that
-                # offset into the clamped outer pill (0 at start → flush right).
-                slack = outer_w - true_w
                 inner_w = max(2.0 * scale, true_w)
                 # Keep a visible sliver even at extreme zoom.
                 if inner_w > outer_w - scale:
                     inner_w = max(2.0 * scale, outer_w - scale)
-                    slack = outer_w - inner_w
-                inner_x = float(thumb.left()) + t * slack
+                # The outer pill is the grab target. Keep the true viewport
+                # indicator centered inside it at every zoom level.
+                inner_x = float(thumb.left()) + (outer_w - inner_w) * 0.5
                 inset = scale
                 inner_h = max(2.0 * scale, float(thumb.height()) - inset * 2.0)
                 inner_y = float(thumb.top()) + inset
