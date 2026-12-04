@@ -1,4 +1,4 @@
-"""Smart Trim prototype, enabled by setting STEEMPEG_SMART_TRIM to edgecut.py."""
+"""Smart Renderer helpers for selective DASH repair and edgecut exports."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _stage_mp4(source, work, ffmpeg, run, *, mute_audio, jump=None):
          "-c", "copy", *copy_args, str(staged)])
     if jump is None:
         return staged
-    logging.info("Smart Trim: normalizing initial DASH timestamp jump of %.3fs", jump)
+    logging.info("Smart Renderer: normalizing initial DASH timestamp jump of %.3fs", jump)
     normalized = work / "normalized.mp4"
     run([*ffmpeg_prefix, "-i", str(staged), *maps, "-c", "copy", "-shortest",
          "-avoid_negative_ts", "make_zero", "-fflags", "+genpts", str(normalized)])
@@ -138,7 +138,7 @@ def repair_original_export(source, output, ffmpeg_exe, jump, *, mute_audio, run,
         os.replace(cut, output)
 
 
-def smart_trim(
+def smart_renderer(
     script, source, output, ffmpeg_exe, start, duration, *,
     mute_audio, audio_format, audio_bitrate, run, progress, check_cancelled,
 ):
@@ -147,12 +147,12 @@ def smart_trim(
     source = Path(source).resolve(strict=True)
     output = Path(output).absolute()
     if output == source or (output.exists() and output.samefile(source)):
-        raise RuntimeError("Smart Trim output refers to the source")
+        raise RuntimeError("Smart Renderer output refers to the source")
 
     ffmpeg = str(Path(ffmpeg_exe).resolve(strict=True))
     ffprobe = str(Path(ffprobe_beside(ffmpeg)).resolve(strict=True))
     ffmpeg_prefix = [ffmpeg, "-nostdin", "-v", "error", "-y"]
-    with TemporaryDirectory(prefix="steempeg-smart-trim-", dir=output.parent) as directory:
+    with TemporaryDirectory(prefix="steempeg-smart-renderer-", dir=output.parent) as directory:
         work = Path(directory)
         staged = source
         is_dash = source.suffix.lower() == ".mpd"
@@ -167,27 +167,27 @@ def smart_trim(
         video = [stream for stream in streams if stream["codec_type"] == "video"]
         audio = [stream for stream in streams if stream["codec_type"] == "audio"]
         if len(video) != 1 or video[0]["codec_name"] not in {"h264", "hevc"} or len(audio) > 1:
-            raise RuntimeError("Smart Trim requires one H.264 or HEVC video and at most one audio track")
+            raise RuntimeError("Smart Renderer requires one H.264 or HEVC video and at most one audio track")
         if audio and audio[0]["codec_name"] not in {"aac", "mp3"}:
-            raise RuntimeError("Smart Trim supports AAC and MP3 source audio")
+            raise RuntimeError("Smart Renderer supports AAC and MP3 source audio")
 
         offset = Fraction(video[0].get("start_time", "0"))
         start_pts = offset + Fraction(str(start))
         end_pts = start_pts + Fraction(str(duration))
         if start_pts < 0:
-            raise RuntimeError("Smart Trim cannot seek to a negative timestamp")
+            raise RuntimeError("Smart Renderer cannot seek to a negative timestamp")
 
         env = os.environ.copy()
         env["PATH"] = str(Path(ffmpeg).parent) + os.pathsep + env.get("PATH", "")
         env.update(TMP=str(work), TEMP=str(work), TMPDIR=str(work), PYTHONIOENCODING="utf-8")
         cut = work / "cut.mp4"
-        progress("Smart Trim: cutting and verifying…")
+        progress("Smart Renderer: cutting and verifying…")
         log = run([sys.executable, str(script), "-v", str(staged), f"{float(start_pts):.6f}",
                    f"{float(end_pts):.6f}", str(cut)], env=env)
-        logging.debug("Smart Trim edgecut output:\n%s", log)
+        logging.debug("Smart Renderer edgecut output:\n%s", log)
 
         if audio and audio_format == "AAC":
-            progress("Smart Trim: finalizing audio…")
+            progress("Smart Renderer: finalizing audio…")
             finalized = work / "final.mp4"
             audio_args = build_audio_args(audio_format, audio_bitrate, False).split()
             run([*ffmpeg_prefix, "-i", str(cut), "-map", "0:v:0", "-map", "0:a:0",
@@ -195,6 +195,6 @@ def smart_trim(
             cut = finalized
 
         if cut.stat().st_size == 0:
-            raise RuntimeError("Smart Trim produced an empty output")
+            raise RuntimeError("Smart Renderer produced an empty output")
         check_cancelled()
         os.replace(cut, output)

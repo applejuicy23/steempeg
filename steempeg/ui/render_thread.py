@@ -438,7 +438,7 @@ class RenderThread(QThread):
             return
 
         try:
-            if self._try_smart_trim():
+            if self._try_smart_renderer():
                 return
             repair_jump = self._original_repair_jump()
             if repair_jump is not None and self._try_original_repair(repair_jump):
@@ -516,7 +516,7 @@ class RenderThread(QThread):
 
     def _try_original_repair(self, jump: float) -> bool:
         if len(self.mpd_paths) == 1:
-            from steempeg.render.smart_trim import repair_original_export
+            from steempeg.render.smart_renderer import repair_original_export
 
             self.progress_signal.emit("Rendering (0.0%)")
             try:
@@ -534,8 +534,10 @@ class RenderThread(QThread):
         self.progress_signal.emit("Partial repair unavailable. Re-encoding the recording…")
         return False
 
-    def _try_smart_trim(self) -> bool:
-        script = os.environ.get("STEEMPEG_SMART_TRIM", "").strip()
+    def _try_smart_renderer(self) -> bool:
+        script = os.environ.get("STEEMPEG_SMART_RENDERER", "").strip()
+        if not script:
+            script = os.environ.get("STEEMPEG_SMART_TRIM", "").strip()
         if (
             not script or getattr(sys, "frozen", False)
             or len(self.mpd_paths) != 1
@@ -546,11 +548,11 @@ class RenderThread(QThread):
         ):
             return False
 
-        from steempeg.render.smart_trim import smart_trim
+        from steempeg.render.smart_renderer import smart_renderer
 
-        self.progress_signal.emit("Preparing Smart Trim…")
+        self.progress_signal.emit("Preparing Smart Renderer…")
         try:
-            smart_trim(
+            smart_renderer(
                 script, self.mpd_paths[0], self.output_file, self.ffmpeg_exe,
                 self.trim_start_sec, self.trim_duration_sec,
                 mute_audio=self.mute_audio, audio_format=self.audio_format,
@@ -559,8 +561,8 @@ class RenderThread(QThread):
             )
         except (OSError, RuntimeError, ValueError) as exc:
             self._check_cancelled()
-            logging.info("Smart Trim skipped: %s", exc)
-            self.progress_signal.emit("Smart Trim unavailable. Re-encoding…")
+            logging.info("Smart Renderer skipped: %s", exc)
+            self.progress_signal.emit("Smart Renderer unavailable. Re-encoding…")
             return False
         self.finished_signal.emit(True, "", self.output_file)
         return True
