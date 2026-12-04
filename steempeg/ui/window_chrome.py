@@ -358,8 +358,8 @@ class _TitleBarUpdateButton(QPushButton):
         self._hit_r = hit_px // 2
         self._angle = 0.0
         self._busy = False
-        self._idle_pix = title_bar_update_pixmap("#b8b8b8", icon_px)
-        self._hot_pix = title_bar_update_pixmap("#e8e8e8", icon_px)
+        self._icon_px = icon_px
+        self._pixmap_dpr = 0.0
         self._timer = QTimer(self)
         self._timer.setInterval(self._TICK_MS)
         self._timer.timeout.connect(self._on_tick)
@@ -413,6 +413,11 @@ class _TitleBarUpdateButton(QPushButton):
         self._sync_spin()
 
     def paintEvent(self, event) -> None:  # noqa: N802
+        dpr = self.devicePixelRatioF()
+        if self._pixmap_dpr != dpr:
+            self._idle_pix = title_bar_update_pixmap("#b8b8b8", self._icon_px, dpr=dpr)
+            self._hot_pix = title_bar_update_pixmap("#e8e8e8", self._icon_px, dpr=dpr)
+            self._pixmap_dpr = dpr
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)

@@ -17,16 +17,16 @@ _ARROW_ROTATIONS = {
 }
 
 
-_LOADED_PIXMAP_CACHE: dict[tuple[str, int], QPixmap] = {}
+_LOADED_PIXMAP_CACHE: dict[tuple[str, int, float], QPixmap] = {}
 
 
-def load_pixmap(name: str, size: int = 16) -> QPixmap:
+def load_pixmap(name: str, size: int = 16, *, dpr: float = 1.0) -> QPixmap:
     """Load a bundled asset into a transparent ``size×size`` pixmap (never stretched).
 
     Results are cached per name and size: some masters are ~800px PNGs and
     decoding them per row made Update Center take seconds to open.
     """
-    cache_key = (name, int(size))
+    cache_key = (name, int(size), dpr)
     hit = _LOADED_PIXMAP_CACHE.get(cache_key)
     if hit is not None:
         return QPixmap(hit)
@@ -35,9 +35,7 @@ def load_pixmap(name: str, size: int = 16) -> QPixmap:
         return QPixmap()
     from steempeg.ui.icon_utils import square_fit_pixmap
 
-    # dpr=1.0: callers pass these to QLabel/QIcon at logical px; HiDPI chrome
-    # logos go through app_logo_pixmap instead.
-    fitted = square_fit_pixmap(pix, size, dpr=1.0)
+    fitted = square_fit_pixmap(pix, size, dpr=dpr)
     _LOADED_PIXMAP_CACHE[cache_key] = fitted
     return QPixmap(fitted)
 
@@ -114,7 +112,7 @@ def info_icon(size: int = 14) -> QIcon:
 # Settings alone used to re-scan them per hint (~20×) on the UI thread.
 _OPAQUE_RECT_CACHE: dict[tuple[int, int], tuple[int, int, int, int]] = {}
 _CROPPED_SQUARE_CACHE: dict[str, QPixmap] = {}
-_TINTED_CROP_CACHE: dict[tuple[str, str, int], QPixmap] = {}
+_TINTED_CROP_CACHE: dict[tuple[str, str, int, float], QPixmap] = {}
 
 
 def _opaque_content_rect(pix: QPixmap, *, alpha_min: int = 24) -> tuple[int, int, int, int]:
@@ -222,7 +220,9 @@ def _cropped_opaque_square(asset_name: str) -> QPixmap:
     return cropped
 
 
-def _tinted_cropped_asset(asset_name: str, color: str | QColor, size: int) -> QPixmap:
+def _tinted_cropped_asset(
+    asset_name: str, color: str | QColor, size: int, *, dpr: float = 1.0
+) -> QPixmap:
     """Scale + SourceIn-tint a once-cropped opaque square (cached per color/size)."""
     if isinstance(color, QColor):
         color_key = color.name(QColor.NameFormat.HexArgb)
@@ -230,7 +230,7 @@ def _tinted_cropped_asset(asset_name: str, color: str | QColor, size: int) -> QP
     else:
         color_key = str(color)
         fill = QColor(color)
-    cache_key = (asset_name, color_key, int(size))
+    cache_key = (asset_name, color_key, int(size), dpr)
     hit = _TINTED_CROP_CACHE.get(cache_key)
     if hit is not None and not hit.isNull():
         return QPixmap(hit)
@@ -238,7 +238,7 @@ def _tinted_cropped_asset(asset_name: str, color: str | QColor, size: int) -> QP
     cropped = _cropped_opaque_square(asset_name)
     if cropped.isNull():
         return QPixmap()
-    edge = max(1, int(size))
+    edge = max(1, round(size * dpr))
     scaled = cropped.scaled(
         edge,
         edge,
@@ -254,55 +254,56 @@ def _tinted_cropped_asset(asset_name: str, color: str | QColor, size: int) -> QP
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
     painter.fillRect(out.rect(), fill)
     painter.end()
+    out.setDevicePixelRatio(dpr)
     _TINTED_CROP_CACHE[cache_key] = out
     return QPixmap(out)
 
 
-def title_bar_info_pixmap(color: str | QColor, size: int = 16) -> QPixmap:
+def title_bar_info_pixmap(color: str | QColor, size: int = 16, *, dpr: float = 1.0) -> QPixmap:
     """Tinted info.png for the title-bar About (i), geometrically centered in ``size``.
 
     Crops to the opaque ring first so asymmetric PNG padding cannot skew the glyph
     inside the circular hover hitbox. Crop + tint are cached — Settings hints
     used to re-scan the 858px master on every ``_hint`` call.
     """
-    return _tinted_cropped_asset("info.png", color, size)
+    return _tinted_cropped_asset("info.png", color, size, dpr=dpr)
 
 
 def title_bar_info_icons(size: int = 16) -> tuple[QIcon, QIcon]:
     """Idle (soft gray) + hot (near-white) icons for the title-bar About (i)."""
     # Slightly muted vs Steempeg title white — not as gray as TitleBarSubtitle (#858585).
-    idle = _icon_from_pixmap(title_bar_info_pixmap("#b8b8b8", size))
-    hot = _icon_from_pixmap(title_bar_info_pixmap("#e8e8e8", size))
+    idle = _multires_icon(lambda dpr: title_bar_info_pixmap("#b8b8b8", size, dpr=dpr))
+    hot = _multires_icon(lambda dpr: title_bar_info_pixmap("#e8e8e8", size, dpr=dpr))
     return idle, hot
 
 
-def title_bar_settings_pixmap(color: str | QColor, size: int = 16) -> QPixmap:
+def title_bar_settings_pixmap(color: str | QColor, size: int = 16, *, dpr: float = 1.0) -> QPixmap:
     """Tinted settings2.png for the title-bar Settings control."""
-    return tinted_pixmap("settings2.png", color, size)
+    return tinted_pixmap("settings2.png", color, size, dpr=dpr)
 
 
 def title_bar_settings_icons(size: int = 16) -> tuple[QIcon, QIcon]:
     """Idle + hot icons for the title-bar Settings (settings2.png)."""
-    idle = _icon_from_pixmap(title_bar_settings_pixmap("#b8b8b8", size))
-    hot = _icon_from_pixmap(title_bar_settings_pixmap("#e8e8e8", size))
+    idle = _multires_icon(lambda dpr: title_bar_settings_pixmap("#b8b8b8", size, dpr=dpr))
+    hot = _multires_icon(lambda dpr: title_bar_settings_pixmap("#e8e8e8", size, dpr=dpr))
     return idle, hot
 
 
-def title_bar_dev_pixmap(color: str | QColor, size: int = 16) -> QPixmap:
+def title_bar_dev_pixmap(color: str | QColor, size: int = 16, *, dpr: float = 1.0) -> QPixmap:
     """Tinted dev.png (</>) for the portable title-bar Dev control."""
-    return tinted_pixmap("dev.png", color, size)
+    return tinted_pixmap("dev.png", color, size, dpr=dpr)
 
 
 def title_bar_dev_icons(size: int = 16) -> tuple[QIcon, QIcon]:
     """Idle + hot icons for the title-bar Dev button."""
-    idle = _icon_from_pixmap(title_bar_dev_pixmap("#b8b8b8", size))
-    hot = _icon_from_pixmap(title_bar_dev_pixmap("#e8e8e8", size))
+    idle = _multires_icon(lambda dpr: title_bar_dev_pixmap("#b8b8b8", size, dpr=dpr))
+    hot = _multires_icon(lambda dpr: title_bar_dev_pixmap("#e8e8e8", size, dpr=dpr))
     return idle, hot
 
 
 def title_bar_kofi_icons(size: int = 16) -> tuple[QIcon, QIcon]:
     """Ko-fi cup mark for the title-bar tip button (brand colours, not tinted)."""
-    icon = _icon_from_pixmap(load_pixmap("kofi.png", size))
+    icon = _multires_icon(lambda dpr: load_pixmap("kofi.png", size, dpr=dpr))
     return icon, icon
 
 
@@ -316,13 +317,13 @@ UPDATE_ARROWS_TICK_MS = 16
 UPDATE_ARROWS_DEG_PER_TICK = 7.5  # clockwise (top moves left→right)
 
 
-def title_bar_update_pixmap(color: str | QColor, size: int = 16) -> QPixmap:
+def title_bar_update_pixmap(color: str | QColor, size: int = 16, *, dpr: float = 1.0) -> QPixmap:
     """Tinted update.png for the portable title-bar Updates spinner.
 
     Crops to the opaque glyph and recenters in a square so rotation orbits the
     visual center (source asset is non-square 387×396 with uneven padding).
     """
-    return _tinted_cropped_asset("update.png", color, size)
+    return _tinted_cropped_asset("update.png", color, size, dpr=dpr)
 
 
 def update_arrows_spin_frame(
@@ -547,14 +548,15 @@ def loading_wave_frame(
     return out
 
 
-def tinted_pixmap(name: str, color: str | QColor, size: int = 16) -> QPixmap:
+def tinted_pixmap(name: str, color: str | QColor, size: int = 16, *, dpr: float = 1.0) -> QPixmap:
     """Recolor a bundled asset (keeps alpha) via SourceIn tint into a square."""
     from steempeg.ui.icon_utils import square_fit_pixmap
 
     src = QPixmap(get_resource_path(name))
     if src.isNull():
         return QPixmap()
-    scaled = square_fit_pixmap(src, size, dpr=1.0)
+    scaled = square_fit_pixmap(src, size, dpr=dpr)
+    scaled.setDevicePixelRatio(1.0)
     if isinstance(color, str):
         color = QColor(color)
     out = QPixmap(scaled.size())
@@ -566,6 +568,7 @@ def tinted_pixmap(name: str, color: str | QColor, size: int = 16) -> QPixmap:
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
     painter.fillRect(out.rect(), color)
     painter.end()
+    out.setDevicePixelRatio(dpr)
     return out
 
 
