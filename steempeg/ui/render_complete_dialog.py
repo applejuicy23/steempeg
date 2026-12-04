@@ -4,13 +4,14 @@ from __future__ import annotations
 import os
 from enum import Enum
 
-from PySide6.QtCore import Qt, QPoint, Signal
+from PySide6.QtCore import Qt, QPoint, QSize, Signal
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton
 
 from steempeg.render.queue import JobStatus, RenderJob
 from steempeg.render.queue_display import format_job_output
 from steempeg.ui import ui_theme as ut
-from steempeg.ui.icon_utils import app_window_icon
+from steempeg.ui.icon_utils import app_logo_pixmap, app_window_icon
 from steempeg.ui.widgets.dialog_chrome import SteempegDialog
 from steempeg.ui.widgets.play_video_button import PlayVideoSplitButton
 from steempeg.ui.render_result_widgets import ExportResultCard, ResultHeader
@@ -117,7 +118,10 @@ class RenderCompleteDialog(SteempegDialog):
 
         menu = QMenu(self)
         menu.setStyleSheet(ut.library_menu_stylesheet())
-        action_steempeg = menu.addAction(app_window_icon(), "Open in Steempeg")
+        menu.setIconSize(QSize(18, 18))
+        logo = app_logo_pixmap(18, dpr=1.0)
+        action_steempeg = menu.addAction(QIcon(logo) if logo is not None else app_window_icon(),
+                                         "Open in Steempeg")
         action_steempeg.setIconVisibleInMenu(True)
         action_steempeg.setToolTip(
             "Open the Rendered videos tab and preview this export in Steempeg."
