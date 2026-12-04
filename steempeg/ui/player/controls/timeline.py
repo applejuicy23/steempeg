@@ -2256,16 +2256,9 @@ class TimelineCanvas(QWidget):
 
     def _resync_hover_after_menu(self) -> None:
         """Re-hit-test under the cursor after a popup Leave/grab cycle."""
-        if self.duration_ms <= 0:
-            return
         local = self.mapFromGlobal(QCursor.pos())
-        if not self.rect().contains(local):
-            self.is_hovering = False
-            self.hover_x = -1.0
-            self.hovered_marker = None
-            if hasattr(self, "text_tooltip"):
-                self.text_tooltip.hide()
-            self.update()
+        if self.duration_ms <= 0 or not self.visibleRegion().contains(local):
+            self.dismiss_hover_tools()
             return
         x, y = float(local.x()), float(local.y())
         self.hover_x = x
