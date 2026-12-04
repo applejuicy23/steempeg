@@ -26,6 +26,7 @@ BLOCKED_INSTALL_VERSIONS: frozenset[float] = frozenset({12.0})
 
 _VERSION_RE = re.compile(r"v?(\d+(?:\.\d+)*)", re.IGNORECASE)
 _BACKUP_DIR_RE = re.compile(r"^old_version_v[\d.]+$", re.IGNORECASE)
+_TEST_RELEASE_RE = re.compile(r"\btest\b", re.IGNORECASE)
 
 REFACTOR_THRESHOLDS: tuple[tuple[float, str], ...] = (
     (29.0, "v29 introduced major UI refactors."),
@@ -833,6 +834,12 @@ def _block_reason_for(tier: InstallTier, version_float: float) -> str | None:
 def parse_release(data: dict) -> ReleaseEntry | None:
     tag_name = data.get("tag_name") or ""
     name = data.get("name") or tag_name
+    # Test builds remain available on GitHub for validation but must stay out
+    # of the public Update Center catalog.
+    if _TEST_RELEASE_RE.search(
+        f"{tag_name} {name} {data.get('body') or ''}"
+    ):
+        return None
     version = parse_version(f"{tag_name} {name}")
     if not version:
         return None
@@ -1255,6 +1262,10 @@ def _entry_to_dict(entry: ReleaseEntry) -> dict:
 
 def _entry_from_dict(data: dict) -> ReleaseEntry | None:
     try:
+        if _TEST_RELEASE_RE.search(
+            f"{data.get('tag_name') or ''} {data.get('name') or ''} {data.get('body') or ''}"
+        ):
+            return None
         version = tuple(int(part) for part in (data.get("version") or []))
         if not version:
             return None
