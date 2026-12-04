@@ -1036,6 +1036,8 @@ class SteempegTitleBar(QWidget):
                 return
         except RuntimeError:
             return
+        # Modal windows can take the mouse without delivering Leave to the bar.
+        self._sync_never_show_update_available_hover()
         # Scan all chrome windows — a dialog light's hand must not be cleared
         # by a main-window-only poll while Render Settings / Settings is open.
         refresh_traffic_lights_under_cursor_all()
@@ -1311,9 +1313,11 @@ class SteempegTitleBar(QWidget):
         self.hide_update_available_requested.emit()
 
     def _title_bar_contains_cursor(self) -> bool:
-        from PySide6.QtGui import QCursor
-
-        return self.rect().contains(self.mapFromGlobal(QCursor.pos()))
+        cursor = QCursor.pos()
+        if not self.rect().contains(self.mapFromGlobal(cursor)):
+            return False
+        hit = QApplication.widgetAt(cursor)
+        return hit is not None and (hit is self or self.isAncestorOf(hit))
 
     def _sync_never_show_update_available_hover(self) -> None:
         """Show «Never show again» only while hovering the title bar + plaque is up."""
@@ -1326,7 +1330,8 @@ class SteempegTitleBar(QWidget):
             and plaque.isVisible()
             and self._title_bar_contains_cursor()
         )
-        chk.setVisible(bool(show))
+        if chk.isHidden() == show:
+            chk.setVisible(show)
 
     def enterEvent(self, event) -> None:  # noqa: N802
         super().enterEvent(event)
