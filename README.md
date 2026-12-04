@@ -260,13 +260,21 @@ Found a bug or have an idea? Open an **[Issue](https://github.com/applejuicy23/s
 
 This is primarily a solo project; PRs are appreciated but may take time to review.
 
-<a href="https://www.star-history.com/?repos=applejuicy23%2Fsteempeg&type=date&legend=top-left">
-  <img src="https://api.star-history.com/svg?repos=applejuicy23/steempeg&type=date&legend=top-left" alt="Star History for Steempeg" width="700">
-</a>
-
 ---
 
+## ⭐ Star History
 
+<p align="center">
+  <a href="https://www.star-history.com/#applejuicy23/steempeg&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=applejuicy23/steempeg&type=date&legend=top-left&theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=applejuicy23/steempeg&type=date&legend=top-left">
+      <img src="https://api.star-history.com/svg?repos=applejuicy23/steempeg&type=date&legend=top-left" alt="Star History for Steempeg" width="760">
+    </picture>
+  </a>
+</p>
+
+---
 
 ## ⚠️ Disclaimer
 
