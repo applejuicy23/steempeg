@@ -570,6 +570,19 @@ def force_app_cursor_resync() -> None:
         _traffic_hand_override = False
 
 
+class _TitleBarScaleBadge(QLabel):
+    """Paint a single smooth outline at fractional display scales."""
+
+    def paintEvent(self, event):  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(255, 255, 255, 38), 1.0))
+        painter.setBrush(QColor(255, 255, 255, 18))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 4.5, 4.5)
+        painter.end()
+        super().paintEvent(event)
+
+
 class _TitleBarIconButton(QPushButton):
     """Keep the glyph centered in the hover circle across Qt styles and DPI."""
 
@@ -963,7 +976,7 @@ class SteempegTitleBar(QWidget):
         native_scale = getattr(app, "native_interface_scale", None)
         scale_controller = native_scale or getattr(app, "timeline_interface_scale", None)
         if scale_controller is not None:
-            self._scale_badge = QLabel()
+            self._scale_badge = _TitleBarScaleBadge()
             self._scale_badge.setObjectName("TitleBarScale")
             self._scale_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label = "Experimental interface scale" if native_scale else "Player interface scale"
@@ -1279,9 +1292,8 @@ class SteempegTitleBar(QWidget):
             }}
             QLabel#TitleBarScale {{
                 color: #dddddd;
-                background-color: rgba(255, 255, 255, 0.07);
-                border: 1px solid rgba(255, 255, 255, 0.15);
-                border-radius: 5px;
+                background: transparent;
+                border: 1px solid transparent;
                 font-size: 11px;
                 font-weight: bold;
                 min-width: 29px;
