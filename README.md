@@ -260,6 +260,10 @@ Found a bug or have an idea? Open an **[Issue](https://github.com/applejuicy23/s
 
 This is primarily a solo project; PRs are appreciated but may take time to review.
 
+<a href="https://www.star-history.com/?repos=applejuicy23%2Fsteempeg&type=date&legend=top-left">
+  <img src="https://api.star-history.com/svg?repos=applejuicy23/steempeg&type=date&legend=top-left" alt="Star History for Steempeg" width="700">
+</a>
+
 ---
 
 
