@@ -29,7 +29,7 @@ from PySide6.QtCore import (
     Signal,
     QVariantAnimation,
 )
-from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -38,6 +38,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QStyle,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
@@ -563,6 +565,31 @@ def force_app_cursor_resync() -> None:
         _traffic_hand_override = False
 
 
+class _TitleBarIconButton(QPushButton):
+    """Keep the glyph centered in the hover circle across Qt styles and DPI."""
+
+    def __init__(self, *, glyph_offset=(0.0, 0.0)):
+        super().__init__()
+        self._glyph_offset = QPointF(*glyph_offset)
+
+    def paintEvent(self, event):  # noqa: N802
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.icon = QIcon()
+        icon = self.icon()
+        painter = QPainter(self)
+        self.style().drawControl(QStyle.ControlElement.CE_PushButton, option, painter, self)
+        if not icon.isNull():
+            mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
+            pixmap = icon.pixmap(option.iconSize, self.devicePixelRatioF(), mode)
+            center = QRectF(self.rect()).center() + self._glyph_offset
+            target = QRectF(0, 0, option.iconSize.width(), option.iconSize.height())
+            target.moveCenter(center)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+        painter.end()
+
+
 class _ReleaseNoticeBell(QPushButton):
     def __init__(self, icon, icon_px: int, hit_px: int):
         super().__init__()
@@ -772,14 +799,12 @@ class SteempegTitleBar(QWidget):
 
         # Portable shell tools: (i) near version | Settings + Check for updates.
         # Hidden until ``set_shell_tools_visible(True)`` from the portable theatre path.
-        # QPushButton (not QToolButton) — Windows styles offset QToolButton icons inside
-        # the hover circle, which looked like a crooked hitbox on the About (i).
         _icon_px = 16
         _hit_px = 22
         _hit_r = _hit_px // 2
 
-        def _shell_icon_btn(object_name: str, idle: object, tooltip: str) -> QPushButton:
-            btn = QPushButton()
+        def _shell_icon_btn(object_name: str, idle: QIcon, tooltip: str, *, glyph_offset=(0.0, 0.0)) -> QPushButton:
+            btn = _TitleBarIconButton(glyph_offset=glyph_offset)
             btn.setObjectName(object_name)
             btn.setIcon(idle)
             btn.setIconSize(QSize(_icon_px, _icon_px))
@@ -896,7 +921,7 @@ class SteempegTitleBar(QWidget):
         title_actions.setSpacing(4)
         self._kofi_icon_idle, self._kofi_icon_hot = title_bar_kofi_icons(_icon_px)
         self.btn_title_kofi = _shell_icon_btn(
-            "TitleBarKofi", self._kofi_icon_idle, "Support on Ko-fi"
+            "TitleBarKofi", self._kofi_icon_idle, "Support on Ko-fi", glyph_offset=(0.5, 0.5)
         )
         self.btn_title_kofi.clicked.connect(self.kofi_requested.emit)
 
