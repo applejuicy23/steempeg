@@ -54,6 +54,17 @@ def _icon_from_pixmap(pix: QPixmap) -> QIcon:
     return icon
 
 
+def _multires_icon(pixmap_at_dpr) -> QIcon:
+    """Provide high-resolution samples so Qt can downsample at fractional DPI."""
+    icon = QIcon()
+    for dpr in (1.0, 2.0, 3.0):
+        pixmap = pixmap_at_dpr(dpr)
+        if not pixmap.isNull():
+            for mode in (QIcon.Mode.Normal, QIcon.Mode.Disabled, QIcon.Mode.Active, QIcon.Mode.Selected):
+                icon.addPixmap(pixmap, mode, QIcon.State.Off)
+    return icon
+
+
 def load_icon(name: str, size: int = 16) -> QIcon:
     return _icon_from_pixmap(load_pixmap(name, size))
 
@@ -355,10 +366,10 @@ LOADING_WAVE_PHASE_STEP = 0.38  # rad/tick → ~1.3s full cycle
 LOADING_WAVE_DOT_COUNT = 3
 
 # Player-header status glyphs (Rendering cube / Completed check).
-_STATUS_GLYPH_CACHE: dict[tuple[str, str, int], QPixmap] = {}
+_STATUS_GLYPH_CACHE: dict[tuple[str, str, int, float], QPixmap] = {}
 
 
-def _status_glyph_pixmap(name: str, color: str | QColor, size: int) -> QPixmap:
+def _status_glyph_pixmap(name: str, color: str | QColor, size: int, *, dpr: float = 1.0) -> QPixmap:
     """White-on-black master → tinted glyph (cached). Same pipeline as dash buttons."""
     # Local import — ``_glyph_pixmap_from_bw`` is defined later in this module.
     if isinstance(color, QColor):
@@ -368,11 +379,11 @@ def _status_glyph_pixmap(name: str, color: str | QColor, size: int) -> QPixmap:
         color_key = str(color)
         fill = str(color)
     edge = max(1, int(size))
-    cache_key = (name, color_key, edge)
+    cache_key = (name, color_key, edge, dpr)
     hit = _STATUS_GLYPH_CACHE.get(cache_key)
     if hit is not None and not hit.isNull():
         return QPixmap(hit)
-    pix = _glyph_pixmap_from_bw(name, edge, color=fill)
+    pix = _glyph_pixmap_from_bw(name, edge, color=fill, dpr=dpr)
     if not pix.isNull():
         _STATUS_GLYPH_CACHE[cache_key] = pix
     return QPixmap(pix)
@@ -625,11 +636,12 @@ def card_size_grid_pixmap(
     size: int = 18,
     *,
     color: str | QColor | None = None,
+    dpr: float = 1.0,
 ) -> QPixmap:
     """BW grid_*.png → tinted glyph (same pipeline as In queue / Rendering plaques)."""
     name = CARD_SIZE_GRID_ASSETS.get(str(size_key or "").strip().lower(), "grid_high.png")
     fill = color if color is not None else CARD_SIZE_GRID_TINT
-    return _status_glyph_pixmap(name, fill, size)
+    return _status_glyph_pixmap(name, fill, size, dpr=dpr)
 
 
 def card_size_grid_icon(
@@ -638,17 +650,19 @@ def card_size_grid_icon(
     *,
     color: str | QColor | None = None,
 ) -> QIcon:
-    return _icon_from_pixmap(card_size_grid_pixmap(size_key, size, color=color))
+    name = CARD_SIZE_GRID_ASSETS.get(str(size_key or "").strip().lower(), "grid_high.png")
+    return _view_mode_icon(name, size, CARD_SIZE_GRID_TINT if color is None else color)
 
 
 def view_mode_list_pixmap(
     size: int = 18,
     *,
     color: str | QColor | None = None,
+    dpr: float = 1.0,
 ) -> QPixmap:
     """BW defaultsort.png → tinted list glyph for View · List."""
     fill = color if color is not None else CARD_SIZE_GRID_TINT
-    return _status_glyph_pixmap(VIEW_MODE_LIST_ASSET, fill, size)
+    return _status_glyph_pixmap(VIEW_MODE_LIST_ASSET, fill, size, dpr=dpr)
 
 
 def view_mode_list_icon(
@@ -656,11 +670,17 @@ def view_mode_list_icon(
     *,
     color: str | QColor | None = None,
 ) -> QIcon:
-    return _icon_from_pixmap(view_mode_list_pixmap(size, color=color))
+    return _view_mode_icon(VIEW_MODE_LIST_ASSET, size, CARD_SIZE_GRID_TINT if color is None else color)
+
+
+def _view_mode_icon(name: str, size: int, color: str | QColor) -> QIcon:
+    return _multires_icon(lambda dpr: _status_glyph_pixmap(name, color, size, dpr=dpr))
 
 
 @lru_cache(maxsize=128)
-def _glyph_pixmap_from_bw(name: str, size: int = 16, *, color: str = "#ffffff") -> QPixmap:
+def _glyph_pixmap_from_bw(
+    name: str, size: int = 16, *, color: str = "#ffffff", dpr: float = 1.0
+) -> QPixmap:
     """Black-bg white line art → tinted glyph with alpha (black becomes transparent)."""
     src = QPixmap(get_resource_path(name))
     if src.isNull():
@@ -688,7 +708,7 @@ def _glyph_pixmap_from_bw(name: str, size: int = 16, *, color: str = "#ffffff") 
     pix = QPixmap.fromImage(img)
     from steempeg.ui.icon_utils import square_fit_pixmap
 
-    return square_fit_pixmap(pix, size, dpr=1.0)
+    return square_fit_pixmap(pix, size, dpr=dpr)
 
 
 @lru_cache(maxsize=64)

@@ -106,14 +106,15 @@ class _SizePreviewTile(QPushButton):
         p.drawRoundedRect(1, 1, self.width() - 2, self.height() - 2, 8, 8)
 
         tint = accent_color(chrome.glyph_selected) if selected else chrome.glyph
+        dpr = self.devicePixelRatioF()
         if self._size_key == _LIST_KEY:
-            glyph = view_mode_list_pixmap(_POPUP_GLYPH_PX, color=tint)
+            glyph = view_mode_list_pixmap(_POPUP_GLYPH_PX, color=tint, dpr=dpr)
             label = "List"
         else:
-            glyph = card_size_grid_pixmap(self._size_key, _POPUP_GLYPH_PX, color=tint)
+            glyph = card_size_grid_pixmap(self._size_key, _POPUP_GLYPH_PX, color=tint, dpr=dpr)
             label = CARD_SIZE_LABELS.get(self._size_key, self._size_key)
         if not glyph.isNull():
-            gx = (self.width() - glyph.width()) // 2
+            gx = (self.width() - _POPUP_GLYPH_PX) // 2
             gy = 10
             p.drawPixmap(gx, gy, glyph)
 
