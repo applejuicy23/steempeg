@@ -137,6 +137,8 @@ _BASE_ASSETS = (
     "settings_tab_general.svg",
     "settings_tab_visual.svg",
     "settings_tab_notifications.svg",
+    "title_whats_new.svg",
+    "title_help.svg",
     "settings_tab_performance.svg",
     "settings_tab_support.svg",
     "settings_tab_pro.svg",

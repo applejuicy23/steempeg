@@ -27,6 +27,8 @@ from steempeg.ui.update_center import UpdateCenterDialog
 from steempeg.ui.update_confirm_dialog import UpdateConfirmChoice, UpdateConfirmDialog
 from steempeg.version import APP_VERSION_STR
 
+_DOCUMENTATION_URL = "https://applejuicy23.github.io/steempeg/docs/"
+
 
 class _SilentUpdateCheckThread(QThread):
     """Background GitHub catalog probe — never opens UI by itself."""
@@ -335,6 +337,9 @@ class UpdaterMixin:
             tb.check_updates_requested.connect(self.check_for_updates)
         if hasattr(tb, "dev_requested"):
             tb.dev_requested.connect(self.show_dev_dialog)
+        if hasattr(tb, "whats_new_requested"):
+            tb.whats_new_requested.connect(self.show_whats_new)
+            tb.help_requested.connect(self.open_documentation)
         self._sync_release_notice_bell_visibility(load_hide_release_notice_bell(self.load_user_settings()))
         if hasattr(tb, "kofi_requested"):
             from steempeg.ui.settings_prefs import load_hide_kofi
@@ -506,10 +511,46 @@ class UpdaterMixin:
     def show_update_success(self, old_version, backup_folder):
         """Show highlights for the installed release and offer access to its backup."""
         from PySide6.QtWidgets import QHBoxLayout
-        from steempeg.services.release_catalog import API_BASE, CHANGELOG_RELEASES_URL, REPO, load_releases_cache
+        from steempeg.ui.release_communication import release_button
+
+        dialog = self._installed_release_dialog(old_version)
+        backup_path = None
+        if backup_folder and backup_folder != "None":
+            backup_path = os.path.abspath(os.path.join(get_save_directory(), backup_folder))
+        if backup_path and os.path.isdir(backup_path):
+            actions = QHBoxLayout()
+
+            def import_backup():
+                dialog.accept()
+                self._import_user_data_from_backup_path(backup_path, backup_folder)
+
+            release_button(actions, "Import from backup", import_backup)
+            release_button(actions, "Open backup folder", lambda: open_path_with_default_app(backup_path))
+            actions.addStretch()
+            dialog.content_layout.insertLayout(dialog.content_layout.count() - 1, actions)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def show_whats_new(self) -> None:
+        if QApplication.activeModalWidget() is not None:
+            return
+        dialog = self._installed_release_dialog()
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+            self.ui.title_bar.clear_shell_tool_hover()
+
+    def open_documentation(self) -> None:
+        webbrowser.open(_DOCUMENTATION_URL)
+
+    def _installed_release_dialog(self, previous=None):
+        from steempeg.services.release_catalog import (
+            API_BASE, CHANGELOG_INDEX_URL, CHANGELOG_RELEASES_URL, REPO, load_releases_cache,
+        )
         from steempeg.services.release_notices import release_key
         from steempeg.ui.release_communication import (
-            WhatsNewDialog, release_button, request_release_json,
+            WhatsNewDialog, request_release_json,
         )
 
         version = release_key(APP_VERSION_STR)
@@ -518,7 +559,22 @@ class UpdaterMixin:
             if release_key(entry.version_str) == version
         ), None)
         url = f"https://github.com/{REPO}/releases/tag/v{APP_VERSION_STR}"
-        dialog = WhatsNewDialog(APP_VERSION_STR, old_version, url, self.ui)
+        slogan = entry.milestones[0].short_label if entry is not None and entry.milestones else ""
+        dialog = WhatsNewDialog(APP_VERSION_STR, previous, url, self.ui, slogan=slogan)
+        if previous is None:
+            def find_slogan(payload):
+                rows = payload.get("versions") if isinstance(payload, dict) else None
+                if not isinstance(rows, list):
+                    return
+                for row in rows:
+                    if not isinstance(row, dict) or release_key(row.get("version")) != version:
+                        continue
+                    label = row.get("major")
+                    if isinstance(label, str) and label.strip():
+                        dialog.set_slogan(label)
+                    return
+
+            request_release_json(dialog, CHANGELOG_INDEX_URL, find_slogan, limit=1024 * 1024)
         if entry is not None and entry.body.strip():
             dialog.set_notes(entry.body, published_at=entry.published_at)
         else:
@@ -551,22 +607,7 @@ class UpdaterMixin:
                 on_failure=load_github_notes,
             )
 
-        backup_path = None
-        if backup_folder and backup_folder != "None":
-            backup_path = os.path.abspath(os.path.join(get_save_directory(), backup_folder))
-        if backup_path and os.path.isdir(backup_path):
-            actions = QHBoxLayout()
-
-            def import_backup():
-                dialog.accept()
-                self._import_user_data_from_backup_path(backup_path, backup_folder)
-
-            release_button(actions, "Import from backup", import_backup)
-            release_button(actions, "Open backup folder", lambda: open_path_with_default_app(backup_path))
-            actions.addStretch()
-            dialog.content_layout.insertLayout(dialog.content_layout.count() - 1, actions)
-        dialog.exec()
-        dialog.deleteLater()
+        return dialog
 
     def _import_user_data_from_backup_path(
         self, backup_path: str, backup_label: str = ""

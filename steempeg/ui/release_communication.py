@@ -122,8 +122,10 @@ def release_button(layout, label, callback, *, primary=False):
 
 
 class WhatsNewDialog(SteempegDialog):
-    def __init__(self, version, previous, changelog_url, parent=None):
-        super().__init__("Steempeg is Updated!", parent)
+    def __init__(self, version, previous, changelog_url, parent=None, *, slogan=""):
+        manual = previous is None
+        title = "What's new" if manual else "Steempeg is Updated!"
+        super().__init__(title, parent)
         self.set_comfort_size(740, 880)
         self._notes_image_loader = None
         self.finished.connect(self._cancel_notes_images)
@@ -141,20 +143,26 @@ class WhatsNewDialog(SteempegDialog):
 
         colors = ut._frameless_card_dialog_colors()
         foreground = visible_accent(accent_qcolor(QColor(colors["title"])), QColor(colors["card_bg"]))
-        heading = QLabel("Steempeg is Updated!")
+        heading = QLabel(f"Steempeg v{version}" if manual else title)
         heading.setStyleSheet(
             f"font-family: {tok.FONT_APP}; font-size: 24px; font-weight: bold;"
             f" color: {foreground.name()}; background: transparent;"
         )
         header.addWidget(heading, 0, alignment)
 
-        versions = QLabel(f"{previous} → {version}")
-        versions.setTextFormat(Qt.TextFormat.PlainText)
-        versions.setStyleSheet(
+        self._subtitle = QLabel()
+        self._subtitle.setTextFormat(Qt.TextFormat.PlainText)
+        self._subtitle.setWordWrap(True)
+        self._subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._subtitle.setStyleSheet(
             f"font-family: {tok.FONT_APP}; font-size: 14px;"
             f" color: {tok.TEXT_MUTED}; background: transparent;"
         )
-        header.addWidget(versions, 0, alignment)
+        if manual:
+            self.set_slogan(slogan)
+        else:
+            self._subtitle.setText(f"{previous} → {version}")
+        header.addWidget(self._subtitle)
         self.content_layout.addLayout(header)
 
         self._release_date = QLabel()
@@ -198,12 +206,15 @@ class WhatsNewDialog(SteempegDialog):
         actions.setSpacing(12)
         release_button(actions, "Full changelog", lambda: webbrowser.open(changelog_url))
         actions.addStretch()
-        release_button(actions, "Continue", self.accept, primary=True)
+        release_button(actions, "OK" if manual else "Continue", self.accept, primary=True)
         self.content_layout.addWidget(footer)
 
     def _resolve_map_size(self) -> QSize:
         work_area = self.screen().availableGeometry()
         return super()._resolve_map_size().boundedTo(work_area.size() - QSize(24, 24))
+
+    def set_slogan(self, slogan: str) -> None:
+        self._subtitle.setText(slogan.strip() or "An interesting update!")
 
     def set_notes(self, body: str, *, published_at: str = "") -> None:
         from steempeg.ui.update_center import release_date_label, render_release_notes

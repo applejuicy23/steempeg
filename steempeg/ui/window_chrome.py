@@ -688,6 +688,8 @@ class SteempegTitleBar(QWidget):
     check_updates_requested = Signal()
     dev_requested = Signal()
     kofi_requested = Signal()
+    whats_new_requested = Signal()
+    help_requested = Signal()
     update_available_clicked = Signal()
     hide_update_available_requested = Signal()
 
@@ -897,13 +899,26 @@ class SteempegTitleBar(QWidget):
             "TitleBarKofi", self._kofi_icon_idle, "Support on Ko-fi"
         )
         self.btn_title_kofi.clicked.connect(self.kofi_requested.emit)
-        title_actions.addWidget(self.btn_title_kofi, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        notice_ink = "#cccccc"
         self.btn_release_notices = _ReleaseNoticeBell(
-            stroke_svg_icon("settings_tab_notifications.svg", "#cccccc", _icon_px),
+            stroke_svg_icon("settings_tab_notifications.svg", notice_ink, _icon_px),
             _icon_px, _hit_px,
         )
-        title_actions.addWidget(self.btn_release_notices, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._release_help_icons = []
+        release_icon_px = 18
+        for object_name, asset, label, requested, hover_ink in (
+            ("TitleBarWhatsNew", "title_whats_new.svg", "What's New", self.whats_new_requested, notice_ink),
+            ("TitleBarHelp", "title_help.svg", "Help", self.help_requested, "#ffffff"),
+        ):
+            idle = stroke_svg_icon(asset, notice_ink, release_icon_px)
+            hot = stroke_svg_icon(asset, hover_ink, release_icon_px)
+            button = _shell_icon_btn(object_name, idle, label)
+            button.setIconSize(QSize(release_icon_px, release_icon_px))
+            button.setAccessibleName(label)
+            button.clicked.connect(requested.emit)
+            self._release_help_icons.append((button, idle, hot))
 
         self._dev_icon_idle, self._dev_icon_hot = title_bar_dev_icons(_icon_px)
         self.btn_title_dev = _shell_icon_btn(
@@ -911,7 +926,9 @@ class SteempegTitleBar(QWidget):
         )
         self.btn_title_dev.clicked.connect(self.dev_requested.emit)
         self.btn_title_dev.hide()
-        title_actions.addWidget(self.btn_title_dev, 0, Qt.AlignmentFlag.AlignVCenter)
+        whats_new, help_button = (entry[0] for entry in self._release_help_icons)
+        for button in (whats_new, self.btn_release_notices, help_button, self.btn_title_kofi, self.btn_title_dev):
+            title_actions.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
         app = QApplication.instance()
         native_scale = getattr(app, "native_interface_scale", None)
         scale_controller = native_scale or getattr(app, "timeline_interface_scale", None)
@@ -987,6 +1004,7 @@ class SteempegTitleBar(QWidget):
         ):
             self.sync_window_state()
         pairs = (
+            *getattr(self, "_release_help_icons", ()),
             (
                 getattr(self, "btn_about_info", None),
                 getattr(self, "_about_info_icon_idle", None),
@@ -1029,6 +1047,7 @@ class SteempegTitleBar(QWidget):
         over empty chrome. Force a cursor resync after clearing hover/press.
         """
         pairs = (
+            *((button, idle) for button, idle, _ in self._release_help_icons),
             (
                 getattr(self, "btn_about_info", None),
                 getattr(self, "_about_info_icon_idle", None),
@@ -1193,6 +1212,8 @@ class SteempegTitleBar(QWidget):
             QPushButton#TitleBarDev,
             QPushButton#TitleBarKofi,
             QPushButton#TitleBarReleaseNotices,
+            QPushButton#TitleBarWhatsNew,
+            QPushButton#TitleBarHelp,
             QPushButton#TitleBarCheckUpdates {{
                 background: transparent;
                 border: none;
@@ -1204,6 +1225,8 @@ class SteempegTitleBar(QWidget):
             QPushButton#TitleBarSettings:hover,
             QPushButton#TitleBarDev:hover,
             QPushButton#TitleBarKofi:hover,
+            QPushButton#TitleBarWhatsNew:hover,
+            QPushButton#TitleBarHelp:hover,
             QPushButton#TitleBarReleaseNotices:hover {{
                 background-color: rgba(255, 255, 255, 0.08);
                 border-radius: {getattr(self, "_shell_hit_radius", 11)}px;
@@ -1212,6 +1235,8 @@ class SteempegTitleBar(QWidget):
             QPushButton#TitleBarSettings:pressed,
             QPushButton#TitleBarDev:pressed,
             QPushButton#TitleBarKofi:pressed,
+            QPushButton#TitleBarWhatsNew:pressed,
+            QPushButton#TitleBarHelp:pressed,
             QPushButton#TitleBarReleaseNotices:pressed {{
                 background-color: rgba(255, 255, 255, 0.12);
                 border-radius: {getattr(self, "_shell_hit_radius", 11)}px;
