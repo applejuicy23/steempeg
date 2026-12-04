@@ -4252,8 +4252,10 @@ class LibraryMixin:
             self._update_library_count_label()
         if hasattr(self, "sync_filter_pill_badge"):
             self.sync_filter_pill_badge()
-        # Do NOT kick poster/duration here — reapply runs on every sync and was
-        # restarting ffmpeg storms that stutter ClipCard marquees for 10–20s.
+        # A filter can reveal FG rows whose duration backfill was skipped while
+        # they were outside the live viewport. Queue one visible-only pass after
+        # the grid settles so their card footers receive the duration.
+        QTimer.singleShot(0, lambda: self._schedule_clip_duration_backfill(live_only=True))
 
     def _sync_progressive_grid_filter_visibility(self) -> None:
         """Sync Progressive grid item hidden flags from the table (by clip path).

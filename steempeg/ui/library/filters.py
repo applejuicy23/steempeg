@@ -738,8 +738,11 @@ class FilterMenu(PillPaintDragMixin, QWidget):
 
         # Games hugs the chips. The column can be taller; the box itself stays short.
         games_body = self._games_content_px(max(120, int(self._col_games.width() or 260) - 28))
+        # In the wide three-column layout Games may grow with the chip list,
+        # but it must stop at the column floor and scroll once it reaches it.
+        games_limit = max(self._games_row_px(), target - chrome - radius_pad)
         self._games_scroll.setMinimumHeight(self._games_row_px())
-        self._games_scroll.setFixedHeight(games_body)
+        self._games_scroll.setFixedHeight(min(games_body, games_limit))
 
         self._col_games.setFixedHeight(target)
         self._col_mid.setFixedHeight(target)

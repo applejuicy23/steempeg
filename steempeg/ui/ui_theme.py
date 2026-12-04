@@ -1913,7 +1913,7 @@ def filter_action_button_stylesheet(
     """Apply / Clear row in the filter popup."""
     p = _active
     if p.name == UI_THEME_DEFAULT:
-        bg, brd = "#383838", "#444444"
+        bg, brd = "#383838", "#555555"
         hover_bg, pressed_bg = "#404040", "#3a324a"
         dis_bg, dis_brd = "#222222", "#2d2d2d"
     else:
@@ -1997,7 +1997,7 @@ def filter_date_time_input_stylesheet(
             subcontrol-origin: border;
             subcontrol-position: top right;
             width: {drop_w}px;
-            border-left: 1px solid {brd};
+            border: 1px solid {brd};
             border-top-right-radius: {radius - 1}px;
             border-bottom-right-radius: {radius - 1}px;
             background-color: {drop_bg};
@@ -2006,8 +2006,7 @@ def filter_date_time_input_stylesheet(
             subcontrol-origin: border;
             subcontrol-position: top right;
             width: {spin_w}px;
-            border-left: 1px solid {brd};
-            border-bottom: 1px solid {brd};
+            border: 1px solid {brd};
             border-top-right-radius: {radius - 1}px;
             background-color: {drop_bg};
         }}
@@ -2015,7 +2014,7 @@ def filter_date_time_input_stylesheet(
             subcontrol-origin: border;
             subcontrol-position: bottom right;
             width: {spin_w}px;
-            border-left: 1px solid {brd};
+            border: 1px solid {brd};
             border-bottom-right-radius: {radius - 1}px;
             background-color: {drop_bg};
         }}
