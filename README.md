@@ -88,6 +88,7 @@
 - Plenty of quality presets (source height through 4K and beyond). Unusable taller-than-source options stay hidden; bitrate stays honest.
 - Queue cards with progress, history dialog, and Settings for render priority / pause-preview while encoding.
 - Target file size and Share / Edit / Web presets alongside classic bitrate modes.
+- Smart Renderer selectively re-encodes where needed and stream-copies unaffected sections.
 
 
 
