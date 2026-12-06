@@ -1774,16 +1774,22 @@ class SettingsDialog(SteempegDialog):
         self._chk_live_interface_scale = SteempegCheckBox("Live Interface Scale")
         self._chk_live_interface_scale.setChecked(settings.get(KEY_LIVE_INTERFACE_SCALE) is not False)
         a.addWidget(self._chk_live_interface_scale)
-        a.addWidget(self._hint("Change the interface scale with Ctrl + and Ctrl − while Steempeg is open."))
+        a.addWidget(self._hint(
+            "Enable Ctrl + and Ctrl −. In manual mode these shortcuts scale the player "
+            "and render controls."
+        ))
         self._chk_native_interface_scale = None
-        if sys.platform == "win32":
-            self._chk_native_interface_scale = SteempegCheckBox("Use native Qt scaling (experimental)")
+        if sys.platform in ("win32", "linux"):
+            self._chk_native_interface_scale = SteempegCheckBox(
+                "Qt Live — whole interface (experimental)"
+            )
             self._chk_native_interface_scale.setChecked(
                 bool(settings.get(KEY_EXPERIMENTAL_NATIVE_SCALE, False))
             )
             a.addWidget(self._chk_native_interface_scale)
             a.addWidget(self._hint(
-                "Scale the whole interface on supported Qt builds. Restart Steempeg to apply."
+                "Enable Live Interface Scale above and restart Steempeg to use Qt Live "
+                "on supported Qt builds."
             ))
 
         a.addWidget(self._section("Fullscreen"))
