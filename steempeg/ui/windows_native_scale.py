@@ -83,14 +83,20 @@ class WindowsNativeScale(InterfaceScaleController):
                 or event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)):
             return False
         mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if sys.platform == "linux":
+            mods &= ~Qt.KeyboardModifier.GroupSwitchModifier
         ctrl = Qt.KeyboardModifier.ControlModifier
         if mods not in (ctrl, ctrl | Qt.KeyboardModifier.ShiftModifier):
             return False
         key = event.key()
-        if key not in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus):
+        plus_keys = (Qt.Key.Key_Plus, Qt.Key.Key_Equal)
+        minus_keys = (Qt.Key.Key_Minus,)
+        if sys.platform == "linux":
+            minus_keys += (Qt.Key.Key_Underscore,)
+        if key not in plus_keys + minus_keys:
             return False
         if event.type() == QEvent.Type.KeyPress:
-            self.step(-1 if key == Qt.Key.Key_Minus else 1)
+            self.step(-1 if key in minus_keys else 1)
         event.accept()
         return True
 
