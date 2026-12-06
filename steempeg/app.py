@@ -6959,7 +6959,9 @@ def main():
     if scale_controller is None:
         app.timeline_interface_scale = InterfaceScaleController(startup_scale, scale_steps, app)
         scale_controller = app.timeline_interface_scale
-    scale_controller.set_shortcuts_enabled(bool(settings.get(KEY_LIVE_INTERFACE_SCALE, True)))
+    # Older settings files may contain an explicit null for newly introduced keys.
+    # Treat null as the enabled default, while preserving an explicit False.
+    scale_controller.set_shortcuts_enabled(settings.get(KEY_LIVE_INTERFACE_SCALE) is not False)
     app.setApplicationName("Steempeg")
     app.setApplicationDisplayName("Steempeg")
     from steempeg.ui.popup_dismiss import install_popup_opener_dismiss

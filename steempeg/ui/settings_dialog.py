@@ -1772,7 +1772,7 @@ class SettingsDialog(SteempegDialog):
         advanced, a = _tab_page(self)
         a.addWidget(self._section("Experimental features"))
         self._chk_live_interface_scale = SteempegCheckBox("Live Interface Scale")
-        self._chk_live_interface_scale.setChecked(bool(settings.get(KEY_LIVE_INTERFACE_SCALE, True)))
+        self._chk_live_interface_scale.setChecked(settings.get(KEY_LIVE_INTERFACE_SCALE) is not False)
         a.addWidget(self._chk_live_interface_scale)
         a.addWidget(self._hint("Change the interface scale with Ctrl + and Ctrl − while Steempeg is open."))
         self._chk_native_interface_scale = None
