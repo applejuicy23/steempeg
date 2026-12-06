@@ -5062,6 +5062,9 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
     def on_main_window_resized(self):
         """Keep panel minimums + chrome density in sync with window width."""
+        native_scale = getattr(QApplication.instance(), "native_interface_scale", None)
+        if native_scale is not None and native_scale.is_applying:
+            return
         # Mins must track live; density restyle is deferred so continuous
         # lerp doesn't thrash queue cards / DWM on every pixel.
         self._apply_responsive_layout_mins(apply_density=False)
@@ -5087,6 +5090,14 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
     def _flush_ui_density_after_resize(self):
         self._apply_responsive_layout_mins(apply_density=True)
+
+    def _apply_native_scale_layout(self, _scale):
+        """Settle density and the render strip before Qt Live resumes painting."""
+        timer = getattr(self, "_density_resize_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._flush_ui_density_after_resize()
+        self._settle_portable_like_dash()
 
     def _apply_responsive_layout_mins(self, *, apply_density: bool = True):
         """Lerp panel mins + chrome density with window width + physical PPI."""
@@ -7067,6 +7078,8 @@ def main():
 
     try:
         window = SteempegApp()
+        if sys.platform == "linux" and getattr(app, "native_interface_scale", None) is not None:
+            app.native_interface_scale.changed.connect(window._apply_native_scale_layout)
         # Keep the lock alive for the process lifetime (prevent GC unlock).
         window._instance_lock = _instance_lock
         window._ui_shell = ui_shell

@@ -75,6 +75,7 @@ class WindowsNativeScale(InterfaceScaleController):
         self._set_global_factor = set_global_factor
         self._baseline = baseline
         self._enabled = True
+        self.is_applying = False
         app.installEventFilter(self)
         _LOG.info("Native live DPI experiment active at %d%% (Qt %s)", self.scale.percent, qVersion())
 
@@ -106,6 +107,28 @@ class WindowsNativeScale(InterfaceScaleController):
             return
         started = time.perf_counter()
         windows, visible = self._snapshot_windows()
+        paused = []
+        if sys.platform == "linux":
+            # Keep the old frame on screen until Qt geometry and shell layout agree.
+            paused = [
+                widget for _, widget, _, _, _, _ in visible
+                if widget is not None and widget.updatesEnabled()
+            ]
+            self.is_applying = True
+        try:
+            for widget in paused:
+                widget.setUpdatesEnabled(False)
+            self._change_scale(previous, target, windows, visible)
+        finally:
+            self.is_applying = False
+            for widget in paused:
+                if isValid(widget):
+                    widget.setUpdatesEnabled(True)
+        if self.scale.percent == target:
+            _LOG.info("Native live DPI applied: %d%% in %.1f ms",
+                      target, (time.perf_counter() - started) * 1000)
+
+    def _change_scale(self, previous, target, windows, visible):
         try:
             self._apply_native_factor(previous, target, windows, visible)
         except Exception:
@@ -114,13 +137,13 @@ class WindowsNativeScale(InterfaceScaleController):
             _LOG.exception("Native live DPI failed at %d%%; disabling the experiment", target)
             try:
                 self._apply_native_factor(previous, previous, windows, visible, verify=False)
+                if self.is_applying:
+                    self.changed.emit(self.scale)
             except Exception:
                 _LOG.exception("Native live DPI rollback failed; restart in regular mode")
             return
         self.scale = InterfaceScale(target, target)
         self.changed.emit(self.scale)
-        _LOG.info("Native live DPI applied: %d%% in %.1f ms",
-                  target, (time.perf_counter() - started) * 1000)
 
     def _snapshot_windows(self):
         windows = self._app.allWindows()
