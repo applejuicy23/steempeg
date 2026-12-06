@@ -138,13 +138,30 @@ class WindowsNativeScale(InterfaceScaleController):
                 and window.type() in (Qt.WindowType.Window, Qt.WindowType.Dialog, Qt.WindowType.Tool)
             )
             frame = None
+            fills_work_area = False
             if preserve_frame:
                 frame = QRect(window.geometry())
+                if sys.platform == "linux":
+                    # The frameless Linux shell fills the work area without a maximized state.
+                    area = screen.availableGeometry()
+                    fills_work_area = all(
+                        abs(edge - bound) <= 1
+                        for edge, bound in zip(frame.getRect(), area.getRect())
+                    )
                 frame.translate(-screen.geometry().topLeft())
-            visible.append((window, widgets.get(window), screen, window.devicePixelRatio(), frame))
+            visible.append((
+                window, widgets.get(window), screen, window.devicePixelRatio(),
+                frame, fills_work_area,
+            ))
         return windows, visible
 
     def _apply_native_factor(self, previous, target, windows, visible, *, verify=True):
+        main_window_type = ()
+        if sys.platform == "linux":
+            from steempeg.ui.main_window import MainWindow
+
+            main_window_type = MainWindow
+
         factor = target / previous
         self._set_global_factor(self._baseline * target / 100)
         for window in windows:
@@ -153,20 +170,23 @@ class WindowsNativeScale(InterfaceScaleController):
                 # cache their DPR until Qt's screen-change handler refreshes it.
                 window.screenChanged.emit(window.screen())
 
-        for window, widget, screen, _, frame in visible:
+        for window, widget, screen, _, frame, fills_work_area in visible:
             if not isValid(window) or not window.isVisible():
                 continue
             if widget is not None and not isValid(widget):
                 widget = None
+            if isinstance(widget, main_window_type):
+                widget.refresh_live_scale_minimum(window.screen() or screen)
             if frame is not None and window.screen() == screen:
                 origin = screen.geometry().topLeft()
                 host = widget if widget is not None else window
-                host.setGeometry(
+                geometry = screen.availableGeometry() if fills_work_area else QRect(
                     origin.x() + round(frame.x() / factor),
                     origin.y() + round(frame.y() / factor),
                     round(frame.width() / factor),
                     round(frame.height() / factor),
                 )
+                host.setGeometry(geometry)
             elif widget is not None and window.windowState() in (
                 Qt.WindowState.WindowMaximized, Qt.WindowState.WindowFullScreen
             ):
@@ -175,7 +195,7 @@ class WindowsNativeScale(InterfaceScaleController):
                 widget.resize(window.size())
             window.requestUpdate()
 
-        for window, _, screen, dpr, _ in visible:
+        for window, _, screen, dpr, _, _ in visible:
             if not isValid(window) or not window.isVisible():
                 continue
             if (verify and window.screen() == screen
