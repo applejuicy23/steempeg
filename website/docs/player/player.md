@@ -82,6 +82,15 @@ Screenshot markers also offer **🖼 Open Screenshot** and
 
 ---
 
+## Find a screenshot's clip
+
+In the **Screenshots** library, right-click an image and choose **Open related
+clip**. The action is available when Steempeg can match the screenshot to a
+recording. If you have several screenshots selected, choose which recording
+to open from the submenu.
+
+**Open** opens the screenshot and **Open folder** reveals where it is stored.
+
 ## Theatre and fullscreen
 
 - **Theatre** keeps the window but collapses the Clips Manager and the render
@@ -123,7 +132,20 @@ All in **Settings → Visual**, with a live preview while the combo is open.
 ## Express player
 
 The small player that opens from the **new clip** popup (Steempeg running in
-the tray) has its own keys:
+the tray) has its own playback and export controls. Use the arrow next to **Express**
+to choose how to render the clip.
+
+- **Render with preset** uses a saved preset for this export.
+- **Use as Express default** sets the preset for future Express renders.
+  Choose **Automatic** to return to the automatic recipe.
+- **Render settings…** and **Target File Size…** open export settings without
+  leaving the small player.
+- **Add to Render Queue** sends the clip and its current trim range to the
+  main queue.
+- **Copy to clipboard** copies the last successful Express export while
+  the file is still available.
+
+The Express player has its own keys.
 
 ![Express player with timeline, Delete, Trim and the Express ▾ button](../assets/screens/player/express-player.png)
 

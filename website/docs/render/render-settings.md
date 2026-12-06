@@ -52,9 +52,22 @@ Read-only facts about the open clip: **Original resolution**, **Time**,
 
 ### Original vs re-encode
 
-**Original** does not re-encode. Steempeg joins the clip's chunks into one
-file (remux), so it is very fast and loses nothing. Every other quality
-preset **re-encodes** the video with the codec and encoder you picked.
+For an intact, untrimmed clip, **Original (Lossless)** with **Original**
+FPS joins the recording chunks into one file without re-encoding the video.
+Choose another quality preset to resize or re-encode the video with the
+selected codec and encoder.
+
+### Smart Renderer
+
+In v60.3, **Video Settings → Smart Renderer** checks untrimmed **Original**
+MP4 exports with **Original** FPS for recording problems. If it finds a
+timeline jump near the start of the Steam recording, Steempeg can re-encode
+the affected section and copy the rest. If partial repair fails, Steempeg
+can re-encode the recording instead. A healthy recording can still use
+the fast copy path.
+
+This check runs during export. To inspect or recover a clip in your library,
+see [Repair & salvage](../library/repair-salvage.md).
 
 ### The resolution ladder
 
@@ -77,6 +90,13 @@ The list shows only the steps that fit your clip, so a 1440p clip starts at
 
 **🎯 Target File Size...** lets you set the size of the output file;
 Steempeg works out the bitrate to hit it.
+
+### Encoding on Linux
+
+On supported AMD and Intel systems, including Steam Deck, **Hardware Encoder**
+can offer VAAPI. The encoder list depends on the codecs your system supports.
+Use **CPU (Software)** when a hardware encoder is unavailable. Steempeg can
+also retry a failed VAAPI encode on the CPU.
 
 ### Encode Speed
 

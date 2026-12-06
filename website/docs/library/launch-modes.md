@@ -5,14 +5,18 @@ How Steempeg loads the Clips Manager when it starts. Pick the mode in
 
 ![On launch list in Settings → Performance → Library startup](../assets/screens/library/launch-mode-setting.png){ width="560" }
 
-| Mode | In the menu | What happens on launch | Good for |
-|---|---|---|---|
-| **Progressive** *(default)* | Progressive, load as you scroll | Placeholders first, cards fill in as you scroll | Everyday launches, big libraries |
-| **Quick** | Quick, folders + cached health | Rescans the clip folders, reuses saved health results | You add clips often and want them listed right away |
-| **Full** | Full, first launch / new folder | Rescans folders, re-checks every clip with ffprobe, refreshes game icons and names from Steam | After moving or repairing many clips |
-| **Skip** | Skip, last session list | Paints the list saved at the end of the last session | Libraries that rarely change |
+| Mode | What happens on launch | Good for |
+|---|---|---|
+| **Progressive** (default) | Shows placeholders and loads cards as you scroll | Everyday launches and big libraries |
+| **Quick** | Rescans clip folders and reuses saved health results | Finding new clips without rechecking every recording |
+| **Full** | Rescans folders, checks every clip with ffprobe, and refreshes game icons and names | After moving or repairing many clips |
+| **Skip** | Opens the list saved in the last session | Libraries that rarely change |
 
 ---
+
+The picker includes a short explanation of each mode and can show measured
+startup times from previous launches. Compare modes on your own library
+because drive speed and the number of clips affect the result.
 
 ## Progressive
 

@@ -89,6 +89,15 @@ Older `old_version_vXX` backups stay too, side by side.
 
 ---
 
+## Release notes and announcements
+
+The update confirmation can show what changed in the version you installed.
+You can also read a release's notes by selecting it in **Update Center**.
+
+The bell in the title bar opens **Announcements**. These messages can be
+targeted to the version you are running. To hide the bell, turn off
+**Settings → Notifications → Show announcements bell in title bar**.
+
 ## Going back
 
 ### Restore a backup
