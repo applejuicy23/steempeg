@@ -8,6 +8,7 @@ import os
 import platform
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from PySide6 import QtGui
@@ -76,6 +77,7 @@ class WindowsNativeScale(InterfaceScaleController):
         self._baseline = baseline
         self._enabled = True
         self.is_applying = False
+        self.hold_video_for_scale = nullcontext
         app.installEventFilter(self)
         _LOG.info("Native live DPI experiment active at %d%% (Qt %s)", self.scale.percent, qVersion())
 
@@ -114,16 +116,17 @@ class WindowsNativeScale(InterfaceScaleController):
                 widget for _, widget, _, _, _, _ in visible
                 if widget is not None and widget.updatesEnabled()
             ]
-            self.is_applying = True
-        try:
-            for widget in paused:
-                widget.setUpdatesEnabled(False)
-            self._change_scale(previous, target, windows, visible)
-        finally:
-            self.is_applying = False
-            for widget in paused:
-                if isValid(widget):
-                    widget.setUpdatesEnabled(True)
+        with self.hold_video_for_scale():
+            self.is_applying = sys.platform == "linux"
+            try:
+                for widget in paused:
+                    widget.setUpdatesEnabled(False)
+                self._change_scale(previous, target, windows, visible)
+            finally:
+                self.is_applying = False
+                for widget in paused:
+                    if isValid(widget):
+                        widget.setUpdatesEnabled(True)
         if self.scale.percent == target:
             _LOG.info("Native live DPI applied: %d%% in %.1f ms",
                       target, (time.perf_counter() - started) * 1000)

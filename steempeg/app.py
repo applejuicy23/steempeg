@@ -7081,7 +7081,12 @@ def main():
     try:
         window = SteempegApp()
         if sys.platform == "linux" and getattr(app, "native_interface_scale", None) is not None:
-            app.native_interface_scale.changed.connect(window._apply_native_scale_layout)
+            controller = app.native_interface_scale
+            controller.changed.connect(window._apply_native_scale_layout)
+            if app.platformName() == "xcb":
+                controller.hold_video_for_scale = lambda: window.mpv_wrapper.hold_frame_for_live_scale(
+                    window.player
+                )
         # Keep the lock alive for the process lifetime (prevent GC unlock).
         window._instance_lock = _instance_lock
         window._ui_shell = ui_shell

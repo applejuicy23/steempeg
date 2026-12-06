@@ -22,9 +22,10 @@ import logging
 import os
 import sys
 import time
+from contextlib import contextmanager
 
 from PySide6.QtCore import QPoint, QRect, Qt, QEvent, QObject
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QWidget
 
 _FS_TRACE = os.environ.get("STEEMPEG_FS_TRACE") == "1"
@@ -51,6 +52,7 @@ class MPVWrapper(QWidget):
         self._is_border_active = False
         self._border_ring = None  # (x, y, total_w, total_h, b, video_h) for Linux paint
         self._transition_frozen = False
+        self._live_scale_frame: QImage | None = None
         # Windows: native child from the start. Linux: plain Qt until embed.
         self._native_embed = sys.platform == "win32"
 
@@ -98,6 +100,12 @@ class MPVWrapper(QWidget):
         super().paintEvent(event)
         if sys.platform == "win32":
             return
+        frame = self._live_scale_frame
+        if frame is not None and not frame.isNull():
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawImage(self.mpv_screen.geometry(), frame)
+            painter.end()
         if not self._is_border_active or self._transition_frozen:
             return
         ring = getattr(self, "_border_ring", None)
@@ -148,6 +156,60 @@ class MPVWrapper(QWidget):
         # Defeat the dedupe: the frozen passes already recorded intermediate rects.
         self.force_geometry_refresh()
 
+    @staticmethod
+    def _capture_live_scale_frame(player) -> QImage:
+        from PIL import Image
+
+        raw = player.command("screenshot-raw", "window")
+        if raw["format"] != "bgr0":
+            raise ValueError(f"Unsupported MPV screenshot format: {raw['format']}")
+        width, height = raw["w"], raw["h"]
+        # MPV pads scanlines. The stride locates each row, but the padding
+        # past the actual width must never be shown as part of the frame.
+        rgb = Image.frombytes("RGB", (width, height), raw["data"], "raw", "BGRX", raw["stride"])
+        return QImage(
+            rgb.tobytes(), width, height, width * 3, QImage.Format.Format_RGB888,
+        ).copy()
+
+    @contextmanager
+    def hold_frame_for_live_scale(self, player):
+        """Keep the X11 video child unmapped until Qt has painted the new layout."""
+        surface = self.mpv_screen
+        handle = surface.windowHandle()
+        if (player is None or handle is None or not surface.isVisible()
+                or self._transition_frozen):
+            yield
+            return
+        try:
+            embedded_id = player["wid"]
+        except Exception:
+            embedded_id = None
+        if embedded_id != int(handle.winId()):
+            yield
+            return
+        frame = QImage()
+        try:
+            frame = self._capture_live_scale_frame(player)
+        except Exception:
+            logging.debug("Could not capture video frame for Qt Live", exc_info=True)
+
+        self._live_scale_frame = frame
+        self.begin_transition()
+        try:
+            surface.hide()
+            self.repaint()
+            yield
+        finally:
+            try:
+                self.end_transition()
+                self.window().repaint()
+                if self.isVisible() and not surface.size().isEmpty():
+                    surface.show()
+                    self._align_x11_surface(surface.geometry())
+            finally:
+                self._live_scale_frame = None
+                self.update()
+
     def force_geometry_refresh(self) -> None:
         """Re-pin mpv + trim ring even when the relative video rect is unchanged.
 
@@ -171,7 +233,7 @@ class MPVWrapper(QWidget):
             self._park_mpv_screen()
             return
 
-        if self.mpv_screen.isHidden():
+        if self.mpv_screen.isHidden() and self._live_scale_frame is None:
             self.mpv_screen.show()
             if getattr(self, "hud_reference", None) and self.hud_reference.parent() == self:
                 self.hud_reference.show()
