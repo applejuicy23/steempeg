@@ -310,6 +310,10 @@ class PlayerMixin(VideoSurfaceInput):
             if self.player is None:
                 logging.error("Linux mpv create exhausted attempts: %s", last_exc)
                 return False
+            volume_control = getattr(self, "volume_control", None)
+            if volume_control is not None:
+                # The slider can change before Linux creates its first MPV core.
+                self.set_vlc_volume(volume_control.slider.value())
             try:
                 self.player["af"] = "rubberband"
             except Exception as exc:
