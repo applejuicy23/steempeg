@@ -1,4 +1,4 @@
-"""Opt-in live DPI probe for the exact Qt build tested on Windows."""
+"""Opt-in live Qt DPI scaling for the tested Windows and Linux builds."""
 from __future__ import annotations
 
 import ctypes
@@ -11,31 +11,50 @@ import time
 from pathlib import Path
 
 from PySide6 import QtGui
-from PySide6.QtCore import QEvent, QRect, Qt, qVersion
+from PySide6.QtCore import QEvent, QLibraryInfo, QRect, Qt, qVersion
 from shiboken6 import isValid
 
 from steempeg.ui.interface_scale import InterfaceScale, InterfaceScaleController
 
 _LOG = logging.getLogger(__name__)
-_TESTED_QT_VERSION = "6.11.2"
-_SET_GLOBAL_FACTOR = "?setGlobalFactor@QHighDpiScaling@@SAXN@Z"
+_TESTED_QT_VERSIONS = {
+    "win32": {"6.11.2"},
+    "linux": {"6.11.1"},
+}
+_SET_GLOBAL_FACTOR_WINDOWS = "?setGlobalFactor@QHighDpiScaling@@SAXN@Z"
+_SET_GLOBAL_FACTOR_LINUX = "_ZN15QHighDpiScaling15setGlobalFactorEd"
 
 
 def install_native_scale(app, startup_percent, steps):
-    """Resolve the named export from PySide's own Qt DLL before installing keys."""
-    if (sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64")
-            or app.platformName() != "windows" or qVersion() != _TESTED_QT_VERSION):
+    """Resolve Qt's private global-factor setter before installing live-scale keys."""
+    if (platform.machine().lower() not in ("amd64", "x86_64")
+            or qVersion() not in _TESTED_QT_VERSIONS.get(sys.platform, ())):
         _LOG.warning("Native live DPI disabled: unsupported Qt %s / %s / %s",
                      qVersion(), app.platformName(), platform.machine())
         return None
 
+    if sys.platform == "win32":
+        if app.platformName() != "windows":
+            _LOG.warning("Native live DPI disabled: unsupported Qt platform %s", app.platformName())
+            return None
+        library_path = Path(QtGui.__file__).with_name("Qt6Gui.dll")
+        symbol = _SET_GLOBAL_FACTOR_WINDOWS
+    else:
+        if app.platformName() not in ("xcb", "wayland", "offscreen"):
+            _LOG.warning("Native live DPI disabled: unsupported Qt platform %s", app.platformName())
+            return None
+        library_path = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.LibrariesPath))
+        library_path /= "libQt6Gui.so.6"
+        symbol = _SET_GLOBAL_FACTOR_LINUX
+
     try:
-        library = ctypes.CDLL(str(Path(QtGui.__file__).with_name("Qt6Gui.dll")))
-        setter = getattr(library, _SET_GLOBAL_FACTOR)
+        library = ctypes.CDLL(str(library_path))
+        setter = getattr(library, symbol)
         setter.argtypes = [ctypes.c_double]
         setter.restype = None
     except (OSError, AttributeError) as exc:
-        _LOG.warning("Native live DPI disabled: Qt export unavailable (%s)", exc)
+        _LOG.warning("Native live DPI disabled: Qt export unavailable from %s (%s)",
+                     library_path, exc)
         return None
 
     baseline = 1.0
