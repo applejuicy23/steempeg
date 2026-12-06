@@ -23,7 +23,7 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QPoint, Qt, QEvent, QObject
+from PySide6.QtCore import QPoint, QRect, Qt, QEvent, QObject
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QWidget
 
@@ -68,10 +68,10 @@ class MPVWrapper(QWidget):
 
     @staticmethod
     def _apply_native_attrs(widget: QWidget, *, for_video: bool) -> None:
-        widget.setAttribute(Qt.WA_NativeWindow)
-        # Critical on Linux: without this, winId() native-izes ancestors
-        # (left_panel etc.) → flicker + "must be a top level window" spam.
+        # WA_NativeWindow can create the handle immediately on a shown widget.
+        # Block Qt from creating native ancestors before that happens.
         widget.setAttribute(Qt.WA_DontCreateNativeAncestors)
+        widget.setAttribute(Qt.WA_NativeWindow)
         if for_video:
             widget.setAttribute(Qt.WA_OpaquePaintEvent)
             widget.setAttribute(Qt.WA_NoSystemBackground)
@@ -221,7 +221,10 @@ class MPVWrapper(QWidget):
         if _FS_TRACE:
             logging.info("[fstrace] %.3f mpv geom -> %s", time.perf_counter(), video_rect)
 
-        self.mpv_screen.setGeometry(*video_rect)
+        rect = QRect(*video_rect)
+        self.mpv_screen.setGeometry(rect)
+        if sys.platform == "linux" and self._native_embed:
+            self._align_x11_surface(rect)
         self.update()
 
         if getattr(self, "hud_reference", None) and self.hud_reference.parent() == self:
@@ -230,6 +233,16 @@ class MPVWrapper(QWidget):
             hud_w = min(800, w - 40)
             hud.setGeometry((w - hud_w) // 2, h - hud_h - 30, hud_w, hud_h)
             hud.raise_()
+
+    def _align_x11_surface(self, rect: QRect) -> None:
+        window = self.mpv_screen.windowHandle()
+        native_parent = self.mpv_screen.nativeParentWidget()
+        if window is None or native_parent is None:
+            return
+        # A newly created handle can still have the widget-local position.
+        native_rect = QRect(self.mapTo(native_parent, rect.topLeft()), rect.size())
+        if window.geometry() != native_rect:
+            window.setGeometry(native_rect)
 
     def resizeEvent(self, event):
         self.update_geometry()
