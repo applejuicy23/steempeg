@@ -18,6 +18,10 @@ INTERFACE_SCALE_LABELS = (
 )
 
 
+def load_experimental_native_scale(settings: dict) -> bool:
+    return settings.get(KEY_EXPERIMENTAL_NATIVE_SCALE) is not False
+
+
 def normalize_interface_scale(value: object) -> int:
     if type(value) is int and value in _INTERFACE_SCALE_PERCENTAGES:
         return value

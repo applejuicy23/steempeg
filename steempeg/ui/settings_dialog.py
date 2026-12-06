@@ -224,6 +224,7 @@ from steempeg.ui.settings_prefs import (
     load_dev_mode,
     resolve_steempeg_pro,
     load_desktop_render_layout,
+    load_experimental_native_scale,
     load_display_timezone,
     load_ffmpeg_log_level,
     load_hwdec_preview,
@@ -1786,7 +1787,7 @@ class SettingsDialog(SteempegDialog):
                 "Qt Live — whole interface (experimental)"
             )
             self._chk_native_interface_scale.setChecked(
-                bool(settings.get(KEY_EXPERIMENTAL_NATIVE_SCALE, False))
+                load_experimental_native_scale(settings)
             )
             a.addWidget(self._chk_native_interface_scale)
             a.addWidget(self._hint(

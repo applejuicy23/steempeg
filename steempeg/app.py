@@ -6949,8 +6949,8 @@ def main():
     from steempeg.infra.cache import read_json
     from steempeg.ui.interface_scale import InterfaceScaleController
     from steempeg.ui.settings_prefs import (
-        INTERFACE_SCALE_LABELS, KEY_EXPERIMENTAL_NATIVE_SCALE, KEY_INTERFACE_SCALE,
-        KEY_LIVE_INTERFACE_SCALE, normalize_interface_scale, qt_interface_scale,
+        INTERFACE_SCALE_LABELS, KEY_INTERFACE_SCALE, KEY_LIVE_INTERFACE_SCALE,
+        load_experimental_native_scale, normalize_interface_scale, qt_interface_scale,
     )
 
     settings = read_json(os.path.join(get_save_directory(), "cache", "settings.json"))
@@ -6963,7 +6963,7 @@ def main():
     if sys.platform == "linux":
         app.native_scale_for_session = args.experimental_native_scale
     if sys.platform in ("win32", "linux") and (
-        args.experimental_native_scale or settings.get(KEY_EXPERIMENTAL_NATIVE_SCALE, False)
+        args.experimental_native_scale or load_experimental_native_scale(settings)
     ):
         from steempeg.ui.windows_native_scale import install_native_scale
 
