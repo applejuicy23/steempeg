@@ -11,6 +11,7 @@ splitter handle and drag snap.
 from __future__ import annotations
 
 import logging
+import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QSplitter, QSplitterHandle
@@ -489,6 +490,9 @@ def _set_side_handles_visible(app, visible: bool) -> None:
             _set_style_if_changed(
                 handle, "background: transparent; border: none; margin: 0px;"
             )
+            if sys.platform == "linux":
+                # Qt can show the overlapping grab area again during a DPI relayout.
+                handle.setFixedWidth(0)
             handle.setEnabled(False)
             handle.setVisible(False)
             handle.hide()
