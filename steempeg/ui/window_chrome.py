@@ -979,7 +979,10 @@ class SteempegTitleBar(QWidget):
             self._scale_badge = _TitleBarScaleBadge()
             self._scale_badge.setObjectName("TitleBarScale")
             self._scale_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            label = "Experimental interface scale" if native_scale else "Player interface scale"
+            label = (
+                "Qt Live · Whole interface" if native_scale
+                else "Manual scale · Player and render controls"
+            )
             self._scale_badge.setAccessibleName(label)
             self._scale_badge.setToolTip(f"{label} · Ctrl + / Ctrl −")
             title_actions.addWidget(self._scale_badge, 0, Qt.AlignmentFlag.AlignVCenter)
