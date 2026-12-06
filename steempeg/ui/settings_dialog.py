@@ -1775,7 +1775,9 @@ class SettingsDialog(SteempegDialog):
         self._chk_live_interface_scale.setChecked(settings.get(KEY_LIVE_INTERFACE_SCALE) is not False)
         a.addWidget(self._chk_live_interface_scale)
         a.addWidget(self._hint(
-            "Enable Ctrl + and Ctrl −. In manual mode these shortcuts scale the player "
+            "Enable Ctrl + and Ctrl − while Qt Live is active."
+            if sys.platform == "linux"
+            else "Enable Ctrl + and Ctrl −. In manual mode these shortcuts scale the player "
             "and render controls."
         ))
         self._chk_native_interface_scale = None
@@ -4192,12 +4194,17 @@ class SettingsDialog(SteempegDialog):
         merged = dict(prev)
         merged.update(pending)
         qt_app = QApplication.instance()
-        scale_controller = (
-            getattr(qt_app, "native_interface_scale", None)
-            or getattr(qt_app, "timeline_interface_scale", None)
-        )
+        scale_controller = getattr(qt_app, "native_interface_scale", None)
+        shortcuts_enabled = pending[KEY_LIVE_INTERFACE_SCALE]
+        if sys.platform == "linux":
+            shortcuts_enabled = shortcuts_enabled and (
+                pending[KEY_EXPERIMENTAL_NATIVE_SCALE]
+                or getattr(qt_app, "native_scale_for_session", False)
+            )
+        elif scale_controller is None:
+            scale_controller = getattr(qt_app, "timeline_interface_scale", None)
         if scale_controller is not None:
-            scale_controller.set_shortcuts_enabled(pending[KEY_LIVE_INTERFACE_SCALE])
+            scale_controller.set_shortcuts_enabled(shortcuts_enabled)
         if self._settings_snapshot is not None:
             self._settings_snapshot.record_save(prev, pending)
         try:

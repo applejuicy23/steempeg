@@ -6960,6 +6960,8 @@ def main():
     with qt_interface_scale(startup_scale):
         app = QApplication(sys.argv)
     scale_steps = tuple(value for value, _ in INTERFACE_SCALE_LABELS if value)
+    if sys.platform == "linux":
+        app.native_scale_for_session = args.experimental_native_scale
     if sys.platform in ("win32", "linux") and (
         args.experimental_native_scale or settings.get(KEY_EXPERIMENTAL_NATIVE_SCALE, False)
     ):
@@ -6967,12 +6969,12 @@ def main():
 
         app.native_interface_scale = install_native_scale(app, startup_scale, scale_steps)
     scale_controller = getattr(app, "native_interface_scale", None)
-    if scale_controller is None:
+    if scale_controller is None and sys.platform != "linux":
         app.timeline_interface_scale = InterfaceScaleController(startup_scale, scale_steps, app)
         scale_controller = app.timeline_interface_scale
-    # Older settings files may contain an explicit null for newly introduced keys.
-    # Treat null as the enabled default, while preserving an explicit False.
-    scale_controller.set_shortcuts_enabled(settings.get(KEY_LIVE_INTERFACE_SCALE) is not False)
+    if scale_controller is not None:
+        # Null in older settings uses the default. Only an explicit false disables it.
+        scale_controller.set_shortcuts_enabled(settings.get(KEY_LIVE_INTERFACE_SCALE) is not False)
     app.setApplicationName("Steempeg")
     app.setApplicationDisplayName("Steempeg")
     from steempeg.ui.popup_dismiss import install_popup_opener_dismiss
