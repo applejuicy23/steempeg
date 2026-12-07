@@ -831,15 +831,17 @@ def _block_reason_for(tier: InstallTier, version_float: float) -> str | None:
     return None
 
 
+def _is_test_release(data: dict) -> bool:
+    # Release notes can mention test builds even on a stable release.
+    title = data.get("name") or data.get("tag_name") or ""
+    return bool(_TEST_RELEASE_RE.search(title))
+
+
 def parse_release(data: dict) -> ReleaseEntry | None:
+    if _is_test_release(data):
+        return None
     tag_name = data.get("tag_name") or ""
     name = data.get("name") or tag_name
-    # Test builds remain available on GitHub for validation but must stay out
-    # of the public Update Center catalog.
-    if _TEST_RELEASE_RE.search(
-        f"{tag_name} {name} {data.get('body') or ''}"
-    ):
-        return None
     version = parse_version(f"{tag_name} {name}")
     if not version:
         return None
@@ -1050,7 +1052,7 @@ def _merge_asset_lists(site_assets: list | None, github_assets: list | None) -> 
 
 
 def merge_release_catalogs(site_rows: list[dict], github_rows: list[dict]) -> list[dict]:
-    """Keep site notes, and fill in zip assets GitHub has that the site snapshot missed.
+    """Keep site notes and use the current GitHub title and additional assets.
 
     A release that exists only on GitHub is kept too. Uploading ``*_linux.zip``
     after Pages already published the catalog must still show the Linux icon.
@@ -1075,6 +1077,8 @@ def merge_release_catalogs(site_rows: list[dict], github_rows: list[dict]) -> li
                 seen.add(tag)
             continue
         row = dict(item)
+        if github_name := github.get("name"):
+            row["name"] = github_name
         row["assets"] = _merge_asset_lists(item.get("assets"), github.get("assets"))
         if not str(row.get("body") or "").strip():
             row["body"] = github.get("body") or ""
@@ -1262,9 +1266,7 @@ def _entry_to_dict(entry: ReleaseEntry) -> dict:
 
 def _entry_from_dict(data: dict) -> ReleaseEntry | None:
     try:
-        if _TEST_RELEASE_RE.search(
-            f"{data.get('tag_name') or ''} {data.get('name') or ''} {data.get('body') or ''}"
-        ):
+        if _is_test_release(data):
             return None
         version = tuple(int(part) for part in (data.get("version") or []))
         if not version:
