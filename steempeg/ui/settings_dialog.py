@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from steempeg.ui.icon_assets import eye_off_icon, load_icon, load_pixmap, title_bar_info_pixmap
+from steempeg.ui.icon_utils import app_window_icon
 from steempeg.ui.pro_appearance import (
     DEFAULT_PRO_ACCENT,
     KEY_PRO_ACCENT_COLOR,
@@ -1910,7 +1911,9 @@ class SettingsDialog(SteempegDialog):
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        btn_restart = QPushButton("Restart App")
+        btn_restart = QPushButton(app_window_icon(), "\u2002Restart")
+        btn_restart.setAccessibleName("Restart")
+        btn_restart.setIconSize(QSize(16, 16))
         btn_restart.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_restart.clicked.connect(self._restart_app)
         self._btn_restart = btn_restart

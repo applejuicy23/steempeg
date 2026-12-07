@@ -344,7 +344,7 @@ def _build_rail(titles: list[str]) -> tuple[QFrame, list[QPushButton]]:
     rail.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
     rail.setStyleSheet("QFrame#settingsRail { background: transparent; border: none; }")
     rail_layout = QVBoxLayout(rail)
-    rail_layout.setContentsMargins(0, 4, 10, 4)
+    rail_layout.setContentsMargins(0, 0, 10, 4)
     rail_layout.setSpacing(6)
 
     navigation = QWidget()
