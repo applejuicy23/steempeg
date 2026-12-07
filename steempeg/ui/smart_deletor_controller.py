@@ -36,6 +36,7 @@ class SmartDeletorController(QObject):
         self._app = app
         self._panel = None
         self._scan_worker = None
+        self._pending_rendered_rules: DeleteRules | None = None
         self._run_worker = None
         self._run_sizes: dict[str, int] = {}
         self._run_kinds: dict[str, str] = {}
@@ -188,17 +189,28 @@ class SmartDeletorController(QObject):
 
     def _on_find(self, rules: DeleteRules) -> None:
         panel = self._panel
-        if panel is None or self._scan_worker is not None:
+        if panel is None or self._scan_worker is not None or self._pending_rendered_rules is not None:
             return
         if rules.include_clips and getattr(self._app, "_clips_scan_active", False):
             panel.set_run_summary("Clips are still loading — try again in a moment")
             return
         needs_rendered = rules.include_rendered or rules.only_rendered
         rendered_rows = self._rendered_rows()
-        if needs_rendered and not rendered_rows and hasattr(self._app, "scan_rendered_outputs"):
-            self._app.scan_rendered_outputs()
-            panel.set_run_summary("Loading Rendered Videos — press Find again in a moment")
-            return
+        if needs_rendered:
+            if (
+                not rendered_rows
+                and not getattr(self._app, "_rendered_scan_generation", 0)
+                and hasattr(self._app, "scan_rendered_outputs")
+            ):
+                self._app.scan_rendered_outputs()
+            rendered_worker = getattr(self._app, "_rendered_scan_worker", None)
+            if rendered_worker is not None:
+                self._pending_rendered_rules = rules
+                panel.set_scanning(True)
+                panel.set_run_summary("Loading Rendered Videos…")
+                rendered_worker.finished.connect(self._resume_find_after_rendered_scan)
+                return
+            rendered_rows = self._rendered_rows()
 
         rendered_sources = {
             (r.source_clip_name or "").lower() for r in rendered_rows if r.source_clip_name
@@ -213,13 +225,21 @@ class SmartDeletorController(QObject):
 
         worker = SmartDeleteScanWorker(candidates, rules, parent=self)
         worker.progress.connect(lambda d, t: panel.set_scanning(True, d, t))
-        worker.finished_scan.connect(self._on_scan_done)
+        filtered = rules.has_any_filter()
+        worker.finished_scan.connect(lambda results: self._on_scan_done(results, filtered=filtered))
         worker.finished.connect(worker.deleteLater)
         self._scan_worker = worker
         panel.set_scanning(True)
         worker.start()
 
-    def _on_scan_done(self, results: list) -> None:
+    def _resume_find_after_rendered_scan(self) -> None:
+        rules = self._pending_rendered_rules
+        self._pending_rendered_rules = None
+        if self._panel is not None and rules is not None:
+            self._panel.set_scanning(False)
+            self._on_find(rules)
+
+    def _on_scan_done(self, results: list, *, filtered: bool) -> None:
         self._scan_worker = None
         if self._panel is None:
             return
@@ -237,7 +257,7 @@ class SmartDeletorController(QObject):
                 except Exception:
                     cand.thumb_path = ""
         self._panel.set_scanning(False)
-        self._panel.set_results(results)
+        self._panel.set_results(results, filtered=filtered)
 
     # --- delete ------------------------------------------------------------
 

@@ -876,9 +876,6 @@ class SmartDeletorPanel(QWidget):
             self._summary.setText("Pick at least one game")
             self._open_games_menu()
             return
-        if not rules.has_any_filter():
-            self._summary.setText("Turn on at least one rule")
-            return
         self.find_requested.emit(rules)
 
     # --- view mode ---------------------------------------------------------
@@ -917,15 +914,16 @@ class SmartDeletorPanel(QWidget):
             self._summary.setText(f"Searching… {done}/{total}" if total else "Searching…")
         self._sync_start_button()
 
-    def set_results(self, candidates: list[DeleteCandidate]) -> None:
+    def set_results(self, candidates: list[DeleteCandidate], *, filtered: bool) -> None:
         self._candidates = list(candidates)
-        self._checked = {c.key: True for c in candidates}
+        self._checked = dict.fromkeys((c.key for c in candidates), filtered)
         self._status = {}
         self._pix_cache = {}
         self._rebuild_cards()
         self._results_head.setVisible(bool(candidates))
         self._view_chrome.set_count(len(candidates))
-        self._summary.setText("found" if candidates else "Nothing matches these rules")
+        empty_text = "Nothing matches these rules" if filtered else "No files found"
+        self._summary.setText("found" if candidates else empty_text)
 
     def candidate_sizes(self) -> dict[str, int]:
         return {c.key: c.size_bytes for c in self._candidates}
