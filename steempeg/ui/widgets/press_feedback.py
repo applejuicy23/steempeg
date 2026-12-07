@@ -9,14 +9,96 @@ from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QObject,
+    QPoint,
     QPointF,
     Qt,
     QVariantAnimation,
 )
 from PySide6.QtGui import QIcon, QPainter
-from PySide6.QtWidgets import QAbstractButton, QPushButton, QStyle, QStyleOptionButton, QWidget
+from PySide6.QtWidgets import (
+    QAbstractButton, QGraphicsEffect, QPushButton, QStyle, QStyleOptionButton, QWidget,
+)
 
 from steempeg.ui.design_tokens import CARD_PRESS_SCALE
+
+_PRESS_DURATION_MS = 95
+
+
+def _animate_scale(animation, start: float, target: float, duration_ms: int, apply_scale) -> None:
+    animation.stop()
+    if abs(start - target) < 0.01:
+        apply_scale(target)
+        return
+    animation.setStartValue(start)
+    animation.setEndValue(target)
+    animation.setDuration(duration_ms + (25 if target >= start else 0))
+    animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+    animation.start()
+
+
+def set_card_pressed(card: QWidget, pressed: bool) -> None:
+    """Scale a card's paint while leaving its layout and hitbox at rest."""
+    effect = card.graphicsEffect()
+    if effect is None and pressed:
+        effect = _CardPressEffect(card)
+        card.setGraphicsEffect(effect)
+    if isinstance(effect, _CardPressEffect):
+        effect.animate_to(float(CARD_PRESS_SCALE) if pressed else 1.0)
+
+
+def reset_card_press(card: QWidget) -> None:
+    """Restore full-size paint before capturing a drag preview."""
+    effect = card.graphicsEffect()
+    if isinstance(effect, _CardPressEffect):
+        effect.reset()
+
+
+class _CardPressEffect(QGraphicsEffect):
+    """Apply the chip press transform to a card and all of its children."""
+
+    def __init__(self, card: QWidget):
+        super().__init__(card)
+        self._scale = 1.0
+        self._animation = QVariantAnimation(self)
+        self._animation.valueChanged.connect(self._apply_scale)
+        self.setEnabled(False)
+        card.installEventFilter(self)
+
+    def _apply_scale(self, value: float) -> None:
+        self._scale = float(value)
+        self.setEnabled(self._scale != 1.0)
+        self.update()
+
+    def animate_to(self, target: float) -> None:
+        _animate_scale(self._animation, self._scale, target, _PRESS_DURATION_MS, self._apply_scale)
+
+    def reset(self) -> None:
+        self._animation.stop()
+        self._apply_scale(1.0)
+
+    def draw(self, painter: QPainter) -> None:
+        offset = QPoint()
+        pixmap = self.sourcePixmap(
+            Qt.CoordinateSystem.LogicalCoordinates, offset, QGraphicsEffect.PixmapPadMode.NoPad,
+        )
+        size = pixmap.deviceIndependentSize()
+        center = QPointF(offset.x() + size.width() / 2, offset.y() + size.height() / 2)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.translate(center)
+        painter.scale(self._scale, self._scale)
+        painter.translate(-center)
+        painter.drawPixmap(offset, pixmap)
+        painter.restore()
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        if event.type() == QEvent.Type.Leave:
+            self.animate_to(1.0)
+        elif event.type() == QEvent.Type.Hide or (
+            event.type() == QEvent.Type.EnabledChange and not obj.isEnabled()
+        ):
+            self.reset()
+        return False
 
 
 def install_press_feedback(
@@ -39,7 +121,7 @@ def install_press_feedback(
         if pressed_scale is None:
             pressed_scale = 0.91
     if duration_ms is None:
-        duration_ms = 95
+        duration_ms = _PRESS_DURATION_MS
 
     existing = getattr(button, "_press_feedback_filter", None)
     if isinstance(existing, PressFeedbackFilter):
@@ -145,18 +227,7 @@ class PressFeedbackFilter(QObject):
         self._btn.update()
 
     def _animate_to(self, target: float) -> None:
-        self._anim.stop()
-        start = float(self._scale)
-        target = float(target)
-        if abs(start - target) < 0.01:
-            self._apply_scale(target)
-            return
-        anim = self._anim
-        anim.setStartValue(start)
-        anim.setEndValue(target)
-        anim.setDuration(self._duration + (25 if target >= start else 0))
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.start()
+        _animate_scale(self._anim, self._scale, target, self._duration, self._apply_scale)
 
     def _on_pressed(self) -> None:
         self._pressed = True

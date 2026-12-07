@@ -39,12 +39,8 @@ from steempeg.ui.queue_card_shared import (
 )
 from steempeg.ui.ui_density import COMFORT, UiDensity
 from steempeg.ui import ui_theme as ut
-from steempeg.ui.render_queue_drag import (
-    press_card_visual,
-    release_card_visual,
-    render_lifted_card_pixmap,
-    settle_card_visual,
-)
+from steempeg.ui.render_queue_drag import render_lifted_card_pixmap
+from steempeg.ui.widgets.press_feedback import reset_card_press, set_card_pressed
 from steempeg.ui.library.card_sizes import (
     CARD_SIZE_BIG,
     queue_card_size_spec,
@@ -356,7 +352,7 @@ class QueueGridJobCard(QWidget):
         self._press_on_remove = False
         if event.button() == Qt.LeftButton:
             self._drag_start = event.position().toPoint()
-            press_card_visual(self)
+            set_card_pressed(self, True)
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -366,7 +362,7 @@ class QueueGridJobCard(QWidget):
                 self.remove_requested.emit(self._job_id)
             return
         if event.button() == Qt.LeftButton:
-            release_card_visual(self)
+            set_card_pressed(self, False)
             if (event.position().toPoint() - self._drag_start).manhattanLength() < 8:
                 self.clicked.emit(self._job_id)
         super().mouseReleaseEvent(event)
@@ -384,11 +380,9 @@ class QueueGridJobCard(QWidget):
         mime = QMimeData()
         mime.setData(_MIME_JOB_ID, self._job_id.encode("utf-8"))
         drag.setMimeData(mime)
-        settle_card_visual(self)
-        pixmap, scale = render_lifted_card_pixmap(self)
-        drag.setPixmap(pixmap)
-        grab = event.position().toPoint()
-        drag.setHotSpot(QPoint(int(grab.x() * scale), int(grab.y() * scale)))
+        reset_card_press(self)
+        drag.setPixmap(render_lifted_card_pixmap(self))
+        drag.setHotSpot(event.position().toPoint())
         self.drag_started.emit(self._job_id)
         try:
             drag.exec(Qt.DropAction.MoveAction)

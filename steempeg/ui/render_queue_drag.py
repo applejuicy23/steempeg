@@ -31,92 +31,33 @@ _SETTLE_MS = 200
 _GHOST_OPACITY = 0.35
 _GHOST_FADE_OUT_MS = 140
 _GHOST_FADE_IN_MS = 220
-_PRESS_MS = 90
-_RELEASE_MS = 180
-_PRESS_INSET_X = 3
-_PRESS_INSET_Y = 2
-_LIFT_SCALE = 0.85
-_LIFT_MAX_W = 420
 
 
-def render_lifted_card_pixmap(card: QWidget) -> tuple[QPixmap, float]:
-    """Whole card painted as a floating rounded plate, scaled down a little; returns the pixmap and its scale."""
-    w = max(1, card.width())
-    h = max(1, card.height())
-    scale = min(_LIFT_SCALE, _LIFT_MAX_W / w)
-    out_w = max(1, int(round(w * scale)))
-    out_h = max(1, int(round(h * scale)))
+def render_lifted_card_pixmap(card: QWidget) -> QPixmap:
+    """Paint the floating card at its on-screen size and device pixel ratio."""
+    w, h = max(1, card.width()), max(1, card.height())
     dpr = card.devicePixelRatioF()
 
-    pix = QPixmap(int(out_w * dpr), int(out_h * dpr))
+    pix = QPixmap(round(w * dpr), round(h * dpr))
     pix.setDevicePixelRatio(dpr)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-    radius = 12 * scale + 2
+    radius = 14
     path = QPainterPath()
-    path.addRoundedRect(QRectF(0, 0, out_w, out_h), radius, radius)
+    path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
     painter.fillPath(path, QColor("#262229"))
     painter.save()
     painter.setClipPath(path)
     painter.setOpacity(0.97)
-    painter.scale(scale, scale)
     card.render(painter, QPoint(0, 0))
     painter.restore()
     painter.setPen(QPen(accent_qcolor(QColor("#b29ae7")), 2))
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.drawRoundedRect(QRectF(1, 1, out_w - 2, out_h - 2), radius - 1, radius - 1)
+    painter.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), radius - 1, radius - 1)
     painter.end()
-    return pix, scale
-
-
-def press_card_visual(card: QWidget) -> None:
-    """Sinks the card a few pixels while the mouse button is held."""
-    if getattr(card, "_press_base", None) is None:
-        card._press_base = QRect(card.geometry())
-    base = card._press_base
-    _animate_card_geometry(
-        card,
-        base.adjusted(_PRESS_INSET_X, _PRESS_INSET_Y, -_PRESS_INSET_X, -_PRESS_INSET_Y),
-        _PRESS_MS,
-        QEasingCurve.Type.OutCubic,
-    )
-
-
-def release_card_visual(card: QWidget) -> None:
-    """Pops the card back to full size after a press."""
-    base = getattr(card, "_press_base", None)
-    if base is None:
-        return
-    card._press_base = None
-    _animate_card_geometry(card, base, _RELEASE_MS, QEasingCurve.Type.OutBack)
-
-
-def settle_card_visual(card: QWidget) -> None:
-    """Snaps a pressed card back to full size at once (before a drag measures it)."""
-    base = getattr(card, "_press_base", None)
-    anim = getattr(card, "_press_anim", None)
-    if anim is not None:
-        anim.stop()
-    if base is None:
-        return
-    card._press_base = None
-    card.setGeometry(base)
-
-
-def _animate_card_geometry(card: QWidget, end: QRect, duration_ms: int, curve) -> None:
-    """Runs one geometry animation on ``card``, replacing any running one."""
-    anim = getattr(card, "_press_anim", None)
-    if anim is not None:
-        anim.stop()
-    anim = QPropertyAnimation(card, b"geometry", card)
-    anim.setDuration(duration_ms)
-    anim.setEasingCurve(curve)
-    anim.setStartValue(card.geometry())
-    anim.setEndValue(end)
-    card._press_anim = anim
-    anim.start()
+    return pix
 
 
 class QueueDragAnimator(QObject):
