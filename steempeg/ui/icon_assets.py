@@ -259,6 +259,16 @@ def _tinted_cropped_asset(
     return QPixmap(out)
 
 
+@lru_cache(maxsize=64)
+def status_pill_pixmap(name: str, size: int, *, dpr: float, tint: str | None = None) -> QPixmap:
+    """Center the visible glyph instead of the original asset's padding."""
+    if tint is not None:
+        return _tinted_cropped_asset(name, tint, size, dpr=dpr)
+    from steempeg.ui.icon_utils import square_fit_pixmap
+
+    return square_fit_pixmap(_cropped_opaque_square(name), size, dpr=dpr)
+
+
 def title_bar_info_pixmap(color: str | QColor, size: int = 16, *, dpr: float = 1.0) -> QPixmap:
     """Tinted info.png for the title-bar About (i), geometrically centered in ``size``.
 

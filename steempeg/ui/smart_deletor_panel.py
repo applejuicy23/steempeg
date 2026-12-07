@@ -46,6 +46,7 @@ from steempeg.ui.queue_card_shared import (
     queue_card_idle_border,
     queue_menu_stylesheet,
 )
+from steempeg.ui.render_result_widgets import StatusPill
 from steempeg.ui.ui_density import COMFORT, toolbar_mega_pill_style
 from steempeg.ui.widgets.elided_label import ElidedLabel
 from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
@@ -229,30 +230,14 @@ def _size_text(c: DeleteCandidate) -> str:
 _HEALTH_LABELS = {"dead": "Dead", "degraded": "Issues", "cured": "Cured"}
 
 
-def _health_text(c: DeleteCandidate) -> str:
-    return _HEALTH_LABELS.get(c.health, "")
+def _health_pill(c: DeleteCandidate, parent: QWidget) -> StatusPill | None:
+    from steempeg.core.dash.health import HEALTH_COLORS, HEALTH_ICON_FILES, ClipHealth
 
-
-def _health_pixmap(c: DeleteCandidate, size: int = 14) -> QPixmap:
-    from steempeg.core.dash.health import HEALTH_ICON_FILES, ClipHealth
-    from steempeg.ui.icon_assets import load_pixmap
-
-    if c.health not in _HEALTH_LABELS:
-        return QPixmap()
-    try:
-        name = HEALTH_ICON_FILES[ClipHealth(c.health)]
-    except (ValueError, KeyError):
-        return QPixmap()
-    return load_pixmap(name, size)
-
-
-def _health_color(c: DeleteCandidate) -> str:
-    from steempeg.core.dash.health import HEALTH_COLORS, ClipHealth
-
-    try:
-        return HEALTH_COLORS[ClipHealth(c.health)]
-    except (ValueError, KeyError):
-        return "#e07a86"
+    text = _HEALTH_LABELS.get(c.health)
+    if not text:
+        return None
+    health = ClipHealth(c.health)
+    return StatusPill(text, HEALTH_ICON_FILES[health], HEALTH_COLORS[health], tint=False, parent=parent)
 
 
 def _badge_style(checked: bool, status: str) -> tuple[str, str]:
@@ -297,9 +282,8 @@ class _CardBase:
         self._badge.setStyleSheet(style)
         status, error = self._panel._status.get(self.cand.key, ("", ""))
         line = _STATUS_LINE.get(status)
-        health_pix = QPixmap() if line is not None else _health_pixmap(self.cand)
-        self._health_icon.setPixmap(health_pix)
-        self._health_icon.setVisible(not health_pix.isNull())
+        if self._health_pill is not None:
+            self._health_pill.setVisible(line is None)
         if line is not None:
             self._status_label.setText(line[0])
             self._status_label.setStyleSheet(
@@ -308,14 +292,7 @@ class _CardBase:
             self._status_label.setToolTip(error)
             self._status_label.show()
         else:
-            health = _health_text(self.cand)
-            self._status_label.setText(health)
-            self._status_label.setStyleSheet(
-                f"color: {_health_color(self.cand)}; font-size: 11px; font-weight: bold;"
-                f" {_CARD_LABEL_CSS}"
-            )
-            self._status_label.setToolTip("")
-            self._status_label.setVisible(bool(health))
+            self._status_label.hide()
         faded = not (self.checked or status)
         if faded != self._faded:
             self._faded = faded
@@ -401,6 +378,9 @@ class _ListCard(_CardBase, QFrame):
         title.setMinimumWidth(0)
         title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         title_row.addWidget(title, 1, Qt.AlignmentFlag.AlignVCenter)
+        self._health_pill = _health_pill(cand, title_host)
+        if self._health_pill is not None:
+            title_row.addWidget(self._health_pill, 0, Qt.AlignmentFlag.AlignVCenter)
         text_col.addWidget(title_host)
 
         meta = ElidedLabel(_date_text(cand))
@@ -408,19 +388,11 @@ class _ListCard(_CardBase, QFrame):
         size = ElidedLabel(_size_text(cand))
         size.setStyleSheet(f"color: #c4b5e8; font-size: 11px; {_FONT}")
         self._status_label = QLabel()
-        self._health_icon = QLabel()
-        self._health_icon.setFixedSize(14, 14)
         for lbl in (meta, size):
             lbl.setMinimumWidth(0)
             lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             text_col.addWidget(lbl)
-        status_row = QHBoxLayout()
-        status_row.setContentsMargins(0, 0, 0, 0)
-        status_row.setSpacing(4)
-        status_row.addWidget(self._health_icon, 0, Qt.AlignmentFlag.AlignVCenter)
-        status_row.addWidget(self._status_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        status_row.addStretch()
-        text_col.addLayout(status_row)
+        text_col.addWidget(self._status_label, 0, Qt.AlignmentFlag.AlignLeft)
         text_col.addStretch()
         text_host = QWidget()
         text_host.setLayout(text_col)
@@ -469,6 +441,10 @@ class _GridCard(_CardBase, QWidget):
         self._badge.setFixedSize(_BADGE, _BADGE)
         self._badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._badge.move(8, 8)
+        self._health_pill = _health_pill(cand, thumb_wrap)
+        if self._health_pill is not None:
+            self._health_pill.adjustSize()
+            self._health_pill.move(_GRID_CARD_W - self._health_pill.width() - 8, 8)
         icon = QLabel(thumb_wrap)
         icon.move(8, _GRID_THUMB_H - _GRID_ICON - 8)
         _game_icon(icon, cand.icon_path, _GRID_ICON)
@@ -489,16 +465,12 @@ class _GridCard(_CardBase, QWidget):
         size = ElidedLabel(_size_text(cand))
         size.setStyleSheet(f"QLabel {{ color: #c4b5e8; font-size: 11px; {_CARD_LABEL_CSS} }}")
         self._status_label = QLabel()
-        self._health_icon = QLabel()
-        self._health_icon.setFixedSize(14, 14)
-        self._health_icon.setStyleSheet("background: transparent; border: none;")
         fl.addWidget(title)
         fl.addWidget(meta)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
         row.addWidget(size, 1)
-        row.addWidget(self._health_icon, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self._status_label, 0)
         fl.addLayout(row)
         lay.addWidget(footer)

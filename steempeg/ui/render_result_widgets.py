@@ -6,7 +6,7 @@ import math
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from steempeg.ui.pro_appearance import accent_qcolor
 
@@ -15,7 +15,7 @@ from steempeg.infra.paths import get_resource_path
 from steempeg.render.queue import JobStatus
 from steempeg.render.queue_display import format_job_output, format_job_preset, format_job_trim
 from steempeg.ui import design_tokens as tok, ui_theme as ut
-from steempeg.ui.icon_assets import tinted_pixmap
+from steempeg.ui.icon_assets import status_pill_pixmap, tinted_pixmap
 from steempeg.ui.queue_card_shared import set_game_icon_label
 from steempeg.ui.widgets import ElidedLabel
 
@@ -26,6 +26,34 @@ def _label(text, size=12, *, bold=False, elided=False):
     label.setFont(tok.ui_qfont(pixel_size=size, weight=QFont.Weight.DemiBold if bold else QFont.Weight.Normal))
     label.setStyleSheet("background: transparent; border: none;")
     return label
+
+
+class StatusPill(QFrame):
+    """Compact status badge with a centered icon and transparent label faces."""
+
+    def __init__(self, text: str, asset: str, color: str, *, tint: bool = True, parent=None):
+        super().__init__(parent)
+        self.setObjectName("resultStatusPill")
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        background = QColor(color)
+        self.setStyleSheet(
+            "QFrame#resultStatusPill { border: none; border-radius: 8px; "
+            f"background: rgba({background.red()}, {background.green()}, {background.blue()}, 28); }}"
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(7, 4, 7, 4)
+        row.setSpacing(4)
+        self.icon = _label("")
+        self.icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.icon.setFixedSize(14, 14)
+        self.icon.setPixmap(status_pill_pixmap(
+            asset, 12, dpr=self.devicePixelRatioF(), tint=color if tint else None,
+        ))
+        self.label = _label(text, 11, bold=True)
+        self.label.setStyleSheet(f"background: transparent; border: none; color: {color};")
+        row.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.label, 0, Qt.AlignmentFlag.AlignVCenter)
 
 
 def format_render_elapsed(seconds):
@@ -139,22 +167,14 @@ class ExportResultCard(QFrame):
         self.name = _label(job.game_name.strip() or os.path.basename(job.clip_path or "Clip"), 14, bold=True, elided=True)
         title_row.addWidget(icon)
         title_row.addWidget(self.name, 1)
-        self.badge = QFrame()
-        self.badge.setObjectName("exportStatus")
-        badge_row = QHBoxLayout(self.badge)
-        badge_row.setContentsMargins(7, 4, 7, 4)
-        badge_row.setSpacing(4)
-        self.success = self.status == JobStatus.COMPLETED
-        self.failed = self.status == JobStatus.ERROR
-        self._status_color = "#94dc83" if self.success else "#ff9999" if self.failed else "#b0aab8"
-        mark = QLabel()
-        mark.setFixedSize(12, 12)
-        mark.setPixmap(tinted_pixmap("success.png" if self.success else "cancel.png" if self.failed else "info.png",
-                                     self._status_color, 12))
-        self.status_label = _label(status_text or self.status.value.capitalize(), 11, bold=True)
-        badge_row.addWidget(mark)
-        badge_row.addWidget(self.status_label)
-        title_row.addWidget(self.badge)
+        if self.status == JobStatus.COMPLETED:
+            asset, color = "success.png", "#94dc83"
+        elif self.status == JobStatus.ERROR:
+            asset, color = "cancel.png", "#ff9999"
+        else:
+            asset, color = "info.png", "#b0aab8"
+        self.badge = StatusPill(status_text or self.status.value.capitalize(), asset, color, parent=self)
+        title_row.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         text.addLayout(title_row)
         self.preset = _label(format_job_preset(job.settings).replace(" · ", " | "), 13, elided=True)
         text.addWidget(self.preset)
@@ -200,10 +220,6 @@ class ExportResultCard(QFrame):
         for label in (self.date, self.path):
             label.setStyleSheet(f"background: transparent; border: none; color: {tok.TEXT_MUTED};")
         self.range.setStyleSheet("background: transparent; border: none; color: #bda4f0;")
-        color = self._status_color
-        bg = "rgba(91, 164, 75, 28)" if self.success else "rgba(195, 68, 68, 28)" if self.failed else "rgba(130, 120, 150, 28)"
-        self.badge.setStyleSheet(f"QFrame#exportStatus {{background: {bg}; border: none; border-radius: 8px;}}")
-        self.status_label.setStyleSheet(f"background: transparent; border: none; color: {color};")
         if self.error is not None:
             self.error.setStyleSheet("background: transparent; border: none; color: #ff9999;")
         self.preview.update()
