@@ -534,14 +534,17 @@ class SteempegDialog(QDialog):
         try:
             return super().exec()
         finally:
-            # PointingHand on cards/buttons sticks after modal close until move.
-            from PySide6.QtCore import QTimer
-            from steempeg.ui.window_chrome import force_app_cursor_resync
-
             self._reset_modal_widget_cursors()
-            force_app_cursor_resync()
-            QTimer.singleShot(0, force_app_cursor_resync)
-            QTimer.singleShot(50, force_app_cursor_resync)
+            self._resync_cursor_after_modal()
+
+    def _resync_cursor_after_modal(self) -> None:
+        # PointingHand on cards/buttons can stick after modal close until move.
+        from PySide6.QtCore import QTimer
+        from steempeg.ui.window_chrome import force_app_cursor_resync
+
+        force_app_cursor_resync()
+        QTimer.singleShot(0, force_app_cursor_resync)
+        QTimer.singleShot(50, force_app_cursor_resync)
 
     def _reset_modal_widget_cursors(self) -> None:
         from PySide6.QtWidgets import QWidget

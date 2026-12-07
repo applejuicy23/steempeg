@@ -553,6 +553,13 @@ class SettingsDialog(SteempegDialog):
         # the explicit cursors that will be needed when the form opens again.
         self.reset_title_bar_chrome()
 
+    def _resync_cursor_after_modal(self) -> None:
+        title_bar = getattr(self.parentWidget(), "title_bar", None)
+        if title_bar is not None and hasattr(title_bar, "clear_shell_tool_hover"):
+            title_bar.clear_shell_tool_hover()
+        else:
+            super()._resync_cursor_after_modal()
+
     def exec(self):
         owner = self.parentWidget()
         if not sys.platform.startswith("linux") or owner is None:
@@ -582,12 +589,11 @@ class SettingsDialog(SteempegDialog):
             self.raise_()
             self.activateWindow()
 
-    def refresh_before_opening(self) -> None:
+    def refresh_before_opening(self, settings: dict) -> None:
         """Refresh values sourced from live state rather than saved preferences."""
         self._settings_search.clear()
         with QSignalBlocker(self._chk_autostart):
             self._chk_autostart.setChecked(read_autostart_enabled())
-        settings = _load_settings(self._app)
         hidden = load_hide_kofi(settings)
         if hidden != self._hide_kofi:
             self._hide_kofi = hidden
@@ -1093,12 +1099,6 @@ class SettingsDialog(SteempegDialog):
         self._icon_shape_preview_timer.timeout.connect(self._apply_icon_shape_preview)
         self._combo_icon_shape.currentIndexChanged.connect(self._preview_icon_shape)
 
-        v.addWidget(self._section("Library cards"))
-        card_row = QHBoxLayout()
-        card_row.setSpacing(8)
-        card_lbl = QLabel("ClipCard style")
-        card_lbl.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
-        from steempeg.ui.widgets.clip_card_style_guide import (
         v.addWidget(self._section("Library images"))
         quality_row = QHBoxLayout()
         quality_row.setSpacing(8)
@@ -1120,6 +1120,12 @@ class SettingsDialog(SteempegDialog):
             "Existing previews in clip folders are used as-is."
         ))
 
+        v.addWidget(self._section("Library cards"))
+        card_row = QHBoxLayout()
+        card_row.setSpacing(8)
+        card_lbl = QLabel("ClipCard style")
+        card_lbl.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
+        from steempeg.ui.widgets.clip_card_style_guide import (
             ClipCardStyleCombo,
             clip_card_style_help,
         )
@@ -2086,9 +2092,16 @@ class SettingsDialog(SteempegDialog):
 
     def _prepare_geometry_before_map(self) -> None:
         # Re-apply cap + exact parent center on every open (before DWM maps us).
+        self._map_started_at = time.perf_counter()
         self._apply_settings_geometry()
         self.ensurePolished()
         self._center_on_parent()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        started = getattr(self, "_map_started_at", None)
+        if started is not None:
+            self._map_ms = (time.perf_counter() - started) * 1000
 
     def _center_on_parent(self) -> None:
         """Dead-center on the Steempeg main window using the capped map size."""
@@ -3059,6 +3072,7 @@ class SettingsDialog(SteempegDialog):
             apply_dark_combo_popup(combo)
             if index % 4 == 0:
                 yield
+        self._combo_popups_mapped = True
 
         edit_qss = ut.settings_dialog_line_edit_stylesheet()
         for edit in self.findChildren(QLineEdit):
@@ -3172,8 +3186,7 @@ class SettingsDialog(SteempegDialog):
             getattr(self, "_committed_ui_theme", DEFAULT_UI_THEME)
         )
         live = get_ui_theme()
-        combo = normalize_ui_theme(self._combo_ui_theme.currentData())
-        if live == committed and combo == committed:
+        if live == committed:
             return
         logging.info("UI theme cancelled → restored %s", committed)
         self._refresh_ui_theme(committed)
@@ -3196,20 +3209,6 @@ class SettingsDialog(SteempegDialog):
         self._refresh_ui_font_status()
         live = normalize_ui_theme(get_ui_theme())
         self._refresh_ui_theme(live)
-
-    def _restore_ui_font_on_cancel(self) -> None:
-        if not ui_font_preference_supported() or self._combo_ui_font is None:
-            return
-        committed = normalize_ui_font(
-            getattr(self, "_committed_ui_font", UI_FONT_DEFAULT)
-        )
-        combo = normalize_ui_font(self._combo_ui_font.currentData())
-        if combo == committed:
-            return
-        import logging
-
-        logging.info("UI font cancelled → restored %s", committed)
-        self._refresh_ui_font(committed)
 
     def _preview_icon_shape(self, *_args) -> None:
         """Debounced live preview (not persisted until Save)."""
@@ -3551,8 +3550,7 @@ class SettingsDialog(SteempegDialog):
             getattr(self, "_committed_icon_shape", ICON_SHAPE_DEFAULT)
         )
         live = get_icon_shape()
-        combo = normalize_icon_shape(self._combo_icon_shape.currentData())
-        if live == committed and combo == committed:
+        if live == committed:
             return
         set_icon_shape(committed)
         logging.info("Icon shape cancelled → restored %s", committed)
@@ -3568,8 +3566,7 @@ class SettingsDialog(SteempegDialog):
             getattr(self, "_committed_clip_card_style", CARD_STYLE_DEFAULT)
         )
         live = get_clip_card_style()
-        combo = normalize_clip_card_style(self._combo_clip_card_style.currentData())
-        if live == committed and combo == committed:
+        if live == committed:
             return
         set_clip_card_style(committed)
         logging.info("ClipCard style cancelled → restored %s", committed)
@@ -3585,8 +3582,7 @@ class SettingsDialog(SteempegDialog):
             getattr(self, "_committed_shell_sides", DEFAULT_SHELL_SIDE_LAYOUT)
         )
         live = get_shell_side_layout()
-        combo = normalize_shell_side_layout(self._combo_shell_sides.currentData())
-        if live == committed and combo == committed:
+        if live == committed:
             return
         set_shell_side_layout(committed)
         logging.info("Shell side layout cancelled → restored %s", committed)
@@ -3646,8 +3642,7 @@ class SettingsDialog(SteempegDialog):
             getattr(self, "_committed_header_layout", HEADER_LAYOUT_DEFAULT)
         )
         live = get_header_layout()
-        combo = normalize_header_layout(self._combo_header_layout.currentData())
-        if live == committed and combo == committed:
+        if live == committed:
             return
         set_header_layout(committed)
         logging.info("Player header layout cancelled → restored %s", committed)
@@ -3663,8 +3658,7 @@ class SettingsDialog(SteempegDialog):
             getattr(self, "_committed_header_size", PLAYER_HEADER_DEFAULT)
         )
         live = get_player_header_size()
-        combo = normalize_player_header_size(self._combo_header_size.currentData())
-        if live == committed and combo == committed:
+        if live == committed:
             return
         set_player_header_size(committed)
         logging.info("Player header size cancelled → restored %s", committed)
@@ -3680,8 +3674,7 @@ class SettingsDialog(SteempegDialog):
             getattr(self, "_committed_player_layout", PLAYER_LAYOUT_DEFAULT)
         )
         live = get_player_layout()
-        combo = normalize_player_layout(self._combo_player_layout.currentData())
-        if live == committed and combo == committed:
+        if live == committed:
             return
         set_player_layout(committed)
         logging.info("Player layout cancelled → restored %s", committed)
@@ -3697,8 +3690,7 @@ class SettingsDialog(SteempegDialog):
             getattr(self, "_committed_player_outline", PLAYER_OUTLINE_DEFAULT)
         )
         live = get_player_outline()
-        combo = normalize_player_outline(self._combo_player_outline.currentData())
-        if live == committed and combo == committed:
+        if live == committed:
             return
         set_player_outline(committed)
         logging.info("Player outline cancelled → restored %s", committed)
@@ -3714,8 +3706,7 @@ class SettingsDialog(SteempegDialog):
             getattr(self, "_committed_timeline_strip", TIMELINE_STRIP_DEFAULT)
         )
         live = get_timeline_strip_size()
-        combo = normalize_timeline_strip_size(self._combo_timeline_strip.currentData())
-        if live == committed and combo == committed:
+        if live == committed:
             return
         set_timeline_strip_size(committed)
         logging.info("Timeline strip size cancelled → restored %s", committed)
@@ -3735,18 +3726,7 @@ class SettingsDialog(SteempegDialog):
         )
         live_vol = get_volume_boost_ceiling()
         live_spd = get_speed_boost_ceiling()
-        combo_vol = normalize_volume_boost_ceiling(
-            self._combo_volume_ceiling.currentData()
-        )
-        combo_spd = normalize_speed_boost_ceiling(
-            self._combo_speed_ceiling.currentData()
-        )
-        if (
-            live_vol == committed_vol
-            and live_spd == committed_spd
-            and combo_vol == committed_vol
-            and combo_spd == committed_spd
-        ):
+        if live_vol == committed_vol and live_spd == committed_spd:
             return
         set_volume_boost_ceiling(committed_vol)
         set_speed_boost_ceiling(committed_spd)
@@ -3758,6 +3738,7 @@ class SettingsDialog(SteempegDialog):
         self._refresh_player_boost(committed_vol, committed_spd)
 
     def reject(self) -> None:
+        closing_at = time.perf_counter()
         self._stop_visual_preview_timers()
         if self._pane_layout_preview_snapshot is not None:
             from steempeg.ui.pane_layout_editor import restore_geometry
@@ -3765,7 +3746,6 @@ class SettingsDialog(SteempegDialog):
             restore_geometry(self._app, self._pane_layout_preview_snapshot)
             self._pane_layout_preview_snapshot = None
         self._restore_ui_theme_on_cancel()
-        self._restore_ui_font_on_cancel()
         self._restore_icon_shape_on_cancel()
         self._restore_clip_card_style_on_cancel()
         self._restore_shell_sides_on_cancel()
@@ -3779,6 +3759,40 @@ class SettingsDialog(SteempegDialog):
         self._restore_markers_on_strip_on_cancel()
         self._restore_player_boost_on_cancel()
         super().reject()
+        if self._form_has_unsaved_changes():
+            self._discard_form_edits()
+        logging.info("Settings cancel: %.1f ms", (time.perf_counter() - closing_at) * 1000)
+
+    def _discard_form_edits(self) -> None:
+        """Restore the saved field values on the hidden form so it can be reused."""
+        current = self._settings_form_values()
+        for name, saved in self._applied_form_values.items():
+            if current[name] == saved:
+                continue
+            widget = self._apply_controls[name]
+            if isinstance(widget, QComboBox):
+                data, text = saved
+                index = widget.findText(text)
+                if index == -1 or widget.itemData(index) != data:
+                    index = widget.findData(data)
+                widget.setCurrentIndex(index)
+                if index == -1 and widget.isEditable():
+                    widget.setEditText(text)
+            elif widget is self._chk_autostart:
+                # The saved tray field is independent of autostart on Cancel.
+                with QSignalBlocker(widget):
+                    widget.setChecked(saved)
+            elif isinstance(widget, QCheckBox):
+                widget.setChecked(saved)
+            elif isinstance(widget, QSpinBox):
+                with QSignalBlocker(widget):
+                    widget.setValue(saved)
+            else:
+                widget.setText(saved)
+        # Combo signals keep local descriptions current but also arm live previews.
+        self._stop_visual_preview_timers()
+        self._refresh_export_folder_hint()
+        self._update_apply_state()
 
     def _stop_visual_preview_timers(self) -> None:
         for attr in (
@@ -3898,6 +3912,9 @@ class SettingsDialog(SteempegDialog):
         pending[KEY_INTERFACE_SCALE] = normalize_interface_scale(
             self._combo_interface_scale.currentData()
         )
+        pending[KEY_LIBRARY_IMAGE_QUALITY] = normalize_library_image_quality(
+            self._combo_library_image_quality.currentData()
+        )
         pending[KEY_LIVE_INTERFACE_SCALE] = self._chk_live_interface_scale.isChecked()
         if self._chk_native_interface_scale is not None:
             pending[KEY_EXPERIMENTAL_NATIVE_SCALE] = self._chk_native_interface_scale.isChecked()
@@ -3912,9 +3929,6 @@ class SettingsDialog(SteempegDialog):
                 live_theme,
             )
             deferred.append(lambda t=ui_theme: self._refresh_ui_theme(t))
-        pending[KEY_LIBRARY_IMAGE_QUALITY] = normalize_library_image_quality(
-            self._combo_library_image_quality.currentData()
-        )
         elif ui_theme != opened_theme:
             logging.info("UI theme persisted → %s (already live)", ui_theme)
         self._committed_ui_theme = ui_theme
@@ -4467,7 +4481,7 @@ class _SettingsWarmup(QObject):
                 # A partial build may discover additional preference dependencies.
                 if self.snapshot.matches(current):
                     dialog = self.dialog
-                    dialog.refresh_before_opening()
+                    dialog.refresh_before_opening(current)
                     self.dialog = None
                     return dialog
         except Exception:
@@ -4496,6 +4510,7 @@ class _SettingsWarmup(QObject):
             self.snapshot = self.context = None
             return False
         # Match the initial navigation on a fresh open. Do this while hidden.
+        dialog._settings_search.clear()
         tabs = dialog._settings_tabs
         for index in range(tabs.count()):
             tabs.widget(index).verticalScrollBar().setValue(0)
@@ -4513,7 +4528,6 @@ def prepare_settings_at_startup(app, *, between_steps=None) -> None:
 
 def show_settings_dialog(app, *, settings_layout: str | None = None) -> None:
     """Opens Settings modally; Dev passes ``settings_layout`` to preview the other frames."""
-    from steempeg.ui.window_chrome import force_app_cursor_resync
     opened_at = time.perf_counter()
     warmup = None
     if settings_layout is None and isinstance(getattr(app, "ui", None), QWidget):
@@ -4529,8 +4543,9 @@ def show_settings_dialog(app, *, settings_layout: str | None = None) -> None:
             dlg = SettingsDialog(app, parent=getattr(app, "ui", None), settings_layout=settings_layout)
     built_ms = (time.perf_counter() - opened_at) * 1000
     QTimer.singleShot(0, lambda: logging.info(
-        "Settings opening: prepared=%s build_ms=%.1f first_ui_turn_ms=%.1f",
-        prepared, built_ms, (time.perf_counter() - opened_at) * 1000,
+        "Settings opening: prepared=%s build_ms=%.1f map_ms=%.1f first_ui_turn_ms=%.1f",
+        prepared, built_ms, getattr(dlg, "_map_ms", 0.0),
+        (time.perf_counter() - opened_at) * 1000,
     ))
     app._app_settings_dlg = dlg
     app._app_settings_open = True
@@ -4549,14 +4564,11 @@ def show_settings_dialog(app, *, settings_layout: str | None = None) -> None:
             # Console off (Dev mode may still be on): no lavender DeckFocusRing.
             hide_deck_focus_ring(app)
 
-            def _clear_settings_pad_focus(d=dlg, a=app) -> None:
+            def _clear_settings_pad_focus(d=dlg) -> None:
                 try:
-                    hide_deck_focus_ring(a)
-                    d.setFocus(Qt.FocusReason.OtherFocusReason)
                     fw = QApplication.focusWidget()
-                    if fw is not None and d.isAncestorOf(fw):
+                    if fw is d or (fw is not None and d.isAncestorOf(fw)):
                         fw.clearFocus()
-                    d.clearFocus()
                 except RuntimeError:
                     pass
 
@@ -4575,11 +4587,6 @@ def show_settings_dialog(app, *, settings_layout: str | None = None) -> None:
             hide_deck_focus_ring(app)
         except Exception:
             pass
-        tb = getattr(getattr(app, "ui", None), "title_bar", None)
-        if tb is not None and hasattr(tb, "clear_shell_tool_hover"):
-            tb.clear_shell_tool_hover()
-        else:
-            force_app_cursor_resync()
         if warmup is None or not warmup.retain(dlg):
             dlg.deleteLater()
             if warmup is not None:
