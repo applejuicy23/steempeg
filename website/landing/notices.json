@@ -2,9 +2,23 @@
   "notices": [
     {
       "id": "v60-welcome",
-      "versions": ["*"],
+      "versions": ["60", "60.1", "60.2", "60.3"],
       "title": "Welcome to Steempeg v60!",
       "message": "Thanks for installing Steempeg v60! :3"
+    },
+    {
+      "id": "v61-welcome",
+      "versions": ["61"],
+      "title": "Welcome to Steempeg v61!",
+      "message": "Thanks for installing Steempeg v61! :3"
+    },
+    {
+      "id": "v60-update-to-v61",
+      "versions": ["60", "60.1", "60.2", "60.3"],
+      "title": "Steempeg v60 is out of date",
+      "message": "Update to Steempeg v61 and keep a backup so you can restore your current version if needed.",
+      "details": "Open Update Center, select v61, and choose Update & keep backup in the confirmation window.",
+      "action": "update"
     }
   ]
 }
