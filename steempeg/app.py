@@ -6863,6 +6863,7 @@ def main():
     scale_steps = tuple(value for value, _ in INTERFACE_SCALE_LABELS if value)
     if sys.platform == "linux":
         app.native_scale_for_session = args.experimental_native_scale
+    app.startup_interface_scale_percent = startup_scale or 100
     if sys.platform in ("win32", "linux") and (
         args.experimental_native_scale or load_experimental_native_scale(settings)
     ):

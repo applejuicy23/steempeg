@@ -491,12 +491,23 @@ def is_compact_layout(window_width: int, *, widget=None, screen=None) -> bool:
 
 
 def left_panel_min_width(window_width: int, *, widget=None, screen=None) -> int:
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    native = getattr(app, "native_interface_scale", None)
+    percent = (
+        native.scale.percent if native is not None
+        else getattr(app, "startup_interface_scale_percent", 100)
+    )
+    win_w = int(window_width or 0)
+    # Qt has already scaled the logical pixels. Pick the layout density from
+    # the equivalent width at 100%, then let Qt scale the resulting minimum.
+    reference_width = round(win_w * percent / 100)
     ideal = lerp_int(
         MIN_LEFT_PANEL_WIDTH_COMPACT,
         MIN_LEFT_PANEL_WIDTH_COMFORT,
-        shell_layout_scale(window_width, widget=widget, screen=screen),
+        shell_layout_scale(reference_width, widget=widget, screen=screen),
     )
-    win_w = int(window_width or 0)
     if win_w > 0:
         # Hard cap: Clips Manager must not claim more than ~40% of the shell.
         ideal = min(ideal, max(MIN_LEFT_PANEL_WIDTH_COMPACT, int(win_w * 0.40)))
