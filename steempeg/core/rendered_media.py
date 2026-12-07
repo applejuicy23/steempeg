@@ -8,7 +8,9 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
+from steempeg.core.library_image_quality import library_image_quality
 from steempeg.infra.cache import write_text_atomic
 from steempeg.infra.logging import ffmpeg_cli_loglevel
 
@@ -423,31 +425,52 @@ def poster_cache_path(cache_dir: str, file_path: str) -> str:
     key = hashlib.sha256(file_identity(file_path).encode("utf-8")).hexdigest()[:20]
     folder = os.path.join(cache_dir, "rendered_posters")
     os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, f"{key}.jpg")
+    return os.path.join(folder, f"{key}-{library_image_quality().key}.jpg")
+
+
+def find_rendered_poster(file_path: str, cache_dir: str) -> str:
+    """Prefer a preview stored beside the video over a generated cache entry."""
+    stem, _ = os.path.splitext(file_path)
+    for suffix in (".jpg", ".jpeg", ".png", ".webp"):
+        for prefix in (stem, stem + ".thumbnail"):
+            candidate = prefix + suffix
+            if os.path.isfile(candidate):
+                return candidate
+    cached = poster_cache_path(cache_dir, file_path)
+    return cached if os.path.isfile(cached) and os.path.getsize(cached) > 0 else ""
 
 
 def extract_poster_frame(file_path: str, cache_dir: str) -> str:
     """Return a cached JPEG poster for a rendered file, generating via ffmpeg if needed."""
-    out_path = poster_cache_path(cache_dir, file_path)
-    if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
-        return out_path
+    cached = find_rendered_poster(file_path, cache_dir)
+    if cached:
+        return cached
 
+    out_path = poster_cache_path(cache_dir, file_path)
+    fd, partial = tempfile.mkstemp(suffix=".jpg", dir=os.path.dirname(out_path))
+    os.close(fd)
     try:
         subprocess.run(
             [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", ffmpeg_cli_loglevel(),
+                resolve_ffmpeg_exe(), "-nostdin", "-y", "-hide_banner", "-loglevel", ffmpeg_cli_loglevel(),
                 "-ss", "1", "-i", file_path,
-                "-frames:v", "1", "-q:v", "3",
-                out_path,
+                "-frames:v", "1", *library_image_quality().ffmpeg_args(),
+                partial,
             ],
             check=True,
             timeout=30,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        if os.path.isfile(out_path):
+        if os.path.getsize(partial) > 0:
+            os.replace(partial, out_path)
             return out_path
-    except Exception as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         logging.debug("Poster extract failed for %s: %s", file_path, exc)
+    finally:
+        try:
+            os.unlink(partial)
+        except OSError:
+            pass
     return ""
 
 

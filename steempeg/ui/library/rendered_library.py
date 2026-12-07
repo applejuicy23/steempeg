@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from steempeg.infra import cache
+from steempeg.core.games import game_icon_cache_path
 from steempeg.core.rendered_media import (
     extract_poster_frame,
     load_rendered_companion_meta,
@@ -1465,13 +1466,11 @@ class RenderedLibraryMixin:
         return {}
 
     def _game_icon_path_for_rendered(self, app_id: str | None, fallback: str = "") -> str:
-        if fallback and os.path.isfile(fallback):
-            return fallback
         if app_id:
-            cache_icon = os.path.join(self.cache_dir, f"{app_id}.jpg")
+            cache_icon = game_icon_cache_path(self.cache_dir, app_id)
             if os.path.isfile(cache_icon) and os.path.getsize(cache_icon) > 100:
                 return cache_icon
-        return ""
+        return fallback if fallback and os.path.isfile(fallback) else ""
 
     def _library_ui_path(self) -> str:
         return os.path.join(self.cache_dir, "library_ui.json")
@@ -3457,7 +3456,7 @@ class RenderedLibraryMixin:
 
         cache_dir = getattr(self, "cache_dir", None) or ""
         if cache_dir:
-            cache_icon = os.path.join(cache_dir, f"{aid}.jpg")
+            cache_icon = game_icon_cache_path(cache_dir, aid)
             if os.path.isfile(cache_icon) and os.path.getsize(cache_icon) > 100:
                 memo[aid] = cache_icon
                 return cache_icon
@@ -3465,22 +3464,14 @@ class RenderedLibraryMixin:
         try:
             from steempeg.core import games as games_mod
 
+            if cache_dir and games_mod.download_icon(aid, cache_dir, allow_network=False):
+                icon_path = game_icon_cache_path(cache_dir, aid)
+                memo[aid] = icon_path
+                return icon_path
             local = games_mod.find_local_steam_icon(aid)
         except Exception:
             local = None
         if local and os.path.isfile(local):
-            if cache_dir:
-                dest = os.path.join(cache_dir, f"{aid}.jpg")
-                try:
-                    if not os.path.isfile(dest) or os.path.getsize(dest) <= 100:
-                        import shutil
-
-                        shutil.copy2(local, dest)
-                    if os.path.isfile(dest) and os.path.getsize(dest) > 100:
-                        memo[aid] = dest
-                        return dest
-                except OSError:
-                    pass
             memo[aid] = local
             return local
 
@@ -5223,7 +5214,7 @@ class RenderedLibraryMixin:
         if hasattr(self, "game_icons_cache"):
             app_ids.update(str(a) for a in self.game_icons_cache)
         for app_id in app_ids:
-            path = os.path.join(self.cache_dir, f"{app_id}.jpg")
+            path = game_icon_cache_path(self.cache_dir, app_id)
             if os.path.isfile(path) and os.path.getsize(path) > 100:
                 seeded[app_id] = path
         return seeded
@@ -5526,7 +5517,10 @@ class RenderedLibraryMixin:
         if not hasattr(self, "table_rendered"):
             return -1
 
-        icon_path = scanned.icon_path
+        app_id = parse_app_id_from_name(os.path.basename(scanned.full_path))
+        if not app_id and scanned.source_clip_name:
+            app_id = parse_app_id_from_clip_folder(scanned.source_clip_name)
+        icon_path = self._game_icon_path_for_rendered(app_id, scanned.icon_path)
         list_icon = QIcon()
         if icon_path and os.path.isfile(icon_path):
             from steempeg.ui.icon_shape import shaped_game_icon
@@ -5535,9 +5529,6 @@ class RenderedLibraryMixin:
             if not pix.isNull():
                 list_icon = shaped_game_icon(pix)
         if list_icon.isNull() and not scanned.is_unknown:
-            app_id = parse_app_id_from_name(os.path.basename(scanned.full_path))
-            if not app_id and scanned.source_clip_name:
-                app_id = parse_app_id_from_clip_folder(scanned.source_clip_name)
             if app_id:
                 synced = self._seed_rendered_icons_cache()
                 if app_id in synced:
@@ -5568,11 +5559,9 @@ class RenderedLibraryMixin:
         cache_dir = getattr(self, "cache_dir", None)
         if cache_dir and scanned.full_path:
             try:
-                from steempeg.core.rendered_media import poster_cache_path
+                from steempeg.core.rendered_media import find_rendered_poster
 
-                candidate = poster_cache_path(cache_dir, scanned.full_path)
-                if candidate and os.path.isfile(candidate):
-                    thumb_seed = candidate
+                thumb_seed = find_rendered_poster(scanned.full_path, cache_dir)
             except Exception:
                 pass
         name_item.setData(_RENDERED_THUMB_ROLE, thumb_seed)

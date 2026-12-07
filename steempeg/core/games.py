@@ -5,12 +5,15 @@ Pure functions - no Qt, no caching. Network only; callers handle the cache.
 from __future__ import annotations
 
 import glob
+import io
 import os
 import re
-import shutil
+import tempfile
 
 import requests
+from PIL import Image
 
+from steempeg.core.library_image_quality import IMAGE_QUALITIES, library_image_quality
 from steempeg.core.steam_paths import discover_steam_library_roots, get_steam_path
 
 _APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
@@ -19,7 +22,7 @@ _BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                   "AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
 }
-_ICON_HASH_RE = re.compile(r"^[a-fA-F0-9]{32,40}\.jpg$")
+_ICON_HASH_RE = re.compile(r"^[a-fA-F0-9]{32,40}\.(?:jpg|png|ico)$", re.IGNORECASE)
 _ACF_NAME_RE = re.compile(r'"name"\s+"([^"]+)"')
 # Overrides where scraping is unreliable.
 _ICON_OVERRIDES = {
@@ -96,22 +99,32 @@ def fetch_game_name(app_id, timeout=3):
 
 
 
-def find_local_steam_icon(app_id, steam_path=None) -> str | None:
-    """Return a square icon file from the local Steam client cache, if present."""
+def _local_icon_paths(app_id, steam_path=None) -> list[str]:
     app_id = str(app_id)
     base = os.path.join(steam_path or get_steam_path(), "appcache", "librarycache", app_id)
-    if not os.path.isdir(base):
-        return None
+    hashed = [
+        path for path in sorted(glob.glob(os.path.join(base, "*")))
+        if _ICON_HASH_RE.fullmatch(os.path.basename(path)) and os.path.isfile(path)
+    ]
+    return hashed + sorted(glob.glob(os.path.join(base, "*", "logo.png")))
 
-    for path in sorted(glob.glob(os.path.join(base, "*.jpg"))):
-        if _ICON_HASH_RE.match(os.path.basename(path)) and os.path.getsize(path) > 100:
-            return path
 
-    for path in sorted(glob.glob(os.path.join(base, "*", "logo.png"))):
-        if os.path.getsize(path) > 100:
-            return path
+def find_local_steam_icon(app_id, steam_path=None) -> str | None:
+    """Return a bundled local Steam icon, if present."""
+    return next(iter(_local_icon_paths(app_id, steam_path)), None)
 
-    return None
+
+def _profile_icon_path(cache_dir: str, app_id: str, quality: str) -> str:
+    return os.path.join(cache_dir, "game_icons", quality, f"{app_id}.png")
+
+
+def game_icon_cache_path(cache_dir: str, app_id: str, *, fallback: bool = True) -> str:
+    path = _profile_icon_path(cache_dir, app_id, library_image_quality().key)
+    if fallback and not os.path.isfile(path):
+        legacy = os.path.join(cache_dir, f"{app_id}.jpg")
+        if os.path.isfile(legacy):
+            return legacy
+    return path
 
 
 def _cdn_icon_urls(app_id: str, icon_hash: str) -> list[str]:
@@ -123,7 +136,8 @@ def _is_valid_icon_response(resp: requests.Response) -> bool:
     if not resp.ok:
         return False
     content_type = (resp.headers.get("content-type") or "").lower()
-    if "image" not in content_type and not resp.content.startswith(b"\xff\xd8\xff"):
+    signatures = (b"\xff\xd8\xff", b"\x00\x00\x01\x00", b"\x89PNG")
+    if "image" not in content_type and not resp.content.startswith(signatures):
         return False
     return len(resp.content) > 100
 
@@ -140,9 +154,6 @@ def find_icon_urls(app_id, timeout=7) -> list[str]:
         seen.add(url)
         urls.append(url)
 
-    if app_id in _ICON_OVERRIDES:
-        add(_ICON_OVERRIDES[app_id])
-
     try:
         resp = requests.get(
             _STEAMCMD_INFO_URL.format(app_id=app_id),
@@ -151,7 +162,11 @@ def find_icon_urls(app_id, timeout=7) -> list[str]:
         )
         if resp.ok:
             common = resp.json().get("data", {}).get(app_id, {}).get("common", {})
-            # ``clienticon`` is sometimes only published as .ico (404 as .jpg).
+            client_icon = common.get("clienticon")
+            if client_icon and re.fullmatch(r"[a-fA-F0-9]{32,40}", client_icon):
+                add(f"https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/{app_id}/{client_icon}.ico")
+                add(f"https://shared.fastly.steamstatic.com/community_assets/images/apps/{app_id}/{client_icon}.ico")
+            add(_ICON_OVERRIDES.get(app_id))
             for key in ("clienticon", "icon"):
                 icon_hash = common.get(key)
                 if icon_hash:
@@ -160,6 +175,7 @@ def find_icon_urls(app_id, timeout=7) -> list[str]:
     except (requests.RequestException, ValueError, TypeError):
         pass
 
+    add(_ICON_OVERRIDES.get(app_id))
     try:
         resp = requests.get(
             f"https://steamcommunity.com/app/{app_id}",
@@ -180,48 +196,77 @@ def find_icon_urls(app_id, timeout=7) -> list[str]:
     return urls
 
 
-def download_icon(app_id, dest_path, timeout=5, *, prefer_network=False):
-    """Find and download the game icon for `app_id` to `dest_path`.
+def _decode_icon(source) -> Image.Image | None:
+    try:
+        with Image.open(source) as image:
+            if min(image.size) < 8:
+                return None
+            if image.format == "ICO":
+                image = image.ico.getimage(max(image.ico.sizes()))
+            return image.convert("RGBA")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
 
-    Default: local Steam client cache first, then CDN URLs until one returns a
-    real image (community HTML can point at stale 404 hashes).
-    ``prefer_network`` (explicit Refresh) tries the CDN first and retries ids
-    that failed earlier — otherwise a stale local Steam icon is recopied forever.
-    Returns True on success. Pure - no Qt.
 
-    After a hard failure for an app_id, later calls in this process skip the
-    network (so one dead Kuro/Wuthering Waves fetch doesn't hammer every clip).
-    """
+def download_icon(app_id, cache_dir, timeout=5, *, prefer_network=False, allow_network=True):
+    """Cache the best available square Steam icon without enlarging its source."""
     app_id = str(app_id)
-    if prefer_network:
-        _FAILED_ICON_DOWNLOADS.discard(app_id)
-    elif app_id in _FAILED_ICON_DOWNLOADS:
+    if not app_id.isdigit():
         return False
 
-    def _copy_local() -> bool:
-        local = find_local_steam_icon(app_id)
-        if not local:
-            return False
-        try:
-            shutil.copy2(local, dest_path)
-            return True
-        except OSError:
-            return False
+    quality = library_image_quality()
+    edge = quality.icon_edge
+    dest_path = game_icon_cache_path(cache_dir, app_id, fallback=False)
+    candidates = _local_icon_paths(app_id)
+    candidates.extend(_profile_icon_path(cache_dir, app_id, key) for key in IMAGE_QUALITIES)
+    candidates.append(os.path.join(cache_dir, f"{app_id}.jpg"))
+    best = None
+    for path in candidates:
+        icon = _decode_icon(path)
+        if icon is not None and (best is None or min(icon.size) > min(best.size)):
+            best = icon
 
-    if not prefer_network and _copy_local():
-        return True
-
-    for url in find_icon_urls(app_id, timeout=timeout):
-        try:
-            resp = requests.get(url, headers=_BROWSER_HEADERS, timeout=timeout)
+    if prefer_network:
+        _FAILED_ICON_DOWNLOADS.discard(app_id)
+    needs_network = prefer_network or best is None or min(best.size) < edge
+    if allow_network and needs_network and app_id not in _FAILED_ICON_DOWNLOADS:
+        for url in find_icon_urls(app_id, timeout=timeout):
+            try:
+                resp = requests.get(url, headers=_BROWSER_HEADERS, timeout=timeout)
+            except requests.RequestException:
+                continue
             if not _is_valid_icon_response(resp):
                 continue
-            with open(dest_path, "wb") as handle:
-                handle.write(resp.content)
-            return True
-        except (requests.RequestException, OSError):
-            continue
-    if prefer_network and _copy_local():
+            icon = _decode_icon(io.BytesIO(resp.content))
+            if icon is not None and (best is None or min(icon.size) >= min(best.size)):
+                best = icon
+                if min(best.size) >= edge:
+                    break
+        if best is None:
+            _FAILED_ICON_DOWNLOADS.add(app_id)
+            return False
+
+    if best is None:
+        return False
+    # Match the centre crop used by game icon shapes, and preserve transparency.
+    width, height = best.size
+    side = min(width, height)
+    left, top = (width - side) // 2, (height - side) // 2
+    best = best.crop((left, top, left + side, top + side))
+    best.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+    temp_path = None
+    try:
+        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(dest_path), delete=False) as handle:
+            temp_path = handle.name
+            best.save(handle, format="PNG")
+        os.replace(temp_path, dest_path)
         return True
-    _FAILED_ICON_DOWNLOADS.add(app_id)
-    return False
+    except OSError:
+        return False
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass

@@ -9,6 +9,7 @@ _log = logging.getLogger(__name__)
 
 # Preview / poster / remux leftovers — never touch settings.json / games.json.
 _MEDIA_CACHE_SUBDIRS: tuple[str, ...] = (
+    "game_icons",
     "clip_posters",
     "rendered_posters",
     "mpd_playback",
@@ -73,12 +74,16 @@ def purge_clip_media_cache(cache_dir: str | None, clip_path: str | None) -> None
     if not cache_dir or not clip_path:
         return
     try:
-        from steempeg.core.clip_thumbnails import clip_poster_cache_path
+        from steempeg.core.clip_thumbnails import clip_poster_cache_path, clip_poster_cache_path_nostat
+        from steempeg.core.library_image_quality import IMAGE_QUALITIES
 
-        poster = clip_poster_cache_path(cache_dir, clip_path)
-        if poster and os.path.isfile(poster):
-            os.remove(poster)
-            _log.info("Purged clip poster cache: %s", os.path.basename(poster))
+        for cache_path in (clip_poster_cache_path, clip_poster_cache_path_nostat):
+            stem = cache_path(cache_dir, clip_path).rsplit("-", 1)[0]
+            for suffix in ("", *(f"-{key}" for key in IMAGE_QUALITIES)):
+                poster = stem + suffix + ".jpg"
+                if os.path.isfile(poster):
+                    os.remove(poster)
+                    _log.info("Purged clip poster cache: %s", os.path.basename(poster))
     except Exception as exc:
         _log.debug("clip poster purge skipped: %s", exc)
 

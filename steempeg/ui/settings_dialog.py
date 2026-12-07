@@ -31,6 +31,9 @@ from PySide6.QtWidgets import (
 
 from steempeg.ui.icon_assets import eye_off_icon, load_icon, load_pixmap, title_bar_info_pixmap
 from steempeg.ui.icon_utils import app_window_icon
+from steempeg.core.library_image_quality import (
+    KEY_LIBRARY_IMAGE_QUALITY, LIBRARY_IMAGE_QUALITY_LABELS, normalize_library_image_quality,
+)
 from steempeg.ui.pro_appearance import (
     DEFAULT_PRO_ACCENT,
     KEY_PRO_ACCENT_COLOR,
@@ -1096,6 +1099,27 @@ class SettingsDialog(SteempegDialog):
         card_lbl = QLabel("ClipCard style")
         card_lbl.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
         from steempeg.ui.widgets.clip_card_style_guide import (
+        v.addWidget(self._section("Library images"))
+        quality_row = QHBoxLayout()
+        quality_row.setSpacing(8)
+        quality_label = QLabel("Image quality")
+        quality_label.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
+        self._combo_library_image_quality = QComboBox()
+        for value, label in LIBRARY_IMAGE_QUALITY_LABELS:
+            self._combo_library_image_quality.addItem(label, value)
+        quality = normalize_library_image_quality(settings.get(KEY_LIBRARY_IMAGE_QUALITY))
+        self._combo_library_image_quality.setCurrentIndex(
+            self._combo_library_image_quality.findData(quality)
+        )
+        quality_label.setBuddy(self._combo_library_image_quality)
+        quality_row.addWidget(quality_label)
+        quality_row.addWidget(self._combo_library_image_quality, 1)
+        v.addLayout(quality_row)
+        v.addWidget(self._hint(
+            "Applies after restart to game icons and generated video previews. "
+            "Existing previews in clip folders are used as-is."
+        ))
+
             ClipCardStyleCombo,
             clip_card_style_help,
         )
@@ -3888,6 +3912,9 @@ class SettingsDialog(SteempegDialog):
                 live_theme,
             )
             deferred.append(lambda t=ui_theme: self._refresh_ui_theme(t))
+        pending[KEY_LIBRARY_IMAGE_QUALITY] = normalize_library_image_quality(
+            self._combo_library_image_quality.currentData()
+        )
         elif ui_theme != opened_theme:
             logging.info("UI theme persisted → %s (already live)", ui_theme)
         self._committed_ui_theme = ui_theme

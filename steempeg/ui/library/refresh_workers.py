@@ -120,10 +120,11 @@ class SteamIconsRefreshWorker(QThread):
     finished_icons = Signal(object)  # {"updated": int, "total": int, "app_ids": [...]}
     failed = Signal(str)
 
-    def __init__(self, app_ids: List[str], cache_dir: str, parent=None):
+    def __init__(self, app_ids: List[str], cache_dir: str, parent=None, *, prefer_network: bool = True):
         super().__init__(parent)
         self._app_ids = list(app_ids)
         self._cache_dir = cache_dir
+        self._prefer_network = prefer_network
 
     def run(self) -> None:
         try:
@@ -132,13 +133,7 @@ class SteamIconsRefreshWorker(QThread):
             for i, app_id in enumerate(self._app_ids):
                 if self.isInterruptionRequested():
                     break
-                icon_path = os.path.join(self._cache_dir, f"{app_id}.jpg")
-                try:
-                    if os.path.isfile(icon_path):
-                        os.remove(icon_path)
-                except OSError:
-                    pass
-                if games.download_icon(app_id, icon_path, prefer_network=True):
+                if games.download_icon(app_id, self._cache_dir, prefer_network=self._prefer_network):
                     updated += 1
                 self.progress.emit(i + 1, total)
             self.finished_icons.emit(

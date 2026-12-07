@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from steempeg.core.dash import health as dash_health
+from steempeg.core.games import game_icon_cache_path
 from steempeg.infra import cache as json_cache
 from steempeg.infra.locale_time import format_clip_date, format_clip_time
 from steempeg.library.scan import (
@@ -296,7 +297,7 @@ def _lightweight_row_from_path(
             rec_type = "Unknown"
         raw_name = game_names_cache.get(app_id) or f"Unknown Game ({app_id})"
         game_name = f"   {raw_name}"
-        icon_disk_path = os.path.join(cache_dir, f"{app_id}.jpg")
+        icon_disk_path = game_icon_cache_path(cache_dir, app_id)
         if not (os.path.isfile(icon_disk_path) and os.path.getsize(icon_disk_path) > 100):
             icon_disk_path = ""
         use_unknown_icon = False

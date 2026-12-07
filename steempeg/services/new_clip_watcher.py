@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
 from steempeg.core.dash.discovery import find_mpd_paths, parse_duration_seconds
+from steempeg.core.games import game_icon_cache_path
 
 _log = logging.getLogger(__name__)
 
@@ -136,7 +137,7 @@ def describe_new_clip(
 
     icon_path = ""
     if app_id:
-        cached_icon = os.path.join(cache_dir, f"{app_id}.jpg") if cache_dir else ""
+        cached_icon = game_icon_cache_path(cache_dir, app_id) if cache_dir else ""
         if cached_icon and os.path.isfile(cached_icon):
             icon_path = cached_icon
         else:

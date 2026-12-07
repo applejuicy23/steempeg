@@ -6857,6 +6857,9 @@ def main():
     settings = read_json(os.path.join(get_save_directory(), "cache", "settings.json"))
     if not isinstance(settings, dict):
         settings = {}
+    from steempeg.core.library_image_quality import KEY_LIBRARY_IMAGE_QUALITY, set_library_image_quality
+
+    set_library_image_quality(settings.get(KEY_LIBRARY_IMAGE_QUALITY))
     startup_scale = normalize_interface_scale(settings.get(KEY_INTERFACE_SCALE))
     with qt_interface_scale(startup_scale):
         app = QApplication(sys.argv)

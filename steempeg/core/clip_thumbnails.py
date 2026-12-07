@@ -11,6 +11,7 @@ import time
 from threading import Event
 
 from steempeg.core.dash import discovery, repair
+from steempeg.core.library_image_quality import library_image_quality
 from steempeg.core.rendered_media import resolve_ffmpeg_exe
 from steempeg.infra.logging import ffmpeg_cli_loglevel
 
@@ -95,7 +96,7 @@ def probe_clip_poster_cache(cache_dir: str, clip_path: str) -> str:
         key = hashlib.sha256(
             _clip_folder_identity(clip_path).encode("utf-8")
         ).hexdigest()[:20]
-        candidates.append(os.path.join(folder, f"{key}.jpg"))
+        candidates.append(os.path.join(folder, f"{key}-{library_image_quality().key}.jpg"))
     except OSError:
         pass
     for candidate in candidates:
@@ -132,7 +133,7 @@ def clip_poster_cache_path(cache_dir: str, clip_path: str) -> str:
     key = hashlib.sha256(_clip_folder_identity(clip_path).encode("utf-8")).hexdigest()[:20]
     folder = os.path.join(cache_dir, "clip_posters")
     os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, f"{key}.jpg")
+    return os.path.join(folder, f"{key}-{library_image_quality().key}.jpg")
 
 
 def clip_poster_cache_path_nostat(cache_dir: str, clip_path: str) -> str:
@@ -144,7 +145,7 @@ def clip_poster_cache_path_nostat(cache_dir: str, clip_path: str) -> str:
     norm = os.path.normcase(os.path.normpath(clip_path or ""))
     key = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:20]
     folder = os.path.join(cache_dir, "clip_posters")
-    return os.path.join(folder, f"{key}.jpg")
+    return os.path.join(folder, f"{key}-{library_image_quality().key}.jpg")
 
 
 def _find_poster_mpd(clip_path: str) -> str:
@@ -199,7 +200,7 @@ def extract_clip_poster_frame(
             ]
             if cancelled is not None:
                 command.extend(("-threads", "1"))
-            command.extend(("-i", mpd_path, "-frames:v", "1", "-q:v", "3", partial))
+            command.extend(("-i", mpd_path, "-frames:v", "1", *library_image_quality().ffmpeg_args(), partial))
             try:
                 if cancelled is None:
                     subprocess.run(command, check=True, timeout=25, creationflags=_NO_WINDOW)

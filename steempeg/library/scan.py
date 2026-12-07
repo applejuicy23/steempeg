@@ -477,15 +477,18 @@ def _resolve_icon_path(
     if icons_cache is not None and app_id in icons_cache:
         return icons_cache[app_id]
 
-    icon_path = os.path.join(cache_dir, f"{app_id}.jpg")
+    icon_path = games.game_icon_cache_path(cache_dir, app_id, fallback=not allow_download)
     if os.path.isfile(icon_path) and os.path.getsize(icon_path) > 100:
         if icons_cache is not None:
             icons_cache[app_id] = icon_path
         return icon_path
-    if allow_download and games.download_icon(app_id, icon_path):
-        if icons_cache is not None:
-            icons_cache[app_id] = icon_path
-        return icon_path
+    if allow_download:
+        games.download_icon(app_id, cache_dir)
+        icon_path = games.game_icon_cache_path(cache_dir, app_id)
+        if os.path.isfile(icon_path):
+            if icons_cache is not None:
+                icons_cache[app_id] = icon_path
+            return icon_path
     if icons_cache is not None:
         icons_cache[app_id] = ""
     return ""

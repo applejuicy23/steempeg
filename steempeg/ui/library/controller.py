@@ -580,7 +580,7 @@ class LibraryMixin:
 
     def _steam_icon_is_cached(self, app_id: str) -> bool:
         """True when this game's icon file is already a real image."""
-        path = os.path.join(self.cache_dir, f"{app_id}.jpg")
+        path = games.game_icon_cache_path(self.cache_dir, app_id, fallback=False)
         try:
             return os.path.isfile(path) and os.path.getsize(path) > 100
         except OSError:
@@ -593,15 +593,15 @@ class LibraryMixin:
             return False
         return not name.startswith("Unknown Game")
 
-    def _start_startup_steam_meta_refresh(self) -> None:
-        """Full launch: fill Steam icons and names the clip scan did not already cache.
+    def _start_startup_steam_meta_refresh(self, *, icons_only: bool = False) -> None:
+        """Fill missing Steam artwork and, on Full launch, missing names.
 
         Refresh ▾ still re-downloads everything. Startup only asks Steam for
         app ids whose icon file or name is missing, so a second pass does not
         repeat work the scan just finished.
         """
         if self._refresh_menu_busy():
-            QTimer.singleShot(500, self._start_startup_steam_meta_refresh)
+            QTimer.singleShot(500, lambda: self._start_startup_steam_meta_refresh(icons_only=icons_only))
             return
         app_ids = sorted(self._collect_library_app_ids())
         if not app_ids:
@@ -610,7 +610,7 @@ class LibraryMixin:
             )
             return
         icon_ids = [app_id for app_id in app_ids if not self._steam_icon_is_cached(app_id)]
-        name_ids = [app_id for app_id in app_ids if not self._steam_name_is_known(app_id)]
+        name_ids = [] if icons_only else [app_id for app_id in app_ids if not self._steam_name_is_known(app_id)]
         self._startup_steam_name_ids = name_ids
         if not icon_ids and not name_ids:
             logging.info("Startup Full: game icons and names already cached")
@@ -703,7 +703,7 @@ class LibraryMixin:
             stage="icons",
         )
 
-        worker = SteamIconsRefreshWorker(ids, self.cache_dir, self.ui)
+        worker = SteamIconsRefreshWorker(ids, self.cache_dir, self.ui, prefer_network=not quiet)
         self._steam_icons_worker = worker
         worker.progress.connect(self._on_steam_icons_progress)
         worker.finished_icons.connect(self._on_steam_icons_finished)
@@ -726,6 +726,8 @@ class LibraryMixin:
         self._steam_refresh_chain_names = False
         updated = int(payload.get("updated") or 0)
         total = int(payload.get("total") or 0)
+        for app_id in payload.get("app_ids") or ():
+            self.game_icons_cache.pop(str(app_id), None)
 
         # Patch table + live cards — full grid rebuild froze the shell.
         path_to_app: dict[str, str] = {}
@@ -765,7 +767,7 @@ class LibraryMixin:
                     card = grid.itemWidget(gitem)
                     if not isinstance(card, ClipCard) or not hasattr(card, "set_game_icon"):
                         continue
-                    icon_path = os.path.join(self.cache_dir, f"{app_id}.jpg")
+                    icon_path = games.game_icon_cache_path(self.cache_dir, app_id)
                     card.set_game_icon(icon_path)
             finally:
                 grid.setUpdatesEnabled(True)
@@ -3522,7 +3524,7 @@ class LibraryMixin:
             return
         needs_name = is_unresolved_game_name(info.game_name, app_id)
         cache_dir = getattr(self, "cache_dir", "") or ""
-        cached_icon = os.path.join(cache_dir, f"{app_id}.jpg") if cache_dir else ""
+        cached_icon = games.game_icon_cache_path(cache_dir, app_id) if cache_dir else ""
         needs_icon = not (info.icon_path and os.path.isfile(info.icon_path))
         if cached_icon and os.path.isfile(cached_icon):
             needs_icon = False
@@ -4883,7 +4885,7 @@ class LibraryMixin:
                     badge_text = prefix
 
             if not icon_path and len(parts) >= 2 and parts[1].isdigit():
-                icon_path = os.path.join(self.cache_dir, f"{parts[1]}.jpg")
+                icon_path = games.game_icon_cache_path(self.cache_dir, parts[1])
 
             # Progressive / Skip: disk thumbs only — never ffmpeg-generate here.
             progressive = bool(getattr(self, "_clips_progressive_active", False))
@@ -4896,7 +4898,8 @@ class LibraryMixin:
                 # The first shelf can display existing previews before ShowWindow.
                 if thumb_image is None and not self.ui.isVisible():
                     thumb_image = read_progressive_poster(
-                        resolve_clip_thumbnail_ui_safe(str(clip_path), self.cache_dir)
+                        resolve_clip_thumbnail_ui_safe(str(clip_path), self.cache_dir),
+                        self.ui.devicePixelRatioF(),
                     )
                     posters.remember(key, thumb_image)
             elif getattr(self, "_clips_eager_cards_pending", False):
@@ -5751,6 +5754,8 @@ class LibraryMixin:
             self._startup_refresh_steam_meta = False
             # List is up; icons then names follow on background workers.
             QTimer.singleShot(0, self._start_startup_steam_meta_refresh)
+        elif not quiet_append or snapshot_restore:
+            QTimer.singleShot(0, lambda: self._start_startup_steam_meta_refresh(icons_only=True))
 
         QTimer.singleShot(0, self._sync_library_scrollbars)
         if (
@@ -7673,7 +7678,7 @@ class LibraryMixin:
                 clip_path = item.data(Qt.UserRole + 1)
                 app_id = self._app_id_for_clip_path(clip_path)
                 icon_path = (
-                    os.path.join(self.cache_dir, f"{app_id}.jpg") if app_id else ""
+                    games.game_icon_cache_path(self.cache_dir, app_id) if app_id else ""
                 )
                 _reshape_card(self.grid_clips.itemWidget(item), icon_path)
 
@@ -7825,7 +7830,7 @@ class LibraryMixin:
         if clip_path:
             parts = os.path.basename(str(clip_path)).split("_")
             if len(parts) >= 2 and parts[1].isdigit():
-                cache_icon = os.path.join(self.cache_dir, f"{parts[1]}.jpg")
+                cache_icon = games.game_icon_cache_path(self.cache_dir, parts[1])
                 if os.path.isfile(cache_icon):
                     self.current_game_icon = cache_icon
                     return cache_icon
@@ -7865,7 +7870,7 @@ class LibraryMixin:
             card = self.grid_clips.itemWidget(item)
             if card is None or not hasattr(card, "icon_label"):
                 continue
-            icon_path = os.path.join(self.cache_dir, f"{app_id}.jpg")
+            icon_path = games.game_icon_cache_path(self.cache_dir, app_id)
             if os.path.isfile(icon_path):
                 pixmap = QPixmap(icon_path)
                 if not pixmap.isNull():
@@ -7905,12 +7910,11 @@ class LibraryMixin:
         cached = self.game_icons_cache.get(app_id)
         if cached is not None and not cached.isNull():
             return cached
-        if app_id in getattr(games, "_FAILED_ICON_DOWNLOADS", ()):
-            return QIcon()
-        icon_path = os.path.join(self.cache_dir, f"{app_id}.jpg")
+        icon_path = games.game_icon_cache_path(self.cache_dir, app_id)
         if not os.path.isfile(icon_path) or os.path.getsize(icon_path) <= 100:
-            if not allow_download or not games.download_icon(app_id, icon_path):
+            if not allow_download or not games.download_icon(app_id, self.cache_dir):
                 return QIcon()
+            icon_path = games.game_icon_cache_path(self.cache_dir, app_id)
         icon = self._icon_from_disk(icon_path, app_id)
         if icon.isNull():
             self.game_icons_cache.pop(app_id, None)

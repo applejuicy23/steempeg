@@ -19,14 +19,14 @@ from steempeg.core.clip_thumbnails import (
 from steempeg.ui.library.card_sizes import CARD_SIZE_BIG, CARD_SIZE_SMALL, card_size_spec
 
 
-def read_progressive_poster(path: str) -> QImage:
+def read_progressive_poster(path: str, dpr: float = 1.0) -> QImage:
     """Decode once at a size that covers all three ClipCard crops."""
     if not path:
         return QImage()
     big = card_size_spec(CARD_SIZE_BIG)
     small = card_size_spec(CARD_SIZE_SMALL)
     height = (big.thumb_w * small.thumb_h + small.thumb_w - 1) // small.thumb_w
-    bounds = QSize(big.thumb_w, height)
+    bounds = QSize(round(big.thumb_w * dpr), round(height * dpr))
     reader = QImageReader(path)
     source = reader.size()
     if source.isValid() and not source.isEmpty():
@@ -64,7 +64,7 @@ class _ReadProgressivePoster(QRunnable):
                         path, owner.cache_dir, cancelled=self._cancelled,
                     )
                 if not self._cancelled.is_set():
-                    image = read_progressive_poster(thumb)
+                    image = read_progressive_poster(thumb, owner.dpr)
         except OSError:
             pass
         # The application may have shut down while FFmpeg was running.
@@ -84,6 +84,7 @@ class ProgressivePosters(QObject):
     def __init__(self, cache_dir: str, parent=None):
         super().__init__(parent)
         self.cache_dir = cache_dir
+        self.dpr = parent.devicePixelRatioF() if parent is not None else 1.0
         self._generation = 0
         self._images: OrderedDict[str, QImage] = OrderedDict()
         self._image_bytes = 0

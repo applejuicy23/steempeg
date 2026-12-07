@@ -166,15 +166,15 @@ def game_icon_path_for_clip(cache_dir: str, clip_path: str) -> str:
     folder = os.path.basename(clip_path)
     parts = folder.split("_")
     if len(parts) >= 2 and parts[1].isdigit():
-        return os.path.join(cache_dir, f"{parts[1]}.jpg")
+        from steempeg.core.games import game_icon_cache_path
+
+        return game_icon_cache_path(cache_dir, parts[1])
     return ""
 
 
 def resolve_job_game_icon_path(cache_dir: str, job: RenderJob) -> str:
-    """Best on-disk game icon for a queue job (persisted path, then clip app id)."""
+    """Best on-disk game icon for a queue job, preferring the active quality."""
     stored = (getattr(job, "game_icon_path", "") or "").strip()
-    if stored and os.path.isfile(stored):
-        return stored
     clip_path = getattr(job, "clip_path", "") or ""
     if clip_path:
         derived = game_icon_path_for_clip(cache_dir, clip_path)

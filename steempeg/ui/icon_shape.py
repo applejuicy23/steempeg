@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPixmap
+from steempeg.ui.icon_utils import primary_device_pixel_ratio
 
 KEY_GAME_ICON_SHAPE = "game_icon_shape"
 
@@ -67,16 +68,20 @@ def shaped_game_icon_pixmap(
     source: QPixmap,
     size: int,
     shape: str | None = None,
+    *,
+    dpr: float | None = None,
 ) -> QPixmap:
     """Return a transparent ``size×size`` pixmap clipped to ``shape``.
 
     Always square — callers must place it in a square ``QLabel`` (see
     ``icon_utils.apply_square_icon``). Cover-crop keeps aspect; never stretch.
     """
-    edge = max(1, int(size))
+    dpr = primary_device_pixel_ratio() if dpr is None else dpr
+    edge = max(1, round(size * dpr))
     if source is None or source.isNull() or size <= 0:
         out = QPixmap(edge, edge)
         out.fill(Qt.GlobalColor.transparent)
+        out.setDevicePixelRatio(dpr)
         return out
 
     mode = normalize_icon_shape(shape if shape is not None else _current_shape)
@@ -95,6 +100,7 @@ def shaped_game_icon_pixmap(
 
     if mode == ICON_SHAPE_SQUARE:
         if cropped.width() == edge and cropped.height() == edge:
+            cropped.setDevicePixelRatio(dpr)
             return cropped
         square = QPixmap(edge, edge)
         square.fill(Qt.GlobalColor.transparent)
@@ -102,6 +108,7 @@ def shaped_game_icon_pixmap(
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         p.drawPixmap(0, 0, cropped)
         p.end()
+        square.setDevicePixelRatio(dpr)
         return square
 
     result = QPixmap(edge, edge)
@@ -118,6 +125,7 @@ def shaped_game_icon_pixmap(
     painter.setClipPath(clip)
     painter.drawPixmap(0, 0, cropped)
     painter.end()
+    result.setDevicePixelRatio(dpr)
     return result
 
 
@@ -127,6 +135,7 @@ def shaped_game_icon(source: QPixmap, shape: str | None = None) -> QIcon:
     if source is None or source.isNull():
         return icon
     mode = normalize_icon_shape(shape if shape is not None else _current_shape)
-    for sz in _ICON_SIZES:
-        icon.addPixmap(shaped_game_icon_pixmap(source, sz, mode))
+    for dpr in {1.0, primary_device_pixel_ratio()}:
+        for sz in _ICON_SIZES:
+            icon.addPixmap(shaped_game_icon_pixmap(source, sz, mode, dpr=dpr))
     return icon

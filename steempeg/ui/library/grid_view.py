@@ -163,10 +163,13 @@ def _clip_pixmap_to_corners(
     """QLabel ignores stylesheet border-radius on pixmaps — bake the clip."""
     if source.isNull():
         return source
-    cropped = _cover_crop_pixmap(source, w, h)
+    dpr = source.devicePixelRatio()
+    pixel_w, pixel_h = round(w * dpr), round(h * dpr)
+    cropped = _cover_crop_pixmap(source, pixel_w, pixel_h)
     if tl <= 0 and tr <= 0 and br <= 0 and bl <= 0:
         return cropped
-    out = qtg.QPixmap(w, h)
+    out = qtg.QPixmap(pixel_w, pixel_h)
+    out.setDevicePixelRatio(dpr)
     out.fill(qtc.Qt.GlobalColor.transparent)
     path = _asymmetric_round_rect(float(w), float(h), tl, tr, br, bl)
     painter = qtg.QPainter(out)
@@ -274,12 +277,7 @@ class ClipCard(qtw.QWidget):
             pixmap = (qtg.QPixmap.fromImage(thumb_image) if thumb_image is not None
                       else qtg.QPixmap(thumb_path))
             if not pixmap.isNull():
-                scaled_thumb = pixmap.scaled(
-                    tw, th,
-                    qtc.Qt.KeepAspectRatioByExpanding,
-                    qtc.Qt.SmoothTransformation,
-                )
-                self._thumb_raw = scaled_thumb
+                self._thumb_raw = self._scaled_thumbnail(pixmap)
 
         icon_px = self._spec.icon_px
         self.icon_label = qtw.QLabel(self.thumb_label)
@@ -911,15 +909,21 @@ class ClipCard(qtw.QWidget):
         if pixmap.isNull():
             return
         reveal = animate and not self.has_thumbnail()
-        self._thumb_raw = pixmap.scaled(
-            self._tw, self._th, qtc.Qt.KeepAspectRatioByExpanding,
-            qtc.Qt.SmoothTransformation,
-        )
+        self._thumb_raw = self._scaled_thumbnail(pixmap)
         self._refresh_clipped_thumb()
         if reveal:
             self.reveal_thumbnail(delay_ms)
         self._dim_no_preview = False
         self._sync_unavailable_dim()
+
+    def _scaled_thumbnail(self, pixmap: qtg.QPixmap) -> qtg.QPixmap:
+        dpr = self.devicePixelRatioF()
+        scaled = pixmap.scaled(
+            round(self._tw * dpr), round(self._th * dpr),
+            qtc.Qt.KeepAspectRatioByExpanding, qtc.Qt.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(dpr)
+        return scaled
 
     def enterEvent(self, event) -> None:
         self._hovered = True

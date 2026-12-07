@@ -84,15 +84,13 @@ def _icon_path_for_rendered(
     fallback: str,
     icons_cache: Dict[str, str],
 ) -> str:
-    if fallback and os.path.isfile(fallback):
-        return fallback
     if app_id:
         cached = _resolve_icon_path(
             str(app_id), cache_dir, icons_cache, allow_download=False
         )
         if cached:
             return cached
-    return ""
+    return fallback if fallback and os.path.isfile(fallback) else ""
 
 
 def scan_single_rendered_file(

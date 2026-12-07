@@ -152,15 +152,15 @@ class NewClipIdentityWorker(QThread):
 
     def run(self) -> None:
         """Ask Steam for the display name and write the icon into the cache."""
-        from steempeg.core.games import download_icon, fetch_game_name
+        from steempeg.core.games import download_icon, fetch_game_name, game_icon_cache_path
         from steempeg.infra.tls_ca import ensure_tls_ca_bundle
 
         ensure_tls_ca_bundle()
         name = fetch_game_name(self._app_id) if self._need_name else ""
         icon = ""
-        dest = os.path.join(self._cache_dir, f"{self._app_id}.jpg") if self._cache_dir else ""
+        dest = game_icon_cache_path(self._cache_dir, self._app_id, fallback=False) if self._cache_dir else ""
         if dest and self._need_icon and not os.path.isfile(dest):
-            if download_icon(self._app_id, dest):
+            if download_icon(self._app_id, self._cache_dir):
                 icon = dest
         elif dest and os.path.isfile(dest):
             icon = dest

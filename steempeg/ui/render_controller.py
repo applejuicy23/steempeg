@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from steempeg.core import capabilities
+from steempeg.core.games import game_icon_cache_path
 from steempeg.infra.paths import is_frozen_build
 from steempeg.infra.render_priority import load_render_priority
 from steempeg.ui.design_tokens import ACCENT_PRIMARY
@@ -1864,7 +1865,7 @@ class RenderMixin:
         if not path and clip_path:
             parts = os.path.basename(str(clip_path)).split("_")
             if len(parts) >= 2 and parts[1].isdigit():
-                path = os.path.join(self.cache_dir, f"{parts[1]}.jpg")
+                path = game_icon_cache_path(self.cache_dir, parts[1])
         if not path:
             path = getattr(self, "current_game_icon", "") or ""
         unknown = get_resource_path("unknown_icon.png")
@@ -3720,7 +3721,7 @@ class RenderMixin:
         parts = clip_folder_name.split("_")
         if not settings_only:
             if len(parts) >= 2 and parts[1].isdigit():
-                self.current_game_icon = os.path.join(self.cache_dir, f"{parts[1]}.jpg")
+                self.current_game_icon = game_icon_cache_path(self.cache_dir, parts[1])
             else:
                 self.current_game_icon = ""
 
