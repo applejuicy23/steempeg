@@ -16,7 +16,7 @@ from __future__ import annotations
 from steempeg.ui import design_tokens as tok
 import re
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractSpinBox,
@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtGui import QFont, QGuiApplication, QIcon
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPainterPath, QPen
 from shiboken6 import isValid
 
 from steempeg.ui.ui_density import COMFORT
@@ -53,6 +53,44 @@ from steempeg.ui.widgets.elided_label import ElidedLabel
 from steempeg.ui.widgets.gradient_slider import GradientSlider
 from steempeg.ui.widgets.toggle_switch import ToggleSwitch
 from steempeg.ui.widgets.preset_apply_button import PresetApplyButton
+
+
+class RenderSettingsFrame(QWidget):
+    """Paint the sidebar and selected page within one continuous outline."""
+
+    def paintEvent(self, event):  # noqa: N802
+        bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        if bounds.isEmpty():
+            return
+        palette = ut.active_palette()
+        radius = min(tok.RADIUS_NEO_PANEL, bounds.width() / 2, bounds.height() / 2)
+        outline = QPainterPath()
+        outline.addRoundedRect(bounds, radius, radius)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillPath(outline, QColor(palette.bg_card))
+
+        page = self.layout().itemAt(1)
+        if page is not None and not page.isEmpty():
+            left = page.geometry().left() + 0.5
+            right, top, bottom = bounds.right(), bounds.top(), bounds.bottom()
+            radius = min(radius, (right - left) / 2)
+            if radius > 0:
+                # The rounded inner edge joins the outer border at both ends.
+                seam = QPainterPath()
+                seam.moveTo(left + radius, top)
+                seam.quadTo(left, top, left, top + radius)
+                seam.lineTo(left, bottom - radius)
+                seam.quadTo(left, bottom, left + radius, bottom)
+                page_face = QPainterPath(seam)
+                page_face.lineTo(right, bottom)
+                page_face.lineTo(right, top)
+                page_face.closeSubpath()
+                painter.fillPath(page_face.intersected(outline), QColor(ut.neo_settings_panel_background()))
+                painter.strokePath(seam, QPen(QColor(palette.border_card)))
+
+        painter.strokePath(outline, QPen(QColor(palette.border_card)))
+
 
 def _font_css() -> str:
     return "font-family: " + tok.FONT_APP + ";"

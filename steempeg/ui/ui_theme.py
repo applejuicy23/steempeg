@@ -818,13 +818,11 @@ def dash_secondary_button_stylesheet(
     """
 
 
-def neo_wrapper_stylesheet() -> str:
-    p = _active
-    radius = int(round(tok.RADIUS_NEO_PANEL))
-    return (
-        f"QWidget#neo_wrapper {{ background-color: {p.bg_card}; "
-        f"border-radius: {radius}px; border: 1px solid {p.border_card}; }}"
-    )
+def neo_settings_panel_background() -> str:
+    from PySide6.QtGui import QColor
+
+    base = QColor(_active.bg_settings_panel)
+    return QColor(*(round(channel * 0.975 + 255 * 0.025) for channel in base.getRgb()[:3])).name()
 
 
 def neo_nav_pill_stylesheet() -> str:
@@ -849,24 +847,15 @@ def neo_nav_pill_stylesheet() -> str:
 
 
 def neo_settings_scroll_stylesheet() -> str:
-    p = _active
-    radius = int(round(tok.RADIUS_NEO_PANEL))
-    bg = p.bg_settings_panel
+    bg = neo_settings_panel_background()
+    # Keep the opaque viewport inside the frame's rounded corners.
     return f"""
         QScrollArea#neo_settings_scroll {{
-            background-color: {bg};
+            background: transparent;
             border: none;
-            border-top-left-radius: {radius}px;
-            border-bottom-left-radius: {radius}px;
-            border-top-right-radius: 0px;
-            border-bottom-right-radius: 0px;
-            border-left: 1px solid {p.border_card};
+            padding: 7px;
         }}
         QScrollArea#neo_settings_scroll > QWidget {{
-            background-color: {bg};
-            border: none;
-        }}
-        QWidget#qt_scrollarea_viewport {{
             background-color: {bg};
             border: none;
         }}
@@ -875,7 +864,7 @@ def neo_settings_scroll_stylesheet() -> str:
 
 def neo_settings_tabs_stylesheet(extra: str = "") -> str:
     p = _active
-    bg = p.bg_settings_panel
+    bg = neo_settings_panel_background()
     btn = f"""
         QPushButton {{
             background-color: {p.settings_btn_bg}; color: #ffffff;
@@ -897,8 +886,7 @@ def neo_settings_tabs_stylesheet(extra: str = "") -> str:
 
 
 def neo_tab_page_stylesheet(object_name: str) -> str:
-    p = _active
-    return f"QWidget#{object_name} {{ background-color: {p.bg_settings_panel}; border: none; }}"
+    return f"QWidget#{object_name} {{ background-color: {neo_settings_panel_background()}; border: none; }}"
 
 
 def player_footer_stylesheet(*, force_outline: bool | None = None) -> str:

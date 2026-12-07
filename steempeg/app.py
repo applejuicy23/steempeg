@@ -1199,14 +1199,10 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         # "Hide" Arch-Shaped Insert Button
         if hasattr(self.ui, 'settings_tabs'):
             from PySide6.QtWidgets import QPushButton, QWidget, QHBoxLayout, QVBoxLayout, QFrame, QScrollArea, QSizePolicy
-            from PySide6.QtCore import QObject, QEvent
+            from steempeg.ui import ui_theme as ut
+            from steempeg.ui.render_panel import RenderSettingsFrame
 
-            # Hierarchy: nav/card face (BG_CARD) → curved divider → settings (BG_SETTINGS_PANEL).
-            _neo_card = tok.BG_CARD
-            _neo_settings = tok.BG_SETTINGS_PANEL
-            _neo_border = tok.BORDER_CARD
-            _neo_radius = float(tok.RADIUS_NEO_PANEL)
-            _neo_r_px = int(round(_neo_radius))
+            _neo_settings = ut.neo_settings_panel_background()
             
             # 1. Hide the old tab bar
             self.ui.settings_tabs.tabBar().hide()
@@ -1241,28 +1237,20 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             # Parent immediately. A parentless card is its own «Steempeg» window
             # for the whole neo build, which runs under the launch splash.
             neo_parent = parent_widget if parent_widget is not None else self.ui
-            self.neo_wrapper = QWidget(neo_parent)
+            self.neo_wrapper = RenderSettingsFrame(neo_parent)
             self.neo_wrapper.setObjectName("neo_wrapper")
-            self.neo_wrapper.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            self.neo_wrapper.setStyleSheet(
-                f"QWidget#neo_wrapper {{ background-color: {_neo_card}; "
-                f"border-radius: {_neo_r_px}px; border: 1px solid {_neo_border}; }}"
-            )
             
             neo_layout = QHBoxLayout(self.neo_wrapper)
             neo_layout.setContentsMargins(0, 0, 0, 0)
             neo_layout.setSpacing(0)
             
-            # 3. Neo-nav rail — icons stay; no heavy slab fill / rect border (divider is
-            # the curved left edge of the settings host against this card face).
+            # 3. Neo-nav rail.
             sidebar_frame = QFrame()
             self._neo_sidebar = sidebar_frame
             sidebar_frame.setObjectName("neo_sidebar")
             sidebar_frame.setFixedWidth(220)
             sidebar_frame.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
-            sidebar_frame.setStyleSheet(
-                "QFrame#neo_sidebar { background: transparent; border: none; }"
-            )
+            sidebar_frame.setStyleSheet("QFrame#neo_sidebar { background: transparent; border: none; }")
             sidebar_layout = QVBoxLayout(sidebar_frame)
             self._neo_sidebar_layout = sidebar_layout
             sidebar_layout.setAlignment(Qt.AlignTop)
@@ -1329,28 +1317,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             self.right_scroll.setFrameShape(QFrame.Shape.NoFrame)
             self.right_scroll.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
-            # Left radii only (= divider curve). Right edge stays square so the opaque
-            # settings fill reaches the card edge; neo_wrapper's outer mask clips TR/BR.
-            # (Rounding the host's right corners here re-opens the light card bleed.)
-            self.right_scroll.setStyleSheet(f"""
-                QScrollArea#neo_settings_scroll {{
-                    background-color: {_neo_settings};
-                    border: none;
-                    border-top-left-radius: {_neo_r_px}px;
-                    border-bottom-left-radius: {_neo_r_px}px;
-                    border-top-right-radius: 0px;
-                    border-bottom-right-radius: 0px;
-                    border-left: 1px solid {_neo_border};
-                }}
-                QScrollArea#neo_settings_scroll > QWidget {{
-                    background-color: {_neo_settings};
-                    border: none;
-                }}
-                QWidget#qt_scrollarea_viewport {{
-                    background-color: {_neo_settings};
-                    border: none;
-                }}
-            """)
+            self.right_scroll.setStyleSheet(ut.neo_settings_scroll_stylesheet())
             from steempeg.ui.widgets.vertical_scrollbar import (
                 ensure_steempg_vertical_scrollbar,
                 settings_scrollbar_chrome,
@@ -1398,70 +1365,6 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             # Place tabs in the scroll area. Unseal first — setWidget shows it.
             _unseal_offscreen(self.ui.settings_tabs)
             self.right_scroll.setWidget(self.ui.settings_tabs)
-            
-            # --- SAFE MASK (QRegion), applied after the resize settles ---
-            # Outer card mask on neo_wrapper clips all four corners (same radius as
-            # stylesheet). Settings host mask rounds LEFT corners only — the nav↔
-            # content curve — while keeping the right edge rectangular so the TR/BR
-            # fill stays opaque. A full 4-corner mask on right_scroll used to punch
-            # holes that let the lighter card face bleed through as 1px crumbs.
-            # Debounced: setMask on every resize reclips/repaints the subtree.
-            #
-            # Linux/XWayland+NVIDIA: skip entirely. Even a debounced setMask next to
-            # an embedded mpv wid= surface shears the shell when the right splitter
-            # grows the player into the queue (ghost chrome / black bands).
-            if sys.platform == "win32":
-                from PySide6.QtCore import QRectF
-                from PySide6.QtGui import QPainterPath, QRegion
-
-                class _DebouncedRegionMask(QObject):
-                    def __init__(self, target, radius: float, *, left_only: bool = False):
-                        super().__init__(target)
-                        self._target = target
-                        self._radius = float(radius)
-                        self._left_only = bool(left_only)
-                        self._timer = QTimer(self)
-                        self._timer.setSingleShot(True)
-                        self._timer.timeout.connect(self._apply_mask)
-
-                    def eventFilter(self, obj, event):
-                        if event.type() == QEvent.Type.Resize:
-                            self._timer.start(60)
-                        return False
-
-                    def _apply_mask(self):
-                        obj = self._target
-                        if obj is None or obj.width() <= 0 or obj.height() <= 0:
-                            return
-                        try:
-                            w = float(obj.width())
-                            h = float(obj.height())
-                            r = min(self._radius, w * 0.5, h * 0.5)
-                            path = QPainterPath()
-                            if self._left_only:
-                                # Square right edge; arc only TL / BL (divider curve).
-                                path.moveTo(w, 0.0)
-                                path.lineTo(w, h)
-                                path.lineTo(r, h)
-                                path.arcTo(QRectF(0.0, h - 2.0 * r, 2.0 * r, 2.0 * r), 270.0, -90.0)
-                                path.lineTo(0.0, r)
-                                path.arcTo(QRectF(0.0, 0.0, 2.0 * r, 2.0 * r), 180.0, -90.0)
-                                path.closeSubpath()
-                            else:
-                                # Exact bounds — inset masks leave 1px parent crumbs at TR/BR.
-                                path.addRoundedRect(QRectF(0.0, 0.0, w, h), r, r)
-                            obj.setMask(QRegion(path.toFillPolygon().toPolygon()))
-                        except Exception:
-                            pass
-
-                self.corner_mask = _DebouncedRegionMask(
-                    self.right_scroll, _neo_radius, left_only=True
-                )
-                self.right_scroll.installEventFilter(self.corner_mask)
-                self._neo_wrapper_mask = _DebouncedRegionMask(
-                    self.neo_wrapper, _neo_radius, left_only=False
-                )
-                self.neo_wrapper.installEventFilter(self._neo_wrapper_mask)
             
             neo_layout.addWidget(self.right_scroll)
             
@@ -4223,11 +4126,9 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 pass
             self._clip_info_popup = None
 
-        p = ut.active_palette()
-
         neo = getattr(self, "neo_wrapper", None)
         if neo is not None:
-            _theme_style(neo, ut.neo_wrapper_stylesheet())
+            neo.update()
 
         scroll = getattr(self, "right_scroll", None)
         if scroll is not None:
@@ -4244,7 +4145,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             if vp is not None:
                 vp.setAutoFillBackground(True)
                 pal = vp.palette()
-                qc = QColor(p.bg_settings_panel)
+                qc = QColor(ut.neo_settings_panel_background())
                 for group in (
                     QPalette.ColorGroup.Active,
                     QPalette.ColorGroup.Inactive,
@@ -4269,7 +4170,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 else:
                     _theme_style(
                         page,
-                        f"background-color: {p.bg_settings_panel}; border: none;"
+                        f"background-color: {ut.neo_settings_panel_background()}; border: none;"
                     )
 
         for btn in getattr(self, "neo_nav_buttons", []) or []:
