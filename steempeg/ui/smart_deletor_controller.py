@@ -42,6 +42,8 @@ class SmartDeletorController(QObject):
         self._run_kinds: dict[str, str] = {}
         self._deleted: list[tuple[str, str]] = []
         self._failed: list[str] = []
+        # norm_path -> (dir_mtime, size_bytes) so repeated Find skips unchanged clips.
+        self._clip_size_cache: dict[str, tuple[float, int]] = {}
 
     def attach(self, panel) -> None:
         self._panel = panel
@@ -122,6 +124,15 @@ class SmartDeletorController(QObject):
             dur_item = table.item(row, 3)
             type_item = table.item(row, 1)
             recorded = clip_folder_recorded_at(path)
+            cached_size = 0
+            cached_entry = self._clip_size_cache.get(_norm(path))
+            if cached_entry is not None:
+                try:
+                    mtime = os.stat(path).st_mtime
+                    if cached_entry[0] == mtime and cached_entry[1] > 0:
+                        cached_size = cached_entry[1]
+                except OSError:
+                    pass
             out.append(
                 DeleteCandidate(
                     path=path,
@@ -129,6 +140,7 @@ class SmartDeletorController(QObject):
                     title=item.text().strip(),
                     type_label=type_item.text().strip() if type_item else "",
                     game=item.text().strip(),
+                    size_bytes=cached_size,
                     duration_sec=parse_duration_text(dur_item.text()) if dur_item else None,
                     health=(
                         "cured"
@@ -248,6 +260,14 @@ class SmartDeletorController(QObject):
 
         cache_dir = getattr(self._app, "cache_dir", None)
         for cand in results:
+            if cand.kind == KIND_CLIP and cand.size_bytes > 0:
+                try:
+                    self._clip_size_cache[_norm(cand.path)] = (
+                        os.stat(cand.path).st_mtime,
+                        int(cand.size_bytes),
+                    )
+                except OSError:
+                    pass
             if cand.kind == KIND_CLIP and not cand.icon_path and cache_dir:
                 cand.icon_path = game_icon_path_for_clip(cache_dir, cand.path)
         for cand in results[:_THUMB_RESOLVE_CAP]:
@@ -322,6 +342,8 @@ class SmartDeletorController(QObject):
         kind = self._run_kinds.get(_norm(path), KIND_CLIP)
         if ok:
             self._deleted.append((path, kind))
+            if kind == KIND_CLIP:
+                self._clip_size_cache.pop(_norm(path), None)
         else:
             self._failed.append(path)
         done = len(self._deleted) + len(self._failed)

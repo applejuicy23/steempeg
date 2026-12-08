@@ -111,16 +111,26 @@ def candidate_matches(c: DeleteCandidate, rules: DeleteRules, *, now: float | No
 
 
 def folder_size_bytes(path: str) -> int:
+    """Return total byte size of a file or directory tree using ``os.scandir``."""
     total = 0
     try:
         if os.path.isfile(path):
             return os.path.getsize(path)
-        for root, _dirs, files in os.walk(path):
-            for name in files:
-                try:
-                    total += os.path.getsize(os.path.join(root, name))
-                except OSError:
-                    pass
+        stack = [path]
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        try:
+                            if entry.is_file(follow_symlinks=False):
+                                total += entry.stat(follow_symlinks=False).st_size
+                            elif entry.is_dir(follow_symlinks=False):
+                                stack.append(entry.path)
+                        except OSError:
+                            pass
+            except OSError:
+                pass
     except OSError:
         pass
     return total
