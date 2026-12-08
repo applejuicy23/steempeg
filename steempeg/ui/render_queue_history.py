@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
 from steempeg.infra.paths import reveal_in_file_manager
 from steempeg.render.queue import JobStatus
 from steempeg.render.queue_history import RenderBatchRecord, parse_history_job
-from steempeg.ui.icon_assets import load_icon
+from steempeg.ui.icon_assets import load_icon, load_pixmap
+from steempeg.ui.icon_utils import apply_square_icon
 from steempeg.ui import design_tokens as tok
 from steempeg.ui.queue_card_shared import _FONT
 from steempeg.ui.render_result_widgets import ExportResultCard
@@ -113,8 +114,7 @@ class RenderQueueHistoryDialog(SteempegDialog):
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
         title_icon = QLabel()
-        title_icon.setFixedSize(24, 24)
-        title_icon.setPixmap(load_icon("history.png", 22).pixmap(22, 22))
+        apply_square_icon(title_icon, load_pixmap("history.png", 22), 22)
         title_icon.setStyleSheet("background: transparent; border: none;")
         title = QLabel("Render History")
         title.setStyleSheet(tok.STYLE_PANEL_TITLE)

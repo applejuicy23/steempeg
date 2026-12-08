@@ -599,7 +599,8 @@ class _TitleBarIconButton(QPushButton):
         self.style().drawControl(QStyle.ControlElement.CE_PushButton, option, painter, self)
         if not icon.isNull():
             mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
-            pixmap = icon.pixmap(option.iconSize, self.devicePixelRatioF(), mode)
+            sample_dpr = max(2.0, float(self.devicePixelRatioF() or 1.0))
+            pixmap = icon.pixmap(option.iconSize, sample_dpr, mode)
             center = QRectF(self.rect()).center() + self._glyph_offset
             target = QRectF(0, 0, option.iconSize.width(), option.iconSize.height())
             target.moveCenter(center)

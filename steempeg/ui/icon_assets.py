@@ -18,24 +18,51 @@ _ARROW_ROTATIONS = {
 
 
 _LOADED_PIXMAP_CACHE: dict[tuple[str, int, float], QPixmap] = {}
+# Downscaled <=256px master per asset so multi-size requests (14px / 12px) don't re-decode 5000px PNGs.
+_SOURCE_PIXMAP_CACHE: dict[str, QPixmap] = {}
+_SOURCE_MASTER_MAX_PX = 256
 
 
-def load_pixmap(name: str, size: int = 16, *, dpr: float = 1.0) -> QPixmap:
+def load_pixmap(name: str, size: int = 16, *, dpr: float | None = None) -> QPixmap:
     """Load a bundled asset into a transparent ``size×size`` pixmap (never stretched).
 
     Results are cached per name and size: some masters are ~800px PNGs and
     decoding them per row made Update Center take seconds to open.
     """
-    cache_key = (name, int(size), dpr)
+    if dpr is None:
+        from steempeg.ui.icon_utils import primary_device_pixel_ratio
+
+        eff_dpr = max(2.0, primary_device_pixel_ratio())
+    else:
+        eff_dpr = max(1.0, float(dpr))
+
+    cache_key = (name, int(size), eff_dpr)
     hit = _LOADED_PIXMAP_CACHE.get(cache_key)
     if hit is not None:
         return QPixmap(hit)
-    pix = QPixmap(get_resource_path(name))
-    if pix.isNull():
-        return QPixmap()
+    phys_px = int(round(max(1, int(size)) * eff_dpr))
+    if phys_px <= _SOURCE_MASTER_MAX_PX:
+        pix = _SOURCE_PIXMAP_CACHE.get(name)
+        if pix is None:
+            raw = QPixmap(get_resource_path(name))
+            if raw.isNull():
+                return QPixmap()
+            if max(raw.width(), raw.height()) > _SOURCE_MASTER_MAX_PX:
+                raw = raw.scaled(
+                    _SOURCE_MASTER_MAX_PX,
+                    _SOURCE_MASTER_MAX_PX,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            _SOURCE_PIXMAP_CACHE[name] = raw
+            pix = raw
+    else:
+        pix = QPixmap(get_resource_path(name))
+        if pix.isNull():
+            return QPixmap()
     from steempeg.ui.icon_utils import square_fit_pixmap
 
-    fitted = square_fit_pixmap(pix, size, dpr=dpr)
+    fitted = square_fit_pixmap(pix, size, dpr=eff_dpr)
     _LOADED_PIXMAP_CACHE[cache_key] = fitted
     return QPixmap(fitted)
 
@@ -53,9 +80,9 @@ def _icon_from_pixmap(pix: QPixmap) -> QIcon:
 
 
 def _multires_icon(pixmap_at_dpr) -> QIcon:
-    """Provide high-resolution samples so Qt can downsample at fractional DPI."""
+    """Provide high-resolution samples so Qt downsamples crisply at fractional DPI."""
     icon = QIcon()
-    for dpr in (1.0, 2.0, 3.0):
+    for dpr in (2.0, 3.0):
         pixmap = pixmap_at_dpr(dpr)
         if not pixmap.isNull():
             for mode in (QIcon.Mode.Normal, QIcon.Mode.Disabled, QIcon.Mode.Active, QIcon.Mode.Selected):
@@ -64,7 +91,7 @@ def _multires_icon(pixmap_at_dpr) -> QIcon:
 
 
 def load_icon(name: str, size: int = 16) -> QIcon:
-    return _icon_from_pixmap(load_pixmap(name, size))
+    return _multires_icon(lambda dpr: load_pixmap(name, size, dpr=dpr))
 
 
 @lru_cache(maxsize=8)
