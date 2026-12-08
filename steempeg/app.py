@@ -64,7 +64,7 @@ bootstrap_libmpv()
 import mpv
 
 from PySide6.QtCore import Qt, QTimer, QSize, QObject
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 from PySide6.QtWidgets import QHeaderView, QAbstractItemView
 from PySide6.QtGui import QIcon
 
@@ -250,6 +250,74 @@ QSlider#slider_timeline::handle:horizontal:hover {
     background: #1a9fff;
 }
 """
+
+
+class _ClipInfoBannerWidget(QWidget):
+    """Rounded top hero banner with a bottom gradient melt into the popup plate."""
+
+    def __init__(self, pixmap, fade_bg: str, height: int = 112, parent=None) -> None:
+        super().__init__(parent)
+        self._pixmap = pixmap
+        self._fade_bg = fade_bg
+        self.setFixedHeight(height)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, _event) -> None:
+        if self._pixmap is None or self._pixmap.isNull():
+            return
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath
+
+        w = float(self.width())
+        h = float(self.height())
+        if w <= 1.0 or h <= 1.0:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        # Clip top corners to sit flush inside the 8px rounded 1px-bordered host.
+        r = 7.0
+        path = QPainterPath()
+        path.moveTo(0.0, h)
+        path.lineTo(0.0, r)
+        path.quadTo(0.0, 0.0, r, 0.0)
+        path.lineTo(w - r, 0.0)
+        path.quadTo(w, 0.0, w, r)
+        path.lineTo(w, h)
+        path.closeSubpath()
+        painter.setClipPath(path)
+
+        dpr = self.devicePixelRatioF() or 1.0
+        target_w = max(1, int(round(w * dpr)))
+        target_h = max(1, int(round(h * dpr)))
+        scaled = self._pixmap.scaled(
+            target_w,
+            target_h,
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(dpr)
+        sx = (scaled.width() / dpr - w) * 0.5
+        sy = max(0.0, (scaled.height() / dpr - h) * 0.35)
+        painter.drawPixmap(
+            QRectF(-sx, -sy, scaled.width() / dpr, scaled.height() / dpr),
+            scaled,
+            QRectF(scaled.rect()),
+        )
+
+        grad = QLinearGradient(0.0, h * 0.45, 0.0, h)
+        top_c = QColor(self._fade_bg)
+        top_c.setAlpha(0)
+        mid_c = QColor(self._fade_bg)
+        mid_c.setAlpha(135)
+        bot_c = QColor(self._fade_bg)
+        bot_c.setAlpha(255)
+        grad.setColorAt(0.0, top_c)
+        grad.setColorAt(0.6, mid_c)
+        grad.setColorAt(1.0, bot_c)
+        painter.fillRect(QRectF(0.0, h * 0.45, w, h * 0.55), grad)
 
 
 class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, PlayerMixin, LibraryMixin, RenderMixin, SettingsMixin, UpdaterMixin, QObject):
@@ -3511,6 +3579,39 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
         return "\n".join(lines) if lines else "No clip selected"
 
+    def _resolve_clip_info_app_id(self, lines: list[str]) -> str:
+        """Best-effort Steam AppID for the clip shown in Clip info."""
+        candidates: list[str] = []
+        for attr in ("current_clip_path", "_preview_clip_path"):
+            val = getattr(self, attr, None)
+            if val:
+                candidates.append(str(val))
+        if hasattr(self, "_current_header_clip_path"):
+            try:
+                hdr = self._current_header_clip_path()
+                if hdr:
+                    candidates.append(str(hdr))
+            except Exception:
+                pass
+        in_src = False
+        for ln in lines:
+            if in_src:
+                candidates.append(ln.strip())
+            elif ln.strip() == "Source:":
+                in_src = True
+
+        for path in candidates:
+            parts = os.path.basename(path).split("_")
+            if len(parts) >= 2 and parts[1].isdigit():
+                return parts[1]
+
+        icon_path = getattr(self, "current_game_icon", "") or ""
+        if icon_path:
+            stem = os.path.splitext(os.path.basename(str(icon_path)))[0]
+            if stem.isdigit():
+                return stem
+        return ""
+
     def show_player_header_clip_info_popup(self) -> None:
         """Lightweight popup with quick clip params, anchored under the playinfo chip."""
         from PySide6.QtCore import QPoint
@@ -3554,17 +3655,44 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         menu.setObjectName("clipInfoPopup")
         menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         menu.setStyleSheet(ut.clip_info_popup_stylesheet())
-        _, _, info_value_fg, info_muted_fg = ut.clip_info_popup_colors()
+        info_bg, _, info_value_fg, info_muted_fg = ut.clip_info_popup_colors()
+        raw_lines = [ln for ln in text.split("\n") if ln.strip()]
+
+        from steempeg.core import games
+
+        banner_pix = QPixmap()
+        app_id = self._resolve_clip_info_app_id(raw_lines)
+        if app_id:
+            cache_dir = getattr(self, "cache_dir", "") or ""
+            banner_path = games.game_banner_cache_path(cache_dir, app_id) if cache_dir else ""
+            if not banner_path or not os.path.isfile(banner_path):
+                banner_path = games.find_local_steam_banner(app_id) or ""
+            if banner_path and os.path.isfile(banner_path):
+                banner_pix = QPixmap(banner_path)
 
         host = QWidget()
         host.setObjectName("clipInfoPopupHost")
         host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         host.setStyleSheet(ut.clip_info_popup_host_stylesheet())
         host.setMinimumWidth(348)
-        lay = QVBoxLayout(host)
-        lay.setContentsMargins(14, 12, 14, 12)
+        outer_lay = QVBoxLayout(host)
+        outer_lay.setContentsMargins(1, 1, 1, 1)
+        outer_lay.setSpacing(0)
+
+        has_banner = not banner_pix.isNull()
+        if has_banner:
+            outer_lay.addWidget(_ClipInfoBannerWidget(banner_pix, info_bg, height=112, parent=host))
+
+        body = QWidget(host)
+        body.setStyleSheet("background: transparent; border: none;")
+        lay = QVBoxLayout(body)
+        if has_banner:
+            lay.setContentsMargins(13, 8, 13, 11)
+        else:
+            lay.setContentsMargins(13, 11, 13, 11)
         # Same rhythm as Original preset warning: 8px between title and body.
         lay.setSpacing(8)
+        outer_lay.addWidget(body)
 
         from steempeg.ui.player_header_layout import (
             player_header_font_px,
