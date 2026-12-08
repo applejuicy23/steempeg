@@ -12,6 +12,9 @@ class ImageQuality:
     poster_width: int
     poster_height: int
     jpeg_quality: int
+    banner_width: int = 960
+    banner_height: int = 310
+    banner_jpeg_quality: int = 92
 
     def ffmpeg_args(self) -> list[str]:
         scale = (
@@ -22,9 +25,9 @@ class ImageQuality:
 
 
 IMAGE_QUALITIES = {
-    "high": ImageQuality("high", 256, 960, 540, 2),
-    "medium": ImageQuality("medium", 96, 640, 360, 4),
-    "low": ImageQuality("low", 32, 320, 180, 7),
+    "high": ImageQuality("high", 256, 960, 540, 2, banner_width=960, banner_height=310, banner_jpeg_quality=92),
+    "medium": ImageQuality("medium", 96, 640, 360, 4, banner_width=640, banner_height=207, banner_jpeg_quality=85),
+    "low": ImageQuality("low", 32, 320, 180, 7, banner_width=384, banner_height=124, banner_jpeg_quality=78),
 }
 _active_quality = IMAGE_QUALITIES["high"]
 

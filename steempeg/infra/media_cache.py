@@ -10,6 +10,7 @@ _log = logging.getLogger(__name__)
 # Preview / poster / remux leftovers — never touch settings.json / games.json.
 _MEDIA_CACHE_SUBDIRS: tuple[str, ...] = (
     "game_icons",
+    "game_banners",
     "clip_posters",
     "rendered_posters",
     "mpd_playback",

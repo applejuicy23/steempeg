@@ -1116,7 +1116,7 @@ class SettingsDialog(SteempegDialog):
         quality_row.addWidget(self._combo_library_image_quality, 1)
         v.addLayout(quality_row)
         v.addWidget(self._hint(
-            "Applies after restart to game icons and generated video previews. "
+            "Applies after restart to game icons, banners, and generated video previews. "
             "Existing previews in clip folders are used as-is."
         ))
 
