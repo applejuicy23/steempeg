@@ -46,6 +46,12 @@ def load_timeline_marker_pixmap(path: str) -> QPixmap | None:
     )
 
 
+_ALPHA_LUT = bytes(
+    0 if a <= 20 else (min(255, int(28 + a * 1.2)) if a < 180 else a)
+    for a in range(256)
+)
+
+
 def _harden_tint_alpha(src: QPixmap) -> QPixmap:
     """Mildly boost soft anti-aliased edges so recolor keeps a readable silhouette.
 
@@ -54,20 +60,21 @@ def _harden_tint_alpha(src: QPixmap) -> QPixmap:
     """
     from PySide6.QtGui import QImage
 
-    img = src.toImage().convertToFormat(QImage.Format.Format_ARGB32).copy()
+    img = src.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
     w, h = img.width(), img.height()
-    for y in range(h):
-        for x in range(w):
-            c = img.pixelColor(x, y)
-            a = c.alpha()
-            if a <= 20:
-                c.setAlpha(0)
-            elif a < 180:
-                c.setAlpha(min(255, int(28 + a * 1.2)))
-            else:
-                continue
-            img.setPixelColor(x, y, c)
-    out = QPixmap.fromImage(img)
+    if w <= 0 or h <= 0:
+        return QPixmap(src)
+    bpl = img.bytesPerLine()
+    buf = bytearray(bytes(img.constBits())[: h * bpl])
+    if bpl == w * 4:
+        buf[3::4] = bytes(buf[3::4]).translate(_ALPHA_LUT)
+    else:
+        for y in range(h):
+            start = y * bpl + 3
+            end = y * bpl + w * 4
+            buf[start:end:4] = bytes(buf[start:end:4]).translate(_ALPHA_LUT)
+    out_img = QImage(bytes(buf), w, h, bpl, QImage.Format.Format_RGBA8888).copy()
+    out = QPixmap.fromImage(out_img)
     out.setDevicePixelRatio(src.devicePixelRatio())
     return out
 
