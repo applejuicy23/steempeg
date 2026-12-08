@@ -61,6 +61,7 @@ from steempeg.ui.library.scan_worker import LibraryScanWorker
 from steempeg.ui.library.refresh_workers import (
     ClipDurationBackfillWorker,
     ClipHealthRecheckWorker,
+    SteamBannersRefreshWorker,
     SteamIconsRefreshWorker,
     SteamNamesRefreshWorker,
     SteamRecordingRootsWorker,
@@ -506,6 +507,7 @@ class LibraryMixin:
             if mode == "clips":
                 menu.addSeparator()
                 action_icons = menu.addAction("🖼️  Refresh game icons from Steam…")
+                action_banners = menu.addAction("🏞️  Refresh game banners from Steam…")
                 action_names = menu.addAction("🏷️  Refresh game names from Steam…")
                 menu.addSeparator()
                 action_health = menu.addAction("🩺  Re-check clip health (ffprobe)…")
@@ -513,6 +515,10 @@ class LibraryMixin:
                 action_icons.setToolTip(
                     "Re-downloads icons for games in your library. Uses the Steam CDN — "
                     "run only when icons look wrong."
+                )
+                action_banners.setToolTip(
+                    "Re-downloads game hero banners from Steam for Clip info. "
+                    "Uses the Steam CDN."
                 )
                 action_names.setToolTip(
                     "Re-fetches display names from the Steam store API. Uses network — "
@@ -523,6 +529,7 @@ class LibraryMixin:
                     "Does not rescan folders."
                 )
                 action_icons.triggered.connect(self.refresh_steam_icons)
+                action_banners.triggered.connect(self.refresh_steam_banners)
                 action_names.triggered.connect(self.refresh_steam_names)
                 action_health.triggered.connect(self.recheck_clip_health)
             elif mode == "rendered":
@@ -570,6 +577,7 @@ class LibraryMixin:
         for attr in (
             "_health_recheck_worker",
             "_steam_icons_worker",
+            "_steam_banners_worker",
             "_steam_names_worker",
             "_screenshot_names_worker",
         ):
@@ -586,6 +594,14 @@ class LibraryMixin:
         except OSError:
             return False
 
+    def _steam_banner_is_cached(self, app_id: str) -> bool:
+        """True when this game's banner file is already a real image."""
+        path = games.game_banner_cache_path(self.cache_dir, app_id, fallback=False)
+        try:
+            return os.path.isfile(path) and os.path.getsize(path) > 100
+        except OSError:
+            return False
+
     def _steam_name_is_known(self, app_id: str) -> bool:
         """True when the name cache already has a real title for this app id."""
         name = str((getattr(self, "game_names_cache", None) or {}).get(str(app_id)) or "").strip()
@@ -594,11 +610,11 @@ class LibraryMixin:
         return not name.startswith("Unknown Game")
 
     def _start_startup_steam_meta_refresh(self, *, icons_only: bool = False) -> None:
-        """Fill missing Steam artwork and, on Full launch, missing names.
+        """Fill missing Steam artwork (icons + banners) and, on Full launch, missing names.
 
         Refresh ▾ still re-downloads everything. Startup only asks Steam for
-        app ids whose icon file or name is missing, so a second pass does not
-        repeat work the scan just finished.
+        app ids whose icon, banner, or name is missing, so a second pass does
+        not repeat work the scan just finished.
         """
         if self._refresh_menu_busy():
             QTimer.singleShot(500, lambda: self._start_startup_steam_meta_refresh(icons_only=icons_only))
@@ -606,23 +622,32 @@ class LibraryMixin:
         app_ids = sorted(self._collect_library_app_ids())
         if not app_ids:
             logging.info(
-                "Startup Full: no library app ids for Steam icons/names refresh"
+                "Startup Full: no library app ids for Steam icons/banners/names refresh"
             )
             return
         icon_ids = [app_id for app_id in app_ids if not self._steam_icon_is_cached(app_id)]
+        banner_ids = [app_id for app_id in app_ids if not self._steam_banner_is_cached(app_id)]
         name_ids = [] if icons_only else [app_id for app_id in app_ids if not self._steam_name_is_known(app_id)]
+        self._startup_steam_banner_ids = banner_ids
         self._startup_steam_name_ids = name_ids
-        if not icon_ids and not name_ids:
-            logging.info("Startup Full: game icons and names already cached")
+        if not icon_ids and not banner_ids and not name_ids:
+            logging.info("Startup Full: game icons, banners, and names already cached")
             return
         logging.info(
-            "Startup Full: %d icon(s) and %d name(s) still missing",
+            "Startup Full: %d icon(s), %d banner(s), and %d name(s) still missing",
             len(icon_ids),
+            len(banner_ids),
             len(name_ids),
         )
         if icon_ids:
             self.refresh_steam_icons(
                 quiet=True, chain_names=bool(name_ids), app_ids=icon_ids
+            )
+            return
+        if banner_ids:
+            self._startup_steam_banner_ids = None
+            self.refresh_steam_banners(
+                quiet=True, chain_names=bool(name_ids), app_ids=banner_ids
             )
             return
         self._steam_names_after_icons = False
@@ -773,12 +798,107 @@ class LibraryMixin:
                 grid.setUpdatesEnabled(True)
 
         msg = f"Refreshed {updated} of {total} game icon(s) from Steam."
+        # Update the active player header icon if its game was refreshed.
+        refreshed_ids = {str(aid) for aid in (payload.get("app_ids") or ())}
+        if refreshed_ids and hasattr(self, "_refresh_header_game_icon_shapes"):
+            clip_path = self._current_header_clip_path() if hasattr(self, "_current_header_clip_path") else None
+            active_app_id = self._app_id_for_clip_path(clip_path) if hasattr(self, "_app_id_for_clip_path") else None
+            if active_app_id and str(active_app_id) in refreshed_ids:
+                fresh_icon = games.game_icon_cache_path(self.cache_dir, str(active_app_id))
+                if os.path.isfile(fresh_icon):
+                    self.current_game_icon = fresh_icon
+                self._refresh_header_game_icon_shapes()
         if quiet:
             logging.info("%s", msg)
         else:
             steempeg_information(self.ui, "Game icons", msg)
+        banner_ids = getattr(self, "_startup_steam_banner_ids", None)
+        if quiet and banner_ids:
+            self._startup_steam_banner_ids = None
+            self._steam_meta_refresh_active = True
+            QTimer.singleShot(
+                0,
+                lambda ids=banner_ids, do_names=chain: self.refresh_steam_banners(
+                    quiet=True, chain_names=do_names, app_ids=ids
+                ),
+            )
+            return
         if chain:
             # Keep purple strip alive across the icons→names handoff.
+            self._steam_names_after_icons = True
+            self._steam_meta_refresh_active = True
+            name_ids = getattr(self, "_startup_steam_name_ids", None)
+            self._startup_steam_name_ids = None
+            QTimer.singleShot(
+                0,
+                lambda ids=name_ids: self.refresh_steam_names(quiet=True, app_ids=ids),
+            )
+            return
+        self._finish_steam_meta_status(msg, quiet=quiet)
+
+    def refresh_steam_banners(
+        self,
+        *,
+        quiet: bool = False,
+        chain_names: bool = False,
+        app_ids: list | None = None,
+    ):
+        """Re-download game hero banners from Steam for every app id in the library list."""
+        if self._refresh_menu_busy():
+            if hasattr(self, "set_status"):
+                self.set_status("A library refresh job is already running…")
+            return
+        ids = list(app_ids) if app_ids is not None else sorted(self._collect_library_app_ids())
+        if not ids:
+            if chain_names:
+                self._steam_names_after_icons = True
+                self._steam_meta_refresh_active = True
+                name_ids = getattr(self, "_startup_steam_name_ids", None)
+                self._startup_steam_name_ids = None
+                QTimer.singleShot(
+                    0,
+                    lambda nids=name_ids: self.refresh_steam_names(quiet=True, app_ids=nids),
+                )
+            return
+        self._steam_refresh_quiet = bool(quiet)
+        self._steam_refresh_chain_names = bool(chain_names)
+        self._steam_names_after_icons = False
+        self._paint_steam_meta_status(
+            f"Refreshing game banners from Steam (0/{len(ids)})",
+            done=0,
+            total=len(ids),
+            stage="icons",
+        )
+
+        worker = SteamBannersRefreshWorker(ids, self.cache_dir, self.ui, prefer_network=not quiet)
+        self._steam_banners_worker = worker
+        worker.progress.connect(self._on_steam_banners_progress)
+        worker.finished_banners.connect(self._on_steam_banners_finished)
+        worker.failed.connect(self._on_refresh_worker_failed)
+        worker.start()
+
+    def _on_steam_banners_progress(self, done: int, total: int) -> None:
+        self._paint_steam_meta_status(
+            f"Refreshing game banners from Steam ({done}/{total})",
+            done=done,
+            total=total,
+            stage="icons",
+        )
+
+    def _on_steam_banners_finished(self, payload: dict) -> None:
+        self._steam_banners_worker = None
+        quiet = bool(getattr(self, "_steam_refresh_quiet", False))
+        chain = bool(getattr(self, "_steam_refresh_chain_names", False))
+        self._steam_refresh_quiet = False
+        self._steam_refresh_chain_names = False
+        updated = int(payload.get("updated") or 0)
+        total = int(payload.get("total") or 0)
+        msg = f"Refreshed {updated} of {total} game banner(s) from Steam."
+        if quiet:
+            logging.info("%s", msg)
+        else:
+            steempeg_information(self.ui, "Game banners", msg)
+        if chain:
             self._steam_names_after_icons = True
             self._steam_meta_refresh_active = True
             name_ids = getattr(self, "_startup_steam_name_ids", None)
@@ -1095,7 +1215,19 @@ class LibraryMixin:
         self._steam_refresh_chain_names = False
         self._health_recheck_worker = None
         self._steam_icons_worker = None
+        self._steam_banners_worker = None
         self._steam_names_worker = None
+        banner_ids = getattr(self, "_startup_steam_banner_ids", None)
+        if quiet and banner_ids:
+            self._startup_steam_banner_ids = None
+            self._steam_meta_refresh_active = True
+            QTimer.singleShot(
+                0,
+                lambda ids=banner_ids, do_names=chain: self.refresh_steam_banners(
+                    quiet=True, chain_names=do_names, app_ids=ids
+                ),
+            )
+            return
         if chain:
             # Icons failed mid-Full chain — keep strip busy and try names.
             self._steam_names_after_icons = True

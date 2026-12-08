@@ -148,6 +148,41 @@ class SteamIconsRefreshWorker(QThread):
             self.failed.emit(str(exc))
 
 
+class SteamBannersRefreshWorker(QThread):
+    """Re-download game hero banners from Steam CDN for the given app ids."""
+
+    progress = Signal(int, int)
+    finished_banners = Signal(object)  # {"updated": int, "total": int, "app_ids": [...]}
+    failed = Signal(str)
+
+    def __init__(self, app_ids: List[str], cache_dir: str, parent=None, *, prefer_network: bool = True):
+        super().__init__(parent)
+        self._app_ids = list(app_ids)
+        self._cache_dir = cache_dir
+        self._prefer_network = prefer_network
+
+    def run(self) -> None:
+        try:
+            updated = 0
+            total = len(self._app_ids)
+            for i, app_id in enumerate(self._app_ids):
+                if self.isInterruptionRequested():
+                    break
+                if games.download_banner(app_id, self._cache_dir, prefer_network=self._prefer_network):
+                    updated += 1
+                self.progress.emit(i + 1, total)
+            self.finished_banners.emit(
+                {
+                    "updated": updated,
+                    "total": total,
+                    "app_ids": list(self._app_ids),
+                }
+            )
+        except Exception as exc:
+            logging.exception("Steam banners refresh worker failed")
+            self.failed.emit(str(exc))
+
+
 class SteamNamesRefreshWorker(QThread):
     """Re-fetch game display names from the Steam store API."""
 
