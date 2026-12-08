@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import os
 import tempfile
+import time
 from datetime import datetime
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTime, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTime, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFrame,
@@ -34,6 +36,7 @@ from steempeg.library.smart_delete import (
 )
 from steempeg.ui import design_tokens as tok
 from steempeg.ui import ui_theme as ut
+from steempeg.ui.layout_defaults import LIBRARY_TAB_TO_TOOLBAR_SPACING
 from steempeg.ui.queue_card_shared import (
     QUEUE_CARD_BORDER_PX,
     STATUS_BORDER_DONE,
@@ -47,7 +50,7 @@ from steempeg.ui.queue_card_shared import (
     queue_menu_stylesheet,
 )
 from steempeg.ui.render_result_widgets import StatusPill
-from steempeg.ui.ui_density import COMFORT, toolbar_mega_pill_style
+from steempeg.ui.ui_density import COMFORT, UiDensity, toolbar_mega_pill_style
 from steempeg.ui.widgets.elided_label import ElidedLabel
 from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
 from steempeg.ui.widgets.view_mode_toggle import ViewModeChrome
@@ -525,6 +528,45 @@ def _secs(edit: QTimeEdit) -> int:
     return QTime(0, 0).secsTo(edit.time())
 
 
+class _SearchSpinnerWidget(QWidget):
+    """Compact indeterminate loading ring shown beside ``Searching…``."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._busy = False
+        self._started = 0.0
+        self.setFixedSize(16, 16)
+        self.setStyleSheet("background: transparent; border: none;")
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self.update)
+        self.hide()
+
+    def set_busy(self, busy: bool) -> None:
+        flag = bool(busy)
+        if self._busy == flag:
+            return
+        self._busy = flag
+        if flag:
+            self._started = time.perf_counter()
+            self.show()
+            self._timer.start()
+        else:
+            self._timer.stop()
+            self.hide()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        if not self._busy:
+            return
+        elapsed = time.perf_counter() - self._started
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#c9b0ff"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        span = 180 + 90 * math.sin(elapsed * math.tau)
+        painter.drawArc(QRectF(2, 2, 12, 12), round(-elapsed * 360 * 16), round(-span * 16))
+        painter.end()
+
+
 class SmartDeletorPanel(QWidget):
     find_requested = Signal(object)  # DeleteRules
     start_requested = Signal(object, bool)  # list[(path, kind)], permanent
@@ -549,34 +591,42 @@ class SmartDeletorPanel(QWidget):
         self._scanning = False
         self._view_mode = "list"
         self._grid_cols = 0
+        self._density: UiDensity = COMFORT
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(8)
+        outer.setSpacing(LIBRARY_TAB_TO_TOOLBAR_SPACING)
 
         toolbar_row = QHBoxLayout()
         toolbar_row.setContentsMargins(_QUEUE_CHROME_INSET, 0, _QUEUE_CHROME_INSET, 0)
+        toolbar_row.setSpacing(0)
         toolbar = QFrame()
         toolbar.setObjectName("deletorToolbar")
         toolbar.setStyleSheet(toolbar_mega_pill_style(COMFORT, object_name="deletorToolbar"))
         self._toolbar = toolbar
         tl = QHBoxLayout(toolbar)
-        tl.setContentsMargins(16, 6, 16, 6)
+        self._tool_layout = tl
+        tl.setContentsMargins(COMFORT.queue_tool_pad_h, 4, COMFORT.queue_tool_pad_h, 4)
         tl.setSpacing(8)
         tl.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self._view_chrome = ViewModeChrome(toolbar, initial_mode="list", dense=COMFORT, initial_count="")
+        self._view_chrome.lbl_count.hide()
         self._view_chrome.mode_changed.connect(self._on_view_mode)
         self._view_chrome.add_to_layout(tl)
+        self._search_spinner = _SearchSpinnerWidget(toolbar)
+        tl.addWidget(self._search_spinner, 0, Qt.AlignmentFlag.AlignVCenter)
         self._summary = ElidedLabel("")
         self._view_chrome._apply_count_style(self._summary)
         self._summary.setMinimumWidth(0)
         self._summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         tl.addWidget(self._summary, 1)
         self._btn_find = QPushButton("🔍  Find")
-        self._btn_find.setFixedHeight(32)
+        self._btn_find.setFixedHeight(COMFORT.queue_btn_h)
+        self._btn_find.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._btn_find.setFont(tok.ui_qfont(pixel_size=COMFORT.footer_font, weight=QFont.Weight.Bold))
         self._btn_find.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_find.clicked.connect(self._emit_find)
-        tl.addWidget(self._btn_find)
+        tl.addWidget(self._btn_find, 0, Qt.AlignmentFlag.AlignVCenter)
         toolbar_row.addWidget(toolbar)
         outer.addLayout(toolbar_row)
 
@@ -683,13 +733,49 @@ class SmartDeletorPanel(QWidget):
         self.apply_ui_theme_chrome()
         self._sync_start_button()
 
+    def apply_density(self, dense: UiDensity) -> None:
+        """Match Render Queue toolbar height, View pill proportions, and action sizing."""
+        self._density = dense
+        self._tool_layout.setContentsMargins(dense.queue_tool_pad_h, 4, dense.queue_tool_pad_h, 4)
+        self._tool_layout.setSpacing(6 if dense.compact else 8)
+        self._view_chrome.set_mode(self._view_mode, emit=False)
+        self._view_chrome.apply_density(dense)
+        self._view_chrome.lbl_count.hide()
+        self._view_chrome._apply_count_style(self._summary)
+        self._toolbar.setStyleSheet(toolbar_mega_pill_style(dense, object_name="deletorToolbar"))
+
+        self._btn_find.setFixedHeight(dense.queue_btn_h)
+        self._btn_find.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        find_font = self._btn_find.font()
+        find_font.setPixelSize(dense.footer_font)
+        self._btn_find.setFont(find_font)
+        if ut.get_ui_theme() != ut.UI_THEME_DEFAULT:
+            self._btn_find.setStyleSheet(
+                ut.toolbar_text_button_stylesheet(
+                    radius=6,
+                    font_px=dense.footer_font,
+                    height=dense.queue_btn_h,
+                )
+            )
+        else:
+            self._btn_find.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #383838; color: #e0e0e0; border: 2px solid #4a4a4a;
+                border-radius: 6px; padding: 2px 10px; font-size: {dense.footer_font}px;
+                font-weight: bold;
+                font-family: {tok.FONT_APP};
+            }}
+            QPushButton:hover {{ background-color: #404040; color: #ffffff; border: 2px solid #6b5a8e; }}
+            QPushButton:pressed {{ background-color: #3a324a; border: 2px solid #b29ae7; }}
+            QPushButton:disabled {{ background-color: #262626; color: #5a5a5a; border: 2px solid #333333; }}
+        """)
+
     def apply_ui_theme_chrome(self) -> None:
         """Re-tint every control for the active theme (Default / TrueDark / OLED)."""
-        self._toolbar.setStyleSheet(toolbar_mega_pill_style(COMFORT, object_name="deletorToolbar"))
+        self.apply_density(self._density)
         self._actions_bar.setStyleSheet(toolbar_mega_pill_style(COMFORT, object_name="deletorActions"))
         self._container.setStyleSheet(ut.queue_list_panel_stylesheet())
-        for btn in (self._btn_find, self._btn_cancel):
-            btn.setStyleSheet(_btn_style(32))
+        self._btn_cancel.setStyleSheet(_btn_style(32))
         for btn in (self._btn_all, self._btn_none):
             btn.setStyleSheet(_btn_style(28))
         self._btn_start.setStyleSheet(_danger_btn_style())
@@ -882,20 +968,21 @@ class SmartDeletorPanel(QWidget):
     def set_scanning(self, scanning: bool, done: int = 0, total: int = 0) -> None:
         self._scanning = scanning
         self._btn_find.setEnabled(not scanning and not self._running)
+        self._search_spinner.set_busy(scanning)
         if scanning:
             self._summary.setText(f"Searching… {done}/{total}" if total else "Searching…")
         self._sync_start_button()
 
     def set_results(self, candidates: list[DeleteCandidate], *, filtered: bool) -> None:
         self._candidates = list(candidates)
-        self._checked = dict.fromkeys((c.key for c in candidates), filtered)
+        self._checked = dict.fromkeys((c.key for c in candidates), True)
         self._status = {}
         self._pix_cache = {}
         self._rebuild_cards()
         self._results_head.setVisible(bool(candidates))
         self._view_chrome.set_count(len(candidates))
         empty_text = "Nothing matches these rules" if filtered else "No files found"
-        self._summary.setText("found" if candidates else empty_text)
+        self._summary.setText(f"{len(candidates)} found" if candidates else empty_text)
 
     def candidate_sizes(self) -> dict[str, int]:
         return {c.key: c.size_bytes for c in self._candidates}

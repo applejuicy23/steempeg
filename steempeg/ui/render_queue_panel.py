@@ -1697,6 +1697,7 @@ class RenderQueuePanel(QWidget):
                 from steempeg.ui.smart_deletor_panel import SmartDeletorPanel
 
                 self._smart_deletor = SmartDeletorPanel()
+                self._smart_deletor.apply_density(self._density)
                 self._pages.addWidget(self._smart_deletor)
                 self.smart_deletor_created.emit(self._smart_deletor)
             self._deletor_tab.show()
@@ -1816,6 +1817,9 @@ class RenderQueuePanel(QWidget):
         self._apply_splitter_gutter()
         if chrome is None:
             self._sync_view_toggle_buttons()
+        deletor = getattr(self, "_smart_deletor", None)
+        if deletor is not None and hasattr(deletor, "apply_density"):
+            deletor.apply_density(dense)
         if (
             prev.queue_thumb_w != dense.queue_thumb_w
             or prev.queue_thumb_h != dense.queue_thumb_h

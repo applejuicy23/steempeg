@@ -611,16 +611,16 @@ def toolbar_text_button_stylesheet(*, radius: int = 6, font_px: int = 13, height
 
     Height is enforced on the widget (``setFixedHeight``), not via QSS min-height —
     padding + min-height double-counts and drops the button below Grid/List peers.
+    Vertical padding stays 0 so descenders (e.g. ``y`` in ``Recycle``) never clip.
     """
     p = _active
-    pad_v = max(0, (height - font_px - 4) // 2)  # 4px = 2px border top + bottom
     return f"""
         QPushButton {{
             background-color: {p.button_secondary_bg};
             color: #e0e0e0;
             border: 2px solid {p.button_secondary_border};
             border-radius: {radius}px;
-            padding: {pad_v}px 12px;
+            padding: 0px 12px;
             font-size: {font_px}px;
             font-weight: bold;
             font-family: {tok.FONT_APP};
