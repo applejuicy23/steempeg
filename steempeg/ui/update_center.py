@@ -172,10 +172,13 @@ def _footer_cta_icon(pix: QPixmap, size: int = 14, gap: int = _FOOTER_ICON_GAP) 
         return QIcon(), QSize(size, size)
     if gap <= 0:
         return QIcon(pix), QSize(size, size)
-    canvas = QPixmap(size + gap, size)
+    dpr = max(1.0, float(pix.devicePixelRatio() or 1.0))
+    canvas = QPixmap(max(1, int(round((size + gap) * dpr))), max(1, int(round(size * dpr))))
     canvas.fill(Qt.GlobalColor.transparent)
+    canvas.setDevicePixelRatio(dpr)
     painter = QPainter(canvas)
-    painter.drawPixmap(0, 0, pix)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    painter.drawPixmap(0, 0, size, size, pix)
     painter.end()
     return QIcon(canvas), QSize(size + gap, size)
 
@@ -555,8 +558,6 @@ class _VersionRow(QFrame):
         logo_sz = 18 if not indent else 16
         logo = QLabel()
         apply_square_icon(logo, _logo_pixmap(logo_sz), logo_sz)
-        # Match platform badges: without this, selected-row QSS paints an opaque square behind the logo.
-        logo.setStyleSheet("background: transparent;")
         outer.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
 
         label = entry.tag_name or f"v{entry.version_str}"
@@ -588,7 +589,6 @@ class _VersionRow(QFrame):
             icon_lbl = QLabel()
             apply_square_icon(icon_lbl, pix, icon_size)
             icon_lbl.setToolTip(platform_display_name(platform))
-            icon_lbl.setStyleSheet("background: transparent;")
             outer.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         outer.addStretch()
@@ -655,6 +655,7 @@ class _PatchGroupWidget(QWidget):
         self._installed = installed
         self._latest = latest
         self._expanded = False
+        self._children_built = False
         self._rows: list[_VersionRow] = []
 
         layout = QVBoxLayout(self)
@@ -665,6 +666,7 @@ class _PatchGroupWidget(QWidget):
         child_layout = QVBoxLayout(self._child_host)
         child_layout.setContentsMargins(0, 0, 0, 0)
         child_layout.setSpacing(4)
+        self._child_layout = child_layout
 
         header = _VersionRow(
             group[0],
@@ -677,21 +679,27 @@ class _PatchGroupWidget(QWidget):
         layout.addWidget(header)
         self._rows.append(header)
 
-        for entry in group[1:]:
-            row = _VersionRow(
-                entry,
-                installed=installed,
-                latest=latest,
-                indent=1,
-            )
-            row.activated.connect(self.activated.emit)
-            child_layout.addWidget(row)
-            self._rows.append(row)
-
         layout.addWidget(self._child_host)
         self._child_host.hide()
 
+    def _ensure_children(self) -> None:
+        if self._children_built:
+            return
+        self._children_built = True
+        for entry in self._group[1:]:
+            row = _VersionRow(
+                entry,
+                installed=self._installed,
+                latest=self._latest,
+                indent=1,
+            )
+            row.activated.connect(self.activated.emit)
+            self._child_layout.addWidget(row)
+            self._rows.append(row)
+
     def _toggle(self):
+        if not self._expanded:
+            self._ensure_children()
         self._expanded = not self._expanded
         self._child_host.setVisible(self._expanded)
         self._rows[0].set_expanded(self._expanded)
@@ -701,6 +709,10 @@ class _PatchGroupWidget(QWidget):
             self._toggle()
 
     def set_selected_entry(self, entry: ReleaseEntry | None) -> None:
+        if entry is not None and not self._children_built:
+            target = version_key(entry.version)
+            if any(version_key(e.version) == target for e in self._group[1:]):
+                self._ensure_children()
         for row in self._rows:
             row.set_selected(
                 entry is not None
@@ -842,7 +854,10 @@ class UpdateCenterDialog(SteempegDialog):
         self._list_host = _ReleaseListHost()
         self._list_host.setObjectName("releaseListHost")
         self._list_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self._list_host.setStyleSheet(f"background-color: {tok.BG_SHELL};")
+        self._list_host.setStyleSheet(
+            f"background-color: {tok.BG_SHELL}; "
+            "QFrame#versionRow QLabel { background: transparent; }"
+        )
         self._list_host.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
         )
@@ -1249,36 +1264,40 @@ class UpdateCenterDialog(SteempegDialog):
         groups = group_releases_by_major(releases)
         initial_entry = default_selected_release(releases, APP_VERSION_FLOAT)
 
-        for group in groups:
-            if len(group) == 1:
-                entry = group[0]
-                row = _VersionRow(
-                    entry,
-                    installed=APP_VERSION_FLOAT,
-                    latest=self._latest_version,
-                )
-                row.activated.connect(self._select_entry)
-                self._list_layout.insertWidget(self._list_layout.count() - 1, row)
-                self._row_widgets.append(row)
-            else:
-                block = _PatchGroupWidget(
-                    group,
-                    installed=APP_VERSION_FLOAT,
-                    latest=self._latest_version,
-                )
-                block.activated.connect(self._select_entry)
-                self._list_layout.insertWidget(self._list_layout.count() - 1, block)
-                self._row_widgets.append(block)
-                self._group_widgets.append(block)
+        self._list_host.setUpdatesEnabled(False)
+        try:
+            for group in groups:
+                if len(group) == 1:
+                    entry = group[0]
+                    row = _VersionRow(
+                        entry,
+                        installed=APP_VERSION_FLOAT,
+                        latest=self._latest_version,
+                    )
+                    row.activated.connect(self._select_entry)
+                    self._list_layout.insertWidget(self._list_layout.count() - 1, row)
+                    self._row_widgets.append(row)
+                else:
+                    block = _PatchGroupWidget(
+                        group,
+                        installed=APP_VERSION_FLOAT,
+                        latest=self._latest_version,
+                    )
+                    block.activated.connect(self._select_entry)
+                    self._list_layout.insertWidget(self._list_layout.count() - 1, block)
+                    self._row_widgets.append(block)
+                    self._group_widgets.append(block)
 
-        for block in self._group_widgets:
-            for entry in block._group:
-                if version_key(entry.version) == version_key(initial_entry.version):
-                    block.expand()
-                    break
+            for block in self._group_widgets:
+                for entry in block._group:
+                    if version_key(entry.version) == version_key(initial_entry.version):
+                        block.expand()
+                        break
 
-        self._select_entry(initial_entry)
-        self._list_host.updateGeometry()
+            self._select_entry(initial_entry)
+            self._list_host.updateGeometry()
+        finally:
+            self._list_host.setUpdatesEnabled(True)
 
     def _on_fetch_error(self, message: str):
         self._catalog_fetch_finished = True
@@ -1541,7 +1560,10 @@ class UpdateCenterDialog(SteempegDialog):
 
         self._apply_dialog_extras_styles()
         if hasattr(self, "_list_host") and self._list_host is not None:
-            self._list_host.setStyleSheet(f"background-color: {tok.BG_SHELL};")
+            self._list_host.setStyleSheet(
+                f"background-color: {tok.BG_SHELL}; "
+                "QFrame#versionRow QLabel { background: transparent; }"
+            )
         backup_frame = getattr(self, "_backup_frame", None)
         if backup_frame is not None:
             backup_frame.setStyleSheet(_backup_frame_style())
