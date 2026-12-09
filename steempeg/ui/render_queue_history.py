@@ -150,8 +150,9 @@ class RenderQueueHistoryDialog(SteempegDialog):
         install_library_vertical_scrollbar(scroll)
 
         host = QWidget()
+        host.setObjectName("historyScrollHost")
         host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        host.setStyleSheet(f"background-color: {self._bg_color};")
+        host.setStyleSheet(f"QWidget#historyScrollHost {{ background-color: {self._bg_color}; }}")
         self._history_scroll_host = host
         host_layout = QVBoxLayout(host)
         host_layout.setContentsMargins(0, 0, 0, 0)
@@ -208,7 +209,7 @@ class RenderQueueHistoryDialog(SteempegDialog):
         self._apply_history_styles()
         host = getattr(self, "_history_scroll_host", None)
         if host is not None:
-            host.setStyleSheet(f"background-color: {self._bg_color};")
+            host.setStyleSheet(f"QWidget#historyScrollHost {{ background-color: {self._bg_color}; }}")
         scroll = getattr(self, "_history_scroll", None)
         if scroll is not None:
             from steempeg.ui.library.library_styles import LIBRARY_SCROLLBAR_VERTICAL

@@ -131,12 +131,19 @@ def set_thumb_pixmap(
     )
 
 
-def set_game_icon_label(label: QLabel, job: RenderJob, *, size: int = 28) -> None:
+def set_game_icon_label(
+    label: QLabel,
+    job: RenderJob,
+    *,
+    size: int = 28,
+    icon_path: str | None = None,
+) -> None:
     from steempeg.ui.icon_utils import apply_square_icon
 
-    icon_path = job.game_icon_path
+    label.setStyleSheet("background: transparent; border: none;")
+    resolved_path = icon_path if icon_path is not None else job.game_icon_path
     unknown = get_resource_path("unknown_icon.png")
-    pix_path = icon_path if icon_path and os.path.exists(icon_path) else unknown
+    pix_path = resolved_path if resolved_path and os.path.exists(resolved_path) else unknown
     shaped = None
     if pix_path and os.path.exists(pix_path):
         from steempeg.ui.icon_shape import shaped_game_icon_pixmap

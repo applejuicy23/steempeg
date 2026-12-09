@@ -12,7 +12,7 @@ from steempeg.ui.pro_appearance import accent_qcolor
 
 from steempeg.core.clip_thumbnails import resolve_clip_thumbnail_ui_safe
 from steempeg.infra.paths import get_resource_path
-from steempeg.render.queue import JobStatus
+from steempeg.render.queue import JobStatus, resolve_job_game_icon_path
 from steempeg.render.queue_display import format_job_output, format_job_preset, format_job_trim
 from steempeg.ui import design_tokens as tok, ui_theme as ut
 from steempeg.ui.icon_assets import status_pill_pixmap, tinted_pixmap
@@ -113,7 +113,8 @@ class _ExportPreview(QWidget):
         self.setFixedSize(152, 86)
         path = resolve_clip_thumbnail_ui_safe(job.clip_path, cache_dir)
         self.pixmap = QPixmap(path) if path else QPixmap()
-        self.fallback = QPixmap(job.game_icon_path) if job.game_icon_path else QPixmap()
+        icon_path = resolve_job_game_icon_path(cache_dir, job) if cache_dir else (job.game_icon_path or "")
+        self.fallback = QPixmap(icon_path) if icon_path else QPixmap()
         self.extension = extension.upper() or "VIDEO"
 
     def paintEvent(self, event):  # noqa: N802
@@ -163,7 +164,12 @@ class ExportResultCard(QFrame):
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
         icon = QLabel()
-        set_game_icon_label(icon, job, size=22)
+        resolved_icon = (
+            resolve_job_game_icon_path(cache_dir, job)
+            if cache_dir
+            else (job.game_icon_path or "")
+        )
+        set_game_icon_label(icon, job, size=22, icon_path=resolved_icon)
         self.name = _label(job.game_name.strip() or os.path.basename(job.clip_path or "Clip"), 14, bold=True, elided=True)
         title_row.addWidget(icon)
         title_row.addWidget(self.name, 1)

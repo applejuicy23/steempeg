@@ -76,7 +76,7 @@ def shaped_game_icon_pixmap(
     Always square — callers must place it in a square ``QLabel`` (see
     ``icon_utils.apply_square_icon``). Cover-crop keeps aspect; never stretch.
     """
-    dpr = primary_device_pixel_ratio() if dpr is None else dpr
+    dpr = max(2.0, primary_device_pixel_ratio()) if dpr is None else dpr
     edge = max(1, round(size * dpr))
     if source is None or source.isNull() or size <= 0:
         out = QPixmap(edge, edge)
