@@ -65,6 +65,7 @@ from steempeg.ui.edit_marker_dialog import EditSteamMarkerDialog
 from steempeg.ui.interface_scale import InterfaceScale
 from steempeg.ui.marker_icons import TIMELINE_MARKER_LOGICAL
 from steempeg.ui.player.thumbnails import PreviewSniperWorker, preview_bucket_sec, MAX_BATCH_SEC
+from steempeg.ui.player.trim_controller import TrimStateController
 from steempeg.core.steam_screenshots import timeline_json_start_utc
 from steempeg.services.steam_markers import MarkerIconStore, app_id_from_clip_paths
 
@@ -419,7 +420,8 @@ class TimelineCanvas(QWidget):
     pause_requested = Signal()        
     seek_requested = Signal(int)      
     resume_requested = Signal()
-    trim_changed = Signal(int, int) 
+    trim_changed = Signal(int, int)
+    trim_state_changed = Signal(object)
     
     screenshot_requested = Signal(float) 
     screenshot_preview_requested = Signal(object)
@@ -457,14 +459,21 @@ class TimelineCanvas(QWidget):
         self.playback_speed = 1.0
         self.user_seek_lock_time = 0 
         
-        self.is_trim_mode = False
+        self.trim_controller = TrimStateController(self)
+        self._legacy_trim_active = False
+        self._legacy_trim_start_ms = 0.0
+        self._legacy_trim_end_ms = 0.0
+        self._legacy_trim_start_pending = False
+        self._legacy_trim_end_pending = False
+        self.trim_controller.legacy_trim_changed.connect(self.trim_changed.emit)
+        self.trim_controller.state_changed.connect(self.trim_state_changed.emit)
+        self.trim_controller.state_changed.connect(lambda _snap: self.update())
+
         self.repeat_enabled = False
         self._repeat_clip = None
         self._repeat_player = None
         self._mpv_repeat_bounds = None
         self._repeat_last_ms = None
-        self.trim_start_ms = 0.0
-        self.trim_end_ms = 0.0
         
         self.drag_state = 'none'
         # LMB on a custom pin: arm → click (jump) or drag past threshold.
@@ -1466,8 +1475,132 @@ class TimelineCanvas(QWidget):
             return 'trim_r'
         return None
 
+    @property
+    def trim_model(self):
+        return self.trim_controller.model
+
+    def _clear_legacy_trim_staging(self) -> None:
+        self._legacy_trim_active = False
+        self._legacy_trim_start_pending = False
+        self._legacy_trim_end_pending = False
+
+    @property
+    def is_trim_mode(self) -> bool:
+        return bool(self.trim_controller.is_trim_mode or self._legacy_trim_active)
+
+    @is_trim_mode.setter
+    def is_trim_mode(self, value: bool) -> None:
+        if not value:
+            self._clear_legacy_trim_staging()
+            self._legacy_trim_start_ms = 0.0
+            self._legacy_trim_end_ms = 0.0
+            self.trim_controller.disable(record_undo=False)
+            return
+        self._legacy_trim_active = True
+
+    @property
+    def trim_start_ms(self) -> float:
+        if self._legacy_trim_start_pending:
+            return float(self._legacy_trim_start_ms)
+        if self.trim_controller.is_trim_mode:
+            return float(self.trim_controller.active_start_ms)
+        return float(self._legacy_trim_start_ms)
+
+    @trim_start_ms.setter
+    def trim_start_ms(self, value: float) -> None:
+        val = float(value)
+        self._legacy_trim_start_ms = val
+        if not self.is_trim_mode:
+            return
+        active = self.trim_controller.active_segment
+        if self._legacy_trim_end_pending:
+            end = self._legacy_trim_end_ms
+            if end > val:
+                self._clear_legacy_trim_staging()
+                if active is not None:
+                    self.trim_controller.update_segment(
+                        active.id,
+                        start_ms=val,
+                        end_ms=end,
+                        clamp=True,
+                        record_undo=False,
+                    )
+                else:
+                    self.trim_controller.set_single_range(
+                        val, end, record_undo=False, silent_legacy=True
+                    )
+            else:
+                self._legacy_trim_start_pending = True
+            return
+        if active is not None:
+            if val < active.end_ms:
+                self._legacy_trim_start_pending = False
+                self.trim_controller.update_segment(
+                    active.id, start_ms=val, clamp=True, record_undo=False
+                )
+            else:
+                self._legacy_trim_start_pending = True
+        elif self._legacy_trim_end_ms > val:
+            self._clear_legacy_trim_staging()
+            self.trim_controller.set_single_range(
+                val, self._legacy_trim_end_ms, record_undo=False, silent_legacy=True
+            )
+        else:
+            self._legacy_trim_start_pending = True
+
+    @property
+    def trim_end_ms(self) -> float:
+        if self._legacy_trim_end_pending:
+            return float(self._legacy_trim_end_ms)
+        if self.trim_controller.is_trim_mode:
+            return float(self.trim_controller.active_end_ms)
+        return float(self._legacy_trim_end_ms)
+
+    @trim_end_ms.setter
+    def trim_end_ms(self, value: float) -> None:
+        val = float(value)
+        self._legacy_trim_end_ms = val
+        if not self.is_trim_mode:
+            return
+        active = self.trim_controller.active_segment
+        if self._legacy_trim_start_pending:
+            start = self._legacy_trim_start_ms
+            if val > start:
+                self._clear_legacy_trim_staging()
+                if active is not None:
+                    self.trim_controller.update_segment(
+                        active.id,
+                        start_ms=start,
+                        end_ms=val,
+                        clamp=True,
+                        record_undo=False,
+                    )
+                else:
+                    self.trim_controller.set_single_range(
+                        start, val, record_undo=False, silent_legacy=True
+                    )
+            else:
+                self._legacy_trim_end_pending = True
+            return
+        if active is not None:
+            if val > active.start_ms:
+                self._legacy_trim_end_pending = False
+                self.trim_controller.update_segment(
+                    active.id, end_ms=val, clamp=True, record_undo=False
+                )
+            else:
+                self._legacy_trim_end_pending = True
+        elif val > self._legacy_trim_start_ms:
+            self._clear_legacy_trim_staging()
+            self.trim_controller.set_single_range(
+                self._legacy_trim_start_ms, val, record_undo=False, silent_legacy=True
+            )
+        else:
+            self._legacy_trim_end_pending = True
+
     def set_duration(self, duration_ms):
         self.duration_ms = max(0, int(duration_ms))
+        self.trim_controller.set_duration(self.duration_ms)
         # Clip switch clears duration to 0 — also park the stick so a stale
         # visual_ms from the previous clip cannot clamp to "end of bar".
         if self.duration_ms <= 0:
@@ -1490,8 +1623,10 @@ class TimelineCanvas(QWidget):
         self._repeat_clip = key
         bounds = self._session_repeat_ranges.get(key)
         if bounds:
-            self.is_trim_mode = True
-            self.trim_start_ms, self.trim_end_ms = bounds
+            self._clear_legacy_trim_staging()
+            self.trim_controller.set_single_range(
+                bounds[0], bounds[1], record_undo=False, silent_legacy=True
+            )
         self.set_repeat_enabled(bool(bounds))
         return bool(bounds)
 
@@ -1606,19 +1741,19 @@ class TimelineCanvas(QWidget):
                 self.target_ms = visual
 
     def enable_trim_mode(self):
-        if self.duration_ms <= 0: return
-        self.is_trim_mode = True
-        self.trim_start_ms = self.visual_ms
-        self.trim_end_ms = min(self.trim_start_ms + 10000.0, self.duration_ms)
-        self.trim_changed.emit(int(self.trim_start_ms), int(self.trim_end_ms))
+        if self.duration_ms <= 0:
+            return
+        self._clear_legacy_trim_staging()
+        self.trim_controller.enable_default(self.visual_ms)
         self.update()
 
     def disable_trim_mode(self):
         if self.repeat_enabled:
             self.set_repeat_enabled(False)
-        self.is_trim_mode = False
-        self.trim_start_ms = 0.0
-        self.trim_end_ms = 0.0
+        self._clear_legacy_trim_staging()
+        self._legacy_trim_start_ms = 0.0
+        self._legacy_trim_end_ms = 0.0
+        self.trim_controller.disable()
         self.update()
 
     def process_60fps_frame(self):
@@ -2055,6 +2190,7 @@ class TimelineCanvas(QWidget):
         trim_handle = self._trim_handle_at(x, y)
         if trim_handle:
             self.drag_state = trim_handle
+            self.trim_controller.begin_edit()
             return
 
         self.drag_state = 'playhead'
@@ -2294,18 +2430,9 @@ class TimelineCanvas(QWidget):
                     btn.click() 
                     break
                     
-        # 2. UNO Reverse Magic: Move the yellow bar to the marker
-        old_start = self.trim_start_ms
-        old_end = self.trim_end_ms
-        duration = old_end - old_start
-        
-        if marker_ms >= old_end:
-            self.trim_start_ms = marker_ms
-            self.trim_end_ms = min(marker_ms + duration, self.duration_ms)
-        else:
-            self.trim_start_ms = marker_ms
-            
-        self.trim_changed.emit(int(self.trim_start_ms), int(self.trim_end_ms))
+        # 2. UNO Reverse Magic: Move the active trim bar to the marker
+        self._clear_legacy_trim_staging()
+        self.trim_controller.set_active_start_to(marker_ms, uno_reverse=True)
         self.update()
 
     def edit_user_marker(self, marker):
@@ -2601,10 +2728,22 @@ class TimelineCanvas(QWidget):
         if self.drag_state == 'playhead':
             self.update_playhead(x)
         elif self.drag_state == 'trim_l':
-            self.trim_start_ms = max(0.0, min(ms, self.trim_end_ms - 1000))
+            active = self.trim_controller.active_segment
+            if active is not None:
+                self.trim_controller.update_segment(
+                    active.id, start_ms=ms, clamp=True, record_undo=False
+                )
+            else:
+                self.trim_start_ms = max(0.0, min(ms, self.trim_end_ms - 1000))
             self.update()
         elif self.drag_state == 'trim_r':
-            self.trim_end_ms = min(float(self.duration_ms), max(ms, self.trim_start_ms + 1000))
+            active = self.trim_controller.active_segment
+            if active is not None:
+                self.trim_controller.update_segment(
+                    active.id, end_ms=ms, clamp=True, record_undo=False
+                )
+            else:
+                self.trim_end_ms = min(float(self.duration_ms), max(ms, self.trim_start_ms + 1000))
             self.update()
         elif self.drag_state == "marker_arm":
             # Still under threshold — wait for release (click) or more move.
@@ -2617,7 +2756,8 @@ class TimelineCanvas(QWidget):
             self.update_playhead(event.position().x())
             self.resume_requested.emit()
         elif self.drag_state in ['trim_l', 'trim_r']:
-            self.trim_changed.emit(int(self.trim_start_ms), int(self.trim_end_ms))
+            if not self.trim_controller.commit_edit(emit_legacy=True):
+                self.trim_changed.emit(int(self.trim_start_ms), int(self.trim_end_ms))
             self.update()
         elif self.drag_state == "marker":
             press = self._marker_press or {}
@@ -3006,7 +3146,8 @@ class CustomTimelineWidget(QScrollArea):
     pause_requested = Signal()        
     seek_requested = Signal(int)      
     resume_requested = Signal()
-    trim_changed = Signal(int, int) 
+    trim_changed = Signal(int, int)
+    trim_state_changed = Signal(object)
     
 
     screenshot_requested = Signal(object)
@@ -3040,6 +3181,7 @@ class CustomTimelineWidget(QScrollArea):
         self.canvas.seek_requested.connect(self.seek_requested.emit)
         self.canvas.resume_requested.connect(self.resume_requested.emit)
         self.canvas.trim_changed.connect(self.trim_changed.emit)
+        self.canvas.trim_controller.state_changed.connect(self.trim_state_changed.emit)
         
         # Connecting the Canvas to the Widget
         self.canvas.screenshot_requested.connect(self.screenshot_requested.emit)
@@ -3316,6 +3458,14 @@ class CustomTimelineWidget(QScrollArea):
                 event.accept()
             else:
                 super().wheelEvent(event)
+
+    @property
+    def trim_controller(self):
+        return self.canvas.trim_controller
+
+    @property
+    def trim_model(self):
+        return self.canvas.trim_model
 
     @property
     def is_trim_mode(self): return self.canvas.is_trim_mode

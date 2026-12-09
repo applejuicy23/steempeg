@@ -71,6 +71,9 @@ _DEFAULT_CLIP_SESSION = {
     "is_trim_mode": False,
     "trim_start_ms": 0,
     "trim_end_ms": 0,
+    "trim_ranges": [],
+    "trim_sequence": [],
+    "active_segment_id": None,
     "zoom_level": 1.0,
     "scroll_x": 0,
     "container": "MP4",
@@ -3353,7 +3356,13 @@ class RenderMixin:
             field.name: getattr(live, field.name)
             for field in fields(live)
             if getattr(live, field.name) != getattr(baseline, field.name)
-            and field.name not in ("is_trim_mode", "trim_start_ms", "trim_end_ms")
+            and field.name not in (
+                "is_trim_mode",
+                "trim_start_ms",
+                "trim_end_ms",
+                "trim_ranges",
+                "trim_sequence",
+            )
         }
         if not edits:
             return False
@@ -3445,12 +3454,15 @@ class RenderMixin:
 
     def _capture_trim_state(self) -> dict:
         if not hasattr(self, "custom_timeline"):
-            return {"is_trim_mode": False, "trim_start_ms": 0, "trim_end_ms": 0}
-        return {
-            "is_trim_mode": bool(self.custom_timeline.is_trim_mode),
-            "trim_start_ms": int(self.custom_timeline.trim_start_ms),
-            "trim_end_ms": int(self.custom_timeline.trim_end_ms),
-        }
+            return {
+                "is_trim_mode": False,
+                "trim_start_ms": 0,
+                "trim_end_ms": 0,
+                "trim_ranges": [],
+                "trim_sequence": [],
+                "active_segment_id": None,
+            }
+        return self.custom_timeline.trim_controller.to_dict()
 
     def _capture_clip_session_state(self) -> dict:
         state = dict(_DEFAULT_CLIP_SESSION)
@@ -3507,6 +3519,9 @@ class RenderMixin:
                 "is_trim_mode": bool(s.is_trim_mode),
                 "trim_start_ms": int(s.trim_start_ms or 0),
                 "trim_end_ms": int(s.trim_end_ms or 0),
+                "trim_ranges": list(getattr(s, "trim_ranges", None) or []),
+                "trim_sequence": list(getattr(s, "trim_sequence", None) or []),
+                "active_segment_id": None,
                 "container": s.container_format or state["container"],
                 "codec_text": s.codec_text or state["codec_text"],
                 "audio_format": s.audio_format or state["audio_format"],
@@ -3618,6 +3633,9 @@ class RenderMixin:
                 bool(state.get("is_trim_mode", False)),
                 int(state.get("trim_start_ms", 0)),
                 int(state.get("trim_end_ms", 0)),
+                trim_ranges=state.get("trim_ranges"),
+                trim_sequence=state.get("trim_sequence"),
+                active_segment_id=state.get("active_segment_id"),
                 silent=silent,
             )
         if hasattr(self, "custom_timeline"):
@@ -3641,6 +3659,8 @@ class RenderMixin:
             job.settings.is_trim_mode = bool(state["is_trim_mode"])
             job.settings.trim_start_ms = int(state["trim_start_ms"])
             job.settings.trim_end_ms = int(state["trim_end_ms"])
+            job.settings.trim_ranges = list(state.get("trim_ranges") or [])
+            job.settings.trim_sequence = list(state.get("trim_sequence") or [])
             if not hasattr(self, "_queue_job_session_memory"):
                 self._queue_job_session_memory = {}
             self._queue_job_session_memory[job.id] = state
@@ -3660,6 +3680,9 @@ class RenderMixin:
             "is_trim_mode": bool(state["is_trim_mode"]),
             "trim_start_ms": int(state["trim_start_ms"]),
             "trim_end_ms": int(state["trim_end_ms"]),
+            "trim_ranges": list(state.get("trim_ranges") or []),
+            "trim_sequence": list(state.get("trim_sequence") or []),
+            "active_segment_id": state.get("active_segment_id"),
         }
 
     def _persist_trim_for_current_clip(self) -> None:
@@ -3675,6 +3698,8 @@ class RenderMixin:
             job.settings.is_trim_mode = bool(state["is_trim_mode"])
             job.settings.trim_start_ms = int(state["trim_start_ms"])
             job.settings.trim_end_ms = int(state["trim_end_ms"])
+            job.settings.trim_ranges = list(state.get("trim_ranges") or [])
+            job.settings.trim_sequence = list(state.get("trim_sequence") or [])
             if not hasattr(self, "_queue_job_session_memory"):
                 self._queue_job_session_memory = {}
             self._queue_job_session_memory[job.id] = state
@@ -5545,11 +5570,16 @@ class RenderMixin:
                     "is_trim_mode": False,
                     "trim_start_ms": 0,
                     "trim_end_ms": 0,
+                    "trim_ranges": [],
+                    "trim_sequence": [],
+                    "active_segment_id": None,
                 }
                 if payload.settings is not None:
                     payload.settings.is_trim_mode = False
                     payload.settings.trim_start_ms = 0
                     payload.settings.trim_end_ms = 0
+                    payload.settings.trim_ranges = []
+                    payload.settings.trim_sequence = []
             self._start_async_queue_add(payload, clip_path, was_duplicate)
             return None
 
@@ -5560,6 +5590,8 @@ class RenderMixin:
             job.settings.is_trim_mode = False
             job.settings.trim_start_ms = 0
             job.settings.trim_end_ms = 0
+            job.settings.trim_ranges = []
+            job.settings.trim_sequence = []
         return self._commit_queue_job(job, clip_path, was_duplicate, sync_ui=False)
 
     def _remember_job_salvage(self, job) -> None:

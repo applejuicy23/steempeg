@@ -2938,6 +2938,9 @@ class PlayerMixin(VideoSurfaceInput):
         trim_start_ms: int = 0,
         trim_end_ms: int = 0,
         *,
+        trim_ranges: list[dict] | None = None,
+        trim_sequence: list[str] | None = None,
+        active_segment_id: str | None = None,
         silent: bool = False,
     ) -> None:
         """Restore per-clip trim handles and button state (does not toggle via enable_trim_mode)."""
@@ -2947,18 +2950,45 @@ class PlayerMixin(VideoSurfaceInput):
         duration = float(getattr(canvas, "duration_ms", 0) or 0)
         if duration <= 0:
             duration = float(getattr(self, "current_clip_duration_sec", 0) or 0) * 1000.0
+        if duration > 0 and canvas.trim_controller.duration_ms <= 0:
+            canvas.trim_controller.set_duration(duration)
 
-        if is_trim_mode and trim_end_ms > trim_start_ms and duration > 0:
-            start = max(0.0, min(float(trim_start_ms), duration - 1000.0))
-            end = max(start + 1000.0, min(float(trim_end_ms), duration))
-            canvas.is_trim_mode = True
-            canvas.trim_start_ms = start
-            canvas.trim_end_ms = end
-            self._set_trim_button_active(True)
-            if not silent:
-                self.custom_timeline.trim_changed.emit(int(start), int(end))
+        has_ranges = bool(trim_ranges)
+        if is_trim_mode and duration > 0 and (has_ranges or trim_end_ms > trim_start_ms):
+            canvas._clear_legacy_trim_staging()
+            if has_ranges:
+                canvas.trim_controller.load_dict(
+                    {
+                        "is_trim_mode": True,
+                        "trim_start_ms": int(trim_start_ms),
+                        "trim_end_ms": int(trim_end_ms),
+                        "trim_ranges": trim_ranges,
+                        "trim_sequence": trim_sequence or [],
+                        "active_segment_id": active_segment_id,
+                    },
+                    record_undo=False,
+                    clear_history=True,
+                    silent_legacy=True,
+                )
+            else:
+                canvas.trim_controller.clear_history()
+                canvas.trim_controller.set_single_range(
+                    float(trim_start_ms),
+                    float(trim_end_ms),
+                    record_undo=False,
+                    silent_legacy=True,
+                )
+            if canvas.is_trim_mode:
+                self._set_trim_button_active(True)
+                if not silent:
+                    self.custom_timeline.trim_changed.emit(
+                        int(canvas.trim_start_ms), int(canvas.trim_end_ms)
+                    )
+            else:
+                self._set_trim_button_active(False)
         else:
             canvas.disable_trim_mode()
+            canvas.trim_controller.clear_history()
             self._set_trim_button_active(False)
         canvas.update()
 
@@ -2981,6 +3011,9 @@ class PlayerMixin(VideoSurfaceInput):
                 pending.get("is_trim_mode", False),
                 pending.get("trim_start_ms", 0),
                 pending.get("trim_end_ms", 0),
+                trim_ranges=pending.get("trim_ranges"),
+                trim_sequence=pending.get("trim_sequence"),
+                active_segment_id=pending.get("active_segment_id"),
                 silent=True,
             )
         if hasattr(self, "_loading_queue_job"):
@@ -3136,50 +3169,31 @@ class PlayerMixin(VideoSurfaceInput):
             self._set_trim_button_active(True)
 
     def set_trim_start_to_playhead(self):
-        """ Sets the left end of the yellow strip with a UNO REVERSAL. """
-        if not hasattr(self, 'custom_timeline'): return
+        """Sets the active segment's left handle to playhead with UNO reversal."""
+        if not hasattr(self, 'custom_timeline'):
+            return
         canvas = self.custom_timeline.canvas
-        pos = canvas.visual_ms
-        old_start = canvas.trim_start_ms
-        old_end = canvas.trim_end_ms
-        duration = old_end - old_start
-        
-        if pos >= old_end:
-            # UNO CARD! The scroller is positioned *after* the end. 
-            # We shift the entire segment as a whole: the scroller becomes the new start, and the end point flies further out! 
-            canvas.trim_start_ms = pos
-            canvas.trim_end_ms = min(pos + duration, canvas.duration_ms)
-        else:
-
-            canvas.trim_start_ms = pos
-            
-        self.custom_timeline.trim_changed.emit(int(canvas.trim_start_ms), int(canvas.trim_end_ms))
+        if not canvas.is_trim_mode:
+            return
+        canvas._clear_legacy_trim_staging()
+        canvas.trim_controller.set_active_start_to(canvas.visual_ms, uno_reverse=True)
         canvas.update()
 
     def set_trim_end_to_playhead(self):
-        """ Sets the right end of the yellow strip with a U-turn. """
-        if not hasattr(self, 'custom_timeline'): return
+        """Sets the active segment's right handle to playhead with a U-turn."""
+        if not hasattr(self, 'custom_timeline'):
+            return
         canvas = self.custom_timeline.canvas
-        pos = canvas.visual_ms
-        old_start = canvas.trim_start_ms
-        old_end = canvas.trim_end_ms
-        duration = old_end - old_start
-        
-        if pos <= old_start:
-            # UNO CARD! The scroller is positioned before the start. 
-            # We shift the entire chunk: the scroller becomes the new end, while the original start flies backward!
-            canvas.trim_end_ms = pos
-            canvas.trim_start_ms = max(pos - duration, 0.0)
-        else:
-            # Standard Click
-            canvas.trim_end_ms = pos
-            
-        self.custom_timeline.trim_changed.emit(int(canvas.trim_start_ms), int(canvas.trim_end_ms))
+        if not canvas.is_trim_mode:
+            return
+        canvas._clear_legacy_trim_staging()
+        canvas.trim_controller.set_active_end_to(canvas.visual_ms, uno_reverse=True)
         canvas.update()
 
     def jump_to_trim_start(self):
-        """ Simply teleports the scroller back to the start of the clipping. """
-        if not hasattr(self, 'custom_timeline'): return
+        """Teleports the playhead back to the active trim segment's start."""
+        if not hasattr(self, 'custom_timeline'):
+            return
         self.custom_timeline.force_jump(self.custom_timeline.trim_start_ms)
 
     def _mpv_has_media(self) -> bool:
@@ -3277,10 +3291,15 @@ class PlayerMixin(VideoSurfaceInput):
         self.custom_timeline.force_jump(new_time)
 
     def get_effective_duration(self):
-        """ Calculates the real duration of the video. If Trim is active, returns only the trimmed part! """
+        """Calculates the real duration of the video (or sum of trim segments when Trim is active)."""
         if hasattr(self, 'custom_timeline') and self.custom_timeline.is_trim_mode:
-            # Return duration of the yellow bar
-            return max(0.1, (self.custom_timeline.trim_end_ms - self.custom_timeline.trim_start_ms) / 1000.0)
+            total_ms = self.custom_timeline.trim_model.total_duration_ms
+            if total_ms > 0:
+                return max(0.1, total_ms / 1000.0)
+            return max(
+                0.1,
+                (self.custom_timeline.trim_end_ms - self.custom_timeline.trim_start_ms) / 1000.0,
+            )
         return getattr(self, 'current_clip_duration_sec', 0)
 
     def on_trim_changed(self, start_ms, end_ms):

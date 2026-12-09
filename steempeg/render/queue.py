@@ -61,6 +61,8 @@ class RenderJobSettings:
     trim_start_ms: int = 0
     trim_end_ms: int = 0
     is_trim_mode: bool = False
+    trim_ranges: List[Dict[str, Any]] = field(default_factory=list)
+    trim_sequence: List[str] = field(default_factory=list)
     custom_target_bitrate: int = 1500
     custom_target_height: int = -1
     # 0 means an older job that only stored kbps. A positive value is the
@@ -135,6 +137,7 @@ class ResolvedRenderParams:
     target_scale_h: int
     trim_start_sec: float
     trim_duration_sec: float
+    trim_ranges: List[tuple[float, float]] = field(default_factory=list)
     container_format: str = "MP4"
     encode_speed: str = "balanced"
     rate_control: str = "bitrate"
@@ -332,6 +335,16 @@ def settings_from_dict(data: Dict[str, Any]) -> RenderJobSettings:
     for key, value in (data or {}).items():
         if key in fields:
             fields[key] = value
+    raw_ranges = fields.get("trim_ranges")
+    if isinstance(raw_ranges, list):
+        fields["trim_ranges"] = [dict(item) for item in raw_ranges if isinstance(item, dict)]
+    else:
+        fields["trim_ranges"] = []
+    raw_seq = fields.get("trim_sequence")
+    if isinstance(raw_seq, list):
+        fields["trim_sequence"] = [str(item) for item in raw_seq if isinstance(item, str) and item]
+    else:
+        fields["trim_sequence"] = []
     return RenderJobSettings(**fields)
 
 

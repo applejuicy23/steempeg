@@ -529,15 +529,23 @@ def snapshot_settings_from_ui(
     trim_start_ms = 0
     trim_end_ms = 0
     is_trim_mode = False
+    trim_ranges: list[dict[str, Any]] = []
+    trim_sequence: list[str] = []
     preview = getattr(app, "_preview_clip_path", None)
     if (
         preview
         and hasattr(app, "custom_timeline")
         and app.custom_timeline.is_trim_mode
     ):
-        is_trim_mode = True
-        trim_start_ms = int(app.custom_timeline.trim_start_ms)
-        trim_end_ms = int(app.custom_timeline.trim_end_ms)
+        from steempeg.core.trim_model import trim_fields_from_snapshot
+
+        snap = app.custom_timeline.trim_model.snapshot
+        tfields = trim_fields_from_snapshot(snap)
+        is_trim_mode = bool(tfields["is_trim_mode"])
+        trim_start_ms = int(tfields["trim_start_ms"])
+        trim_end_ms = int(tfields["trim_end_ms"])
+        trim_ranges = list(tfields["trim_ranges"])
+        trim_sequence = list(tfields["trim_sequence"])
 
     size_slider_index = 0
     if hasattr(ui, "size_slider") and (
@@ -589,6 +597,8 @@ def snapshot_settings_from_ui(
         trim_start_ms=trim_start_ms,
         trim_end_ms=trim_end_ms,
         is_trim_mode=is_trim_mode,
+        trim_ranges=trim_ranges,
+        trim_sequence=trim_sequence,
         custom_target_bitrate=int(getattr(app, "custom_target_bitrate", 1500)),
         custom_target_height=int(getattr(app, "custom_target_height", -1)),
         custom_target_mb=int(getattr(app, "custom_target_mb", 0) or 0),
@@ -682,7 +692,13 @@ def collect_queue_add_payload(
     if not save_dir:
         save_dir = resolve_app_export_folder(app, notify=False)
 
-    trim = {"is_trim_mode": False, "trim_start_ms": 0, "trim_end_ms": 0}
+    trim = {
+        "is_trim_mode": False,
+        "trim_start_ms": 0,
+        "trim_end_ms": 0,
+        "trim_ranges": [],
+        "trim_sequence": [],
+    }
     if not same_preview and hasattr(app, "_trim_state_for_clip"):
         try:
             trim = dict(app._trim_state_for_clip(clip_path) or {})
@@ -831,6 +847,8 @@ def build_render_job_from_payload(payload: QueueAddPayload) -> Optional[RenderJo
         settings.is_trim_mode = bool(payload.trim.get("is_trim_mode", False))
         settings.trim_start_ms = int(payload.trim.get("trim_start_ms", 0))
         settings.trim_end_ms = int(payload.trim.get("trim_end_ms", 0))
+        settings.trim_ranges = list(payload.trim.get("trim_ranges") or [])
+        settings.trim_sequence = list(payload.trim.get("trim_sequence") or [])
 
     settings.output_basename = payload.output_basename or settings.output_basename
 
@@ -839,6 +857,8 @@ def build_render_job_from_payload(payload: QueueAddPayload) -> Optional[RenderJo
             settings.is_trim_mode = False
             settings.trim_start_ms = 0
             settings.trim_end_ms = 0
+            settings.trim_ranges = []
+            settings.trim_sequence = []
 
     icon_path = game_icon_path_for_clip(payload.cache_dir, clip_path)
     if not icon_path or not os.path.exists(icon_path):
@@ -889,11 +909,18 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
         capabilities.av1_encoder_available(),
     )
 
+    from steempeg.core.trim_model import snapshot_from_settings
+
+    trim_snap = snapshot_from_settings(s)
     trim_start_sec = -1.0
     trim_duration_sec = -1.0
-    if s.is_trim_mode and s.trim_end_ms > s.trim_start_ms:
-        trim_start_sec = s.trim_start_ms / 1000.0
-        trim_duration_sec = (s.trim_end_ms - s.trim_start_ms) / 1000.0
+    trim_ranges_sec: list[tuple[float, float]] = []
+    if trim_snap.is_trim_mode:
+        trim_ranges_sec = trim_snap.range_tuples_sec()
+        start_ms, end_ms = trim_snap.legacy_bounds_ms
+        if end_ms > start_ms:
+            trim_start_sec = start_ms / 1000.0
+            trim_duration_sec = (end_ms - start_ms) / 1000.0
 
     orig_fps = s.orig_fps or 60
     max_allowed_fps = min(60, orig_fps)
@@ -979,6 +1006,7 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
         target_scale_h=target_scale_h,
         trim_start_sec=trim_start_sec,
         trim_duration_sec=trim_duration_sec,
+        trim_ranges=trim_ranges_sec,
         container_format=s.container_format or "MP4",
         encode_speed=normalize_encode_speed(s.encode_speed),
         rate_control=normalize_rate_control(s.pro_rate_control),

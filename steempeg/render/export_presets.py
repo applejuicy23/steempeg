@@ -35,6 +35,8 @@ _CLIP_SPECIFIC_KEYS = frozenset(
         "trim_start_ms",
         "trim_end_ms",
         "is_trim_mode",
+        "trim_ranges",
+        "trim_sequence",
         "output_basename",
         "orig_fps",
         "orig_video_mbps",
