@@ -104,6 +104,12 @@ class VersionMilestone:
 # (i) badge = keyed Early v8–v11, or any v12+ version listed here.
 VERSION_MILESTONES: tuple[VersionMilestone, ...] = (
     VersionMilestone(
+        61.0,
+        "⭐",
+        "Smart Renderer and Live Interface Scale",
+        "Smart Renderer for fast stream-copy exports, live interface scaling (with experimental native Qt Live scaling on Windows and Linux), Always Repeat for Trim ranges, and library & UI improvements.",
+    ),
+    VersionMilestone(
         50.0,
         "🌐",
         "Product site",

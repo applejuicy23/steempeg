@@ -1,4 +1,8 @@
 {
+  "61": {
+    "label": "Smart Renderer and Live Interface Scale",
+    "detail": "Smart Renderer for fast stream-copy exports, live interface scaling (with experimental native Qt Live scaling on Windows and Linux), Always Repeat for Trim ranges, and library & UI improvements."
+  },
   "60": {
     "label": "Interface scale and Express Player",
     "detail": "50–150% interface scale, updated Express playback and export controls, performance improvements, and bug fixes."
