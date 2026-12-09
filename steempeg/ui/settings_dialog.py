@@ -3737,31 +3737,86 @@ class SettingsDialog(SteempegDialog):
         )
         self._refresh_player_boost(committed_vol, committed_spd)
 
+    def _settings_telemetry_enabled(app) -> bool:
+        """True when Dev Mode's Settings timing telemetry is enabled (cached on app)."""
+        cached = getattr(app, "_dev_settings_telemetry", None)
+        if cached is not None:
+            return bool(cached)
+        enabled = False
+        if hasattr(app, "load_user_settings"):
+            try:
+                data = app.load_user_settings() or {}
+                if isinstance(data, dict):
+                    enabled = bool(data.get("dev_settings_telemetry", False))
+            except Exception:
+                enabled = False
+        try:
+            app._dev_settings_telemetry = enabled
+        except Exception:
+            pass
+        return enabled
+
     def reject(self) -> None:
         closing_at = time.perf_counter()
+        tel = SettingsDialog._settings_telemetry_enabled(self._app)
         self._stop_visual_preview_timers()
         if self._pane_layout_preview_snapshot is not None:
             from steempeg.ui.pane_layout_editor import restore_geometry
 
             restore_geometry(self._app, self._pane_layout_preview_snapshot)
             self._pane_layout_preview_snapshot = None
-        self._restore_ui_theme_on_cancel()
-        self._restore_icon_shape_on_cancel()
-        self._restore_clip_card_style_on_cancel()
-        self._restore_shell_sides_on_cancel()
-        self._restore_queue_hover_on_cancel()
-        self._restore_shell_tools_title_on_cancel()
-        self._restore_header_layout_on_cancel()
-        self._restore_header_size_on_cancel()
-        self._restore_player_layout_on_cancel()
-        self._restore_player_outline_on_cancel()
-        self._restore_timeline_strip_on_cancel()
-        self._restore_markers_on_strip_on_cancel()
-        self._restore_player_boost_on_cancel()
+        timers_ms = (time.perf_counter() - closing_at) * 1000
+
+        restore_at = time.perf_counter()
+        restore_steps = (
+            ("ui_theme", self._restore_ui_theme_on_cancel),
+            ("icon_shape", self._restore_icon_shape_on_cancel),
+            ("clip_card_style", self._restore_clip_card_style_on_cancel),
+            ("shell_sides", self._restore_shell_sides_on_cancel),
+            ("queue_hover", self._restore_queue_hover_on_cancel),
+            ("shell_tools_title", self._restore_shell_tools_title_on_cancel),
+            ("header_layout", self._restore_header_layout_on_cancel),
+            ("header_size", self._restore_header_size_on_cancel),
+            ("player_layout", self._restore_player_layout_on_cancel),
+            ("player_outline", self._restore_player_outline_on_cancel),
+            ("timeline_strip", self._restore_timeline_strip_on_cancel),
+            ("markers_strip", self._restore_markers_on_strip_on_cancel),
+            ("player_boost", self._restore_player_boost_on_cancel),
+        )
+        slow_parts: list[str] = []
+        for label, step_fn in restore_steps:
+            if tel:
+                t0 = time.perf_counter()
+                step_fn()
+                dt = (time.perf_counter() - t0) * 1000
+                if dt >= 0.5:
+                    slow_parts.append(f"{label}={dt:.1f}ms")
+            else:
+                step_fn()
+        restore_ms = (time.perf_counter() - restore_at) * 1000
+
+        super_at = time.perf_counter()
         super().reject()
+        super_reject_ms = (time.perf_counter() - super_at) * 1000
+
+        discard_at = time.perf_counter()
         if self._form_has_unsaved_changes():
             self._discard_form_edits()
-        logging.info("Settings cancel: %.1f ms", (time.perf_counter() - closing_at) * 1000)
+        discard_ms = (time.perf_counter() - discard_at) * 1000
+
+        total_ms = (time.perf_counter() - closing_at) * 1000
+        logging.info("Settings cancel: %.1f ms", total_ms)
+        if tel:
+            logging.info(
+                "[settings-tel] cancel total=%.1fms timers=%.1fms restore=%.1fms "
+                "super_reject=%.1fms discard=%.1fms slow=[%s]",
+                total_ms,
+                timers_ms,
+                restore_ms,
+                super_reject_ms,
+                discard_ms,
+                ", ".join(slow_parts),
+            )
 
     def _discard_form_edits(self) -> None:
         """Restore the saved field values on the hidden form so it can be reused."""
@@ -4289,6 +4344,7 @@ class SettingsDialog(SteempegDialog):
         import logging
         import time
 
+        commit_at = time.perf_counter()
         self._stop_visual_preview_timers()
         baseline = {key: value for key, value in vars(self).items() if key.startswith("_committed_")}
         try:
@@ -4303,6 +4359,13 @@ class SettingsDialog(SteempegDialog):
             return
         if close:
             self.accept()
+        if SettingsDialog._settings_telemetry_enabled(self._app):
+            logging.info(
+                "[settings-tel] %s total=%.1fms deferred=%d",
+                "save" if close else "apply",
+                (time.perf_counter() - commit_at) * 1000,
+                len(deferred),
+            )
         if not deferred:
             self._reset_apply_baseline()
             return
@@ -4542,11 +4605,33 @@ def show_settings_dialog(app, *, settings_layout: str | None = None) -> None:
         else:
             dlg = SettingsDialog(app, parent=getattr(app, "ui", None), settings_layout=settings_layout)
     built_ms = (time.perf_counter() - opened_at) * 1000
-    QTimer.singleShot(0, lambda: logging.info(
-        "Settings opening: prepared=%s build_ms=%.1f map_ms=%.1f first_ui_turn_ms=%.1f",
-        prepared, built_ms, getattr(dlg, "_map_ms", 0.0),
-        (time.perf_counter() - opened_at) * 1000,
-    ))
+
+    def _log_open_timing() -> None:
+        first_turn_ms = (time.perf_counter() - opened_at) * 1000
+        map_ms = getattr(dlg, "_map_ms", 0.0)
+        logging.info(
+            "Settings opening: prepared=%s build_ms=%.1f map_ms=%.1f first_ui_turn_ms=%.1f",
+            prepared,
+            built_ms,
+            map_ms,
+            first_turn_ms,
+        )
+        if SettingsDialog._settings_telemetry_enabled(app):
+            try:
+                dpr = float(dlg.devicePixelRatioF() or 1.0)
+            except Exception:
+                dpr = 1.0
+            logging.info(
+                "[settings-tel] open prepared=%s build=%.1fms map=%.1fms first_ui_turn=%.1fms dpr=%.2f layout=%s",
+                prepared,
+                built_ms,
+                map_ms,
+                first_turn_ms,
+                dpr,
+                getattr(dlg, "_settings_layout", "?"),
+            )
+
+    QTimer.singleShot(0, _log_open_timing)
     app._app_settings_dlg = dlg
     app._app_settings_open = True
     app._deck_app_settings_focus_idx = 0

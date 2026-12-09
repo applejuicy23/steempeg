@@ -1224,6 +1224,28 @@ class DevModeDialog(SteempegDialog):
         )
         self._sync_splitter_tel_checkboxes()
 
+        # -- Settings timing telemetry --
+        g_stel = QGroupBox("Settings timing telemetry")
+        g_stel_lay = QVBoxLayout(g_stel)
+        g_stel_lay.addWidget(
+            QLabel(
+                "Logs per-phase open / apply / cancel timings to steempeg_*.log "
+                "([settings-tel]). Off = no extra timing."
+            )
+        )
+        tip_stel = g_stel_lay.itemAt(0).widget()
+        if isinstance(tip_stel, QLabel):
+            tip_stel.setWordWrap(True)
+            tip_stel.setStyleSheet("color: #b0b0b0; font-weight: normal;")
+        self._chk_settings_tel = QCheckBox("Track Settings open / cancel timings")
+        self._chk_settings_tel.setToolTip(
+            "Persists as dev_settings_telemetry in settings.json. Default off."
+        )
+        g_stel_lay.addWidget(self._chk_settings_tel)
+        lay.addWidget(g_stel)
+        self._chk_settings_tel.toggled.connect(self._on_settings_tel_toggled)
+        self._sync_settings_tel_checkbox()
+
         # -- Timeline sniper sensor (PyAV hover tip badge) --
         g_sniper = QGroupBox("Timeline sniper sensor")
         g_sniper_lay = QVBoxLayout(g_sniper)
@@ -1642,6 +1664,45 @@ class DevModeDialog(SteempegDialog):
                 pass
         self._tools_log.appendPlainText(
             "Sniper hover sensor " + ("ON." if checked else "OFF (stock).")
+        )
+
+    def _sync_settings_tel_checkbox(self) -> None:
+        chk = getattr(self, "_chk_settings_tel", None)
+        if chk is None:
+            return
+        host = self._resolve_app_host()
+        enabled = False
+        if host is not None:
+            cached = getattr(host, "_dev_settings_telemetry", None)
+            if cached is not None:
+                enabled = bool(cached)
+            elif hasattr(host, "load_user_settings"):
+                try:
+                    data = host.load_user_settings() or {}
+                    enabled = bool(data.get("dev_settings_telemetry", False))
+                    host._dev_settings_telemetry = enabled
+                except Exception:
+                    enabled = False
+        chk.blockSignals(True)
+        chk.setChecked(enabled)
+        chk.blockSignals(False)
+
+    def _on_settings_tel_toggled(self, checked: bool) -> None:
+        host = self._resolve_app_host()
+        flag = bool(checked)
+        if host is not None:
+            try:
+                host._dev_settings_telemetry = flag
+            except Exception:
+                pass
+            if hasattr(host, "save_user_settings"):
+                try:
+                    host.save_user_settings("dev_settings_telemetry", flag)
+                except Exception:
+                    pass
+        self._tools_log.appendPlainText(
+            "Settings timing telemetry "
+            + ("ON — open/apply/cancel Settings; see [settings-tel] in logs." if flag else "OFF.")
         )
 
     def _simulate_ffmpeg_error_dialog(self):
