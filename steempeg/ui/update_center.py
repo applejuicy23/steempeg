@@ -720,6 +720,9 @@ class _PatchGroupWidget(QWidget):
             )
 
 
+_ACTIVE_FETCH_THREADS: set["_ReleaseFetchThread"] = set()
+
+
 class _ReleaseFetchThread(QThread):
     finished_ok = Signal(list)
     finished_error = Signal(str)
@@ -779,6 +782,7 @@ class UpdateCenterDialog(SteempegDialog):
         self._local_backups = local_backups
         self._settings_host = settings_host
         self._fetch_thread: _ReleaseFetchThread | None = None
+        self._closed = False
         self._selected: ReleaseEntry | None = None
         self._latest_version = APP_VERSION_FLOAT
         self._row_widgets: list[_VersionRow | _PatchGroupWidget] = []
@@ -855,8 +859,8 @@ class UpdateCenterDialog(SteempegDialog):
         self._list_host.setObjectName("releaseListHost")
         self._list_host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._list_host.setStyleSheet(
-            f"background-color: {tok.BG_SHELL}; "
-            "QFrame#versionRow QLabel { background: transparent; }"
+            f"QWidget#releaseListHost {{ background-color: {tok.BG_SHELL}; }} "
+            "QFrame#versionRow QLabel { background: transparent; border: none; }"
         )
         self._list_host.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
@@ -1167,19 +1171,41 @@ class UpdateCenterDialog(SteempegDialog):
             self.raise_()
             self.activateWindow()
 
+    def _detach_fetch_thread(self) -> None:
+        """Stop late fetch-thread callbacks and decouple thread lifetime on dialog close."""
+        self._closed = True
+        thread = getattr(self, "_fetch_thread", None)
+        if thread is None:
+            return
+        self._fetch_thread = None
+        for sig, slot in (
+            (thread.finished_ok, self._on_fetch_ok),
+            (thread.finished_error, self._on_fetch_error),
+            (thread.finished_rate_limited, self._on_fetch_rate_limited),
+        ):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+
     def start_release_check(self) -> None:
-        if self._fetch_thread is not None:
+        if self._closed or self._fetch_thread is not None:
             return
         self._status_label.setText("Checking for updates…")
         QTimer.singleShot(0, self._show_cached_catalog)
-        self._fetch_thread = _ReleaseFetchThread(self)
-        self._fetch_thread.finished_ok.connect(self._on_fetch_ok)
-        self._fetch_thread.finished_error.connect(self._on_fetch_error)
-        self._fetch_thread.finished_rate_limited.connect(self._on_fetch_rate_limited)
-        self._fetch_thread.start()
+        thread = _ReleaseFetchThread(None)
+        _ACTIVE_FETCH_THREADS.add(thread)
+        thread.finished.connect(
+            lambda t=thread: (_ACTIVE_FETCH_THREADS.discard(t), t.deleteLater())
+        )
+        self._fetch_thread = thread
+        thread.finished_ok.connect(self._on_fetch_ok)
+        thread.finished_error.connect(self._on_fetch_error)
+        thread.finished_rate_limited.connect(self._on_fetch_rate_limited)
+        thread.start()
 
     def _show_cached_catalog(self) -> None:
-        if self._catalog_fetch_finished:
+        if self._closed or self._catalog_fetch_finished:
             return
         cached = load_releases_cache()
         if not cached:
@@ -1191,6 +1217,8 @@ class UpdateCenterDialog(SteempegDialog):
         self._status_label.setStyleSheet(f"color: {tok.TEXT_MUTED}; font-size: 11px;")
 
     def _on_fetch_ok(self, releases: list):
+        if self._closed:
+            return
         self._catalog_fetch_finished = True
         self._refreshing_catalog = False
         self._on_releases_loaded(releases, from_cache=False)
@@ -1300,6 +1328,8 @@ class UpdateCenterDialog(SteempegDialog):
             self._list_host.setUpdatesEnabled(True)
 
     def _on_fetch_error(self, message: str):
+        if self._closed:
+            return
         self._catalog_fetch_finished = True
         self._refreshing_catalog = False
         if self._releases:
@@ -1311,6 +1341,8 @@ class UpdateCenterDialog(SteempegDialog):
         self._reveal_catalog_shell()
 
     def _on_fetch_rate_limited(self, info: RateLimitInfo):
+        if self._closed:
+            return
         self._catalog_fetch_finished = True
         self._refreshing_catalog = False
         has_cached = bool(self._releases) or not self._hold_hidden_until_catalog
@@ -1561,8 +1593,8 @@ class UpdateCenterDialog(SteempegDialog):
         self._apply_dialog_extras_styles()
         if hasattr(self, "_list_host") and self._list_host is not None:
             self._list_host.setStyleSheet(
-                f"background-color: {tok.BG_SHELL}; "
-                "QFrame#versionRow QLabel { background: transparent; }"
+                f"QWidget#releaseListHost {{ background-color: {tok.BG_SHELL}; }} "
+                "QFrame#versionRow QLabel { background: transparent; border: none; }"
             )
         backup_frame = getattr(self, "_backup_frame", None)
         if backup_frame is not None:
@@ -1595,7 +1627,12 @@ class UpdateCenterDialog(SteempegDialog):
         super().apply_ui_theme_chrome()
         self._refresh_theme_surfaces()
 
+    def done(self, result: int) -> None:
+        self._detach_fetch_thread()
+        super().done(result)
+
     def closeEvent(self, event):
+        self._detach_fetch_thread()
         if self._notes_image_loader is not None:
             self._notes_image_loader.cancel()
             self._notes_image_loader = None
