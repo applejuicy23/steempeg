@@ -60,8 +60,8 @@ def schedule_sync_trim_tools_placement(app) -> None:
     QTimer.singleShot(0, _run)
 
 
-def sync_trim_tools_placement(app) -> None:
-    """Sync Trim tools then marker pill for the current footer width."""
+def sync_trim_tools_placement(app, *, animate: bool = True) -> None:
+    """Sync Trim tools, TA button, Screenshot portal, and marker pill."""
     trim = getattr(app, "btn_trim", None)
     tools = getattr(app, "trim_tools_pill", None)
     markers = getattr(app, "marker_pill", None)
@@ -101,8 +101,8 @@ def sync_trim_tools_placement(app) -> None:
     # hole between tools and Cancel after markers returned inline (FS / resize).
     _sync_trim_tools_nudge(app, tools, trim, active)
 
-    # Markers may have just stacked — re-check so tools cannot stay inline under
-    # the center while markers sit on the bottom row alone.
+    # Markers may have just stacked OR just returned inline — keep tools synced
+    # on the very same pass (wide <-> narrow resize while Trim is ON).
     if (
         active
         and getattr(app, "_marker_pill_placement", None) == "below"
@@ -112,9 +112,25 @@ def sync_trim_tools_placement(app) -> None:
         tools.show()
         _ensure_footer_overlay_visible(tools)
         _reposition_tools_below(app, trim, tools)
+    elif (
+        getattr(app, "_marker_pill_placement", None) != "below"
+        and getattr(app, "_trim_tools_placement", None) == "below"
+        and not _should_drop_below(app)
+    ):
+        _place_tools_left(app, trim, tools)
+        if active:
+            _ensure_footer_overlay_visible(tools)
+        _sync_trim_tools_nudge(app, tools, trim, active)
+
+    _sync_screenshot_portal_and_ta(app, animate=animate)
+
+    if active and getattr(app, "_trim_tools_placement", None) == "below":
+        _reposition_tools_below(app, trim, tools)
+        tools.raise_()
 
     # Markers under theater first, then tools shift left if they would overlap.
     _finalize_overlay_bottom_row(app)
+    _reposition_screenshot_portal(app)
 
 
 def _apply_trim_tools_visibility(app, tools: QWidget, trim: QWidget, active: bool) -> None:
@@ -183,7 +199,9 @@ def _packed_right_width(app, *, include_tools: bool, include_markers: bool) -> i
     seen: set[int] = set()
     for name in names:
         wdg = getattr(app, name, None)
-        if wdg is None or (wdg.isHidden() and name != "trim_tools_pill"):
+        if wdg is None or (
+            wdg.isHidden() and name not in ("trim_tools_pill", "btn_screenshot")
+        ):
             continue
         wid = id(wdg)
         if wid in seen:
@@ -194,7 +212,21 @@ def _packed_right_width(app, *, include_tools: bool, include_markers: bool) -> i
         ) is not None:
             continue
         seen.add(wid)
-        widths.append(max(wdg.minimumWidth(), min(wdg.sizeHint().width(), wdg.maximumWidth())))
+        w_val = max(wdg.minimumWidth(), min(wdg.sizeHint().width(), wdg.maximumWidth()))
+        if name == "trim_tools_pill":
+            btn_ta = getattr(app, "btn_trim_advanced", None)
+            if btn_ta is not None and (
+                getattr(app, "_trim_advanced_placement", "pill") == "rail"
+                or btn_ta.isHidden()
+            ):
+                ta_w = max(
+                    btn_ta.minimumWidth(),
+                    min(btn_ta.sizeHint().width(), btn_ta.maximumWidth()),
+                )
+                pill_lay = wdg.layout()
+                pill_gap = max(0, pill_lay.spacing()) if pill_lay is not None else 4
+                w_val += ta_w + pill_gap
+        widths.append(w_val)
     trim = getattr(app, "btn_trim", None)
     _, layout = _right_host(trim) if trim is not None else (None, None)
     spacing = max(0, layout.spacing()) if layout is not None else 0
@@ -603,7 +635,7 @@ def _place_markers_inline(app, markers: QWidget) -> None:
     screenshot = getattr(app, "btn_screenshot", None)
     trim = getattr(app, "btn_trim", None)
     pill = getattr(app, "pill_container", None)
-    anchor = screenshot or trim or pill
+    anchor = trim or pill or screenshot
     if anchor is None:
         return
     host, layout = _right_host(anchor)
@@ -628,10 +660,20 @@ def _place_markers_inline(app, markers: QWidget) -> None:
     if layout.indexOf(markers) >= 0:
         layout.removeWidget(markers)
 
-    # Original order: … marker | screenshot | tools | trim | theater/fs
+    # Original order: … marker | screenshot | tools/TA | trim | theater/fs
+    btn_ta = getattr(app, "btn_trim_advanced", None)
+    tools = getattr(app, "trim_tools_pill", None)
     if screenshot is not None and layout.indexOf(screenshot) >= 0:
         layout.insertWidget(
             layout.indexOf(screenshot), markers, 0, Qt.AlignmentFlag.AlignVCenter
+        )
+    elif tools is not None and layout.indexOf(tools) >= 0:
+        layout.insertWidget(
+            layout.indexOf(tools), markers, 0, Qt.AlignmentFlag.AlignVCenter
+        )
+    elif btn_ta is not None and layout.indexOf(btn_ta) >= 0:
+        layout.insertWidget(
+            layout.indexOf(btn_ta), markers, 0, Qt.AlignmentFlag.AlignVCenter
         )
     elif trim is not None and layout.indexOf(trim) >= 0:
         layout.insertWidget(
@@ -720,3 +762,321 @@ def _reposition_markers_below(app, markers: QWidget, pill: QWidget) -> None:
         return
     markers.setGeometry(_markers_below_target_rect(app, markers, pill))
     markers.raise_()
+
+
+def _footer_scale_factor(app) -> float:
+    scale_fn = getattr(app, "_footer_interface_scale", None)
+    if callable(scale_fn):
+        try:
+            scale = scale_fn()
+            return float(getattr(scale, "factor", 1.0) or 1.0)
+        except Exception:
+            pass
+    row = getattr(app, "_footer_controls_row", None)
+    return float(getattr(row, "_interface_factor", 1.0) or 1.0)
+
+
+def sync_trim_advanced_button_style(app) -> None:
+    """Style ``btn_trim_advanced`` for pill-interior or standalone right-rail mode."""
+    btn_ta = getattr(app, "btn_trim_advanced", None)
+    if btn_ta is None:
+        return
+    from steempeg.ui import design_tokens as tok
+    from steempeg.ui import ui_theme as ut
+
+    chip = max(24, int(btn_ta.width() or btn_ta.minimumWidth() or 40))
+    chip_r = chip // 2
+    if getattr(app, "_trim_advanced_placement", "pill") == "rail":
+        qss = tok.with_tooltip_style(ut.player_chrome_round_button_stylesheet(radius=chip_r))
+    else:
+        qss = tok.with_tooltip_style(
+            f"QPushButton {{ background: transparent; border-radius: {chip_r}px; border: none; }}\n"
+            f"QPushButton:hover {{ background: rgba(255, 255, 255, 40); }}\n"
+            f"QPushButton:pressed {{ background: rgba(255, 255, 255, 60); }}"
+        )
+    btn_ta.setStyleSheet(qss)
+
+
+def _place_trim_advanced_in_pill(app, tools: QWidget, btn_ta: QWidget) -> None:
+    trim = getattr(app, "btn_trim", None)
+    if trim is not None:
+        _host, rail_lay = _right_host(trim)
+        if rail_lay is not None and rail_lay.indexOf(btn_ta) >= 0:
+            rail_lay.removeWidget(btn_ta)
+    pill_lay = tools.layout()
+    if btn_ta.parentWidget() is not tools:
+        btn_ta.setParent(tools)
+    if pill_lay is not None and pill_lay.indexOf(btn_ta) < 0:
+        pill_lay.addWidget(btn_ta)
+    app._trim_advanced_placement = "pill"
+    sync_trim_advanced_button_style(app)
+    tools.updateGeometry()
+
+
+def _place_trim_advanced_in_rail(app, trim: QWidget, btn_ta: QWidget) -> None:
+    tools = getattr(app, "trim_tools_pill", None)
+    if tools is not None and tools.layout() is not None:
+        if tools.layout().indexOf(btn_ta) >= 0:
+            tools.layout().removeWidget(btn_ta)
+            tools.updateGeometry()
+    host, layout = _right_host(trim)
+    if host is None or layout is None:
+        return
+    if btn_ta.parentWidget() is not host:
+        btn_ta.setParent(host)
+    if layout.indexOf(btn_ta) >= 0:
+        layout.removeWidget(btn_ta)
+    trim_idx = layout.indexOf(trim)
+    if trim_idx >= 0:
+        layout.insertWidget(trim_idx, btn_ta, 0, Qt.AlignmentFlag.AlignVCenter)
+    else:
+        layout.addWidget(btn_ta, 0, Qt.AlignmentFlag.AlignVCenter)
+    layout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    app._trim_advanced_placement = "rail"
+    sync_trim_advanced_button_style(app)
+    btn_ta.updateGeometry()
+
+
+def _screenshot_portal_target_rect(app, screenshot: QWidget, overlay: QWidget) -> QRect:
+    """Compute bottom-left destination rect under ``volume_control`` in ``overlay`` coords."""
+    factor = _footer_scale_factor(app)
+    sw = max(
+        24,
+        int(screenshot.minimumWidth() or screenshot.width() or screenshot.sizeHint().width() or 40),
+    )
+    sh = max(
+        24,
+        int(
+            screenshot.minimumHeight()
+            or screenshot.height()
+            or screenshot.sizeHint().height()
+            or 40
+        ),
+    )
+
+    vol = getattr(app, "volume_control", None)
+    anchor_widget = getattr(vol, "btn_icon", None) or vol
+    if anchor_widget is not None:
+        try:
+            tl = anchor_widget.mapTo(overlay, QPoint(0, 0))
+            aw = max(anchor_widget.width(), sw)
+            x = int(tl.x() + (aw - sw) // 2)
+            vol_bottom = int(
+                vol.mapTo(overlay, QPoint(0, vol.height())).y()
+                if vol is not None
+                else (tl.y() + anchor_widget.height())
+            )
+        except RuntimeError:
+            x, vol_bottom = 0, 0
+    else:
+        x, vol_bottom = 0, 0
+
+    lo, hi = _overlay_content_x_bounds(overlay, sw)
+    x = max(lo, min(x, hi))
+
+    row_top = _overlay_row_top_y(app, overlay)
+    if row_top is not None:
+        y = int(row_top + max(0, (_overlay_row_height(app) - sh) // 2))
+    else:
+        y = vol_bottom + max(4, round(6 * factor))
+
+    min_y = vol_bottom + max(4, round(4 * factor))
+    y = max(y, min_y)
+    bottom_margin = 0
+    try:
+        bottom_margin = int(overlay.contentsMargins().bottom())
+    except Exception:
+        pass
+    max_y = max(0, overlay.height() - bottom_margin - sh)
+    if overlay.height() > 0 and max_y >= min_y:
+        y = min(y, max_y)
+    return QRect(x, y, sw, sh)
+
+
+def _place_screenshot_inline(app, screenshot: QWidget) -> None:
+    trim = getattr(app, "btn_trim", None)
+    tools = getattr(app, "trim_tools_pill", None)
+    markers = getattr(app, "marker_pill", None)
+    btn_ta = getattr(app, "btn_trim_advanced", None)
+    anchor = trim or tools or markers
+    if anchor is None:
+        return
+    host, layout = _right_host(anchor)
+    if host is None or layout is None:
+        return
+
+    if screenshot.parentWidget() is not host:
+        screenshot.setParent(host)
+    if layout.indexOf(screenshot) >= 0:
+        layout.removeWidget(screenshot)
+
+    if tools is not None and layout.indexOf(tools) >= 0:
+        insert_idx = layout.indexOf(tools)
+    elif btn_ta is not None and layout.indexOf(btn_ta) >= 0:
+        insert_idx = layout.indexOf(btn_ta)
+    elif trim is not None and layout.indexOf(trim) >= 0:
+        insert_idx = layout.indexOf(trim)
+    elif markers is not None and layout.indexOf(markers) >= 0:
+        insert_idx = layout.indexOf(markers) + 1
+    else:
+        insert_idx = layout.count()
+
+    layout.insertWidget(insert_idx, screenshot, 0, Qt.AlignmentFlag.AlignVCenter)
+    layout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    app._screenshot_placement = "inline"
+    screenshot.show()
+    screenshot.updateGeometry()
+
+
+def _place_screenshot_portal_left(app, screenshot: QWidget, trim: QWidget) -> None:
+    host, layout = _right_host(trim)
+    if layout is not None and layout.indexOf(screenshot) >= 0:
+        layout.removeWidget(screenshot)
+    overlay = _overlay_host(app, trim)
+    if screenshot.parentWidget() is not overlay:
+        screenshot.setParent(overlay)
+    app._screenshot_placement = "portal_left"
+    rect = _screenshot_portal_target_rect(app, screenshot, overlay)
+    screenshot.setGeometry(rect)
+    screenshot.show()
+    screenshot.raise_()
+
+
+def _reposition_screenshot_portal(app) -> None:
+    if getattr(app, "_screenshot_placement", "inline") != "portal_left":
+        return
+    screenshot = getattr(app, "btn_screenshot", None)
+    trim = getattr(app, "btn_trim", None)
+    if screenshot is None or trim is None:
+        return
+    overlay = _overlay_host(app, trim)
+    if screenshot.parentWidget() is not overlay:
+        return
+    screenshot.setGeometry(_screenshot_portal_target_rect(app, screenshot, overlay))
+    screenshot.raise_()
+
+
+def _sync_screenshot_portal_and_ta(app, *, animate: bool = True) -> None:
+    from steempeg.ui.player.controls.footer_pill_anim import (
+        animate_portal_pop,
+        animate_portal_transfer,
+        cancel_portal_anim,
+    )
+
+    trim = getattr(app, "btn_trim", None)
+    tools = getattr(app, "trim_tools_pill", None)
+    screenshot = getattr(app, "btn_screenshot", None)
+    btn_ta = getattr(app, "btn_trim_advanced", None)
+    if trim is None or tools is None:
+        return
+
+    active = _trim_mode_active(app)
+    compressed = getattr(app, "_trim_tools_placement", None) == "below"
+    has_portal_targets = screenshot is not None and getattr(app, "volume_control", None) is not None
+    want_portal = bool(active and compressed and has_portal_targets)
+    target = "portal_left" if want_portal else "inline"
+
+    placement = getattr(app, "_screenshot_placement", "inline")
+    prev_target = getattr(app, "_screenshot_portal_target", placement)
+
+    if not animate or target != prev_target:
+        cancel_portal_anim(screenshot)
+        cancel_portal_anim(btn_ta)
+
+    portal_anim_running = (
+        screenshot is not None and getattr(screenshot, "_footer_portal_anim", None) is not None
+    )
+    app._screenshot_portal_target = target
+
+    if screenshot is None or getattr(app, "volume_control", None) is None:
+        if btn_ta is not None:
+            _place_trim_advanced_in_pill(app, tools, btn_ta)
+            btn_ta.setVisible(active)
+        return
+
+    if placement == target and (not animate or not portal_anim_running):
+        if want_portal:
+            if btn_ta is not None:
+                if getattr(app, "_trim_advanced_placement", "pill") != "rail":
+                    _place_trim_advanced_in_rail(app, trim, btn_ta)
+                btn_ta.show()
+            _reposition_screenshot_portal(app)
+        else:
+            if getattr(app, "_trim_advanced_placement", "pill") != "pill" and btn_ta is not None:
+                _place_trim_advanced_in_pill(app, tools, btn_ta)
+            if btn_ta is not None:
+                btn_ta.setVisible(active)
+            _place_screenshot_inline(app, screenshot)
+        return
+
+    if placement == target:
+        return
+
+    if not animate:
+        if want_portal:
+            _place_screenshot_portal_left(app, screenshot, trim)
+            if btn_ta is not None:
+                _place_trim_advanced_in_rail(app, trim, btn_ta)
+                btn_ta.show()
+        else:
+            if btn_ta is not None:
+                _place_trim_advanced_in_pill(app, tools, btn_ta)
+                btn_ta.setVisible(active)
+            _place_screenshot_inline(app, screenshot)
+        return
+
+    if want_portal:
+        # Remove TA from trim_tools_pill upfront so the below-Trim pill uses its
+        # 3-button width immediately while screenshot collapses on the right rail.
+        if btn_ta is not None:
+            btn_ta.hide()
+            tools.updateGeometry()
+
+        def _enter_swap() -> None:
+            _place_screenshot_portal_left(app, screenshot, trim)
+            if btn_ta is not None:
+                _place_trim_advanced_in_rail(app, trim, btn_ta)
+                animate_portal_pop(btn_ta, show=True)
+
+        def _after_enter() -> None:
+            _reposition_screenshot_portal(app)
+            _finalize_overlay_bottom_row(app)
+
+        animate_portal_transfer(
+            screenshot,
+            swap_fn=_enter_swap,
+            on_finished=_after_enter,
+        )
+    else:
+        if btn_ta is not None and getattr(app, "_trim_advanced_placement", "pill") == "rail":
+
+            def _hide_ta_done() -> None:
+                try:
+                    _place_trim_advanced_in_pill(app, tools, btn_ta)
+                    btn_ta.setVisible(active)
+                except RuntimeError:
+                    pass
+
+            animate_portal_pop(btn_ta, show=False, duration_ms=95, on_finished=_hide_ta_done)
+        elif btn_ta is not None:
+            _place_trim_advanced_in_pill(app, tools, btn_ta)
+            btn_ta.setVisible(active)
+
+        def _exit_swap() -> None:
+            cancel_portal_anim(btn_ta)
+            if btn_ta is not None:
+                _place_trim_advanced_in_pill(app, tools, btn_ta)
+                btn_ta.setVisible(active)
+            _place_screenshot_inline(app, screenshot)
+
+        def _after_exit() -> None:
+            try:
+                schedule_sync_trim_tools_placement(app)
+            except Exception:
+                pass
+
+        animate_portal_transfer(
+            screenshot,
+            swap_fn=_exit_swap,
+            on_finished=_after_exit,
+        )
