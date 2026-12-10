@@ -7,7 +7,12 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton
 
 from steempeg.render.queue import JobStatus
-from steempeg.render.queue_display import format_job_output, format_job_preset, format_job_trim
+from steempeg.render.queue_display import (
+    format_job_output,
+    format_job_preset,
+    format_job_trim,
+    format_job_trim_details,
+)
 from steempeg.render.queue_history import parse_history_job
 from steempeg.ui import design_tokens as tok
 from steempeg.ui.message_dialog import _BTN_PRIMARY, _BTN_SECONDARY, dialog_theme
@@ -69,6 +74,9 @@ class RenderHistoryDetailDialog(SteempegDialog):
         trim = format_job_trim(job.settings)
         if trim != "Full clip":
             self._add_row("Trim", trim.replace("✂️ ", ""))
+            details = format_job_trim_details(job.settings)
+            if details and "  •  " in details:
+                self._add_row("Segments", details.replace("  •  ", "\n"))
 
         self._add_path_row("Source clip", clip_path, clip_exists)
         self._add_path_row("Output file", out_path, file_exists)
