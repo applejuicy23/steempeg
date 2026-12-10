@@ -243,11 +243,14 @@ def estimate_render_duration_sec(mpd_path: str, *, trim_duration_sec: float = -1
     if chunk_count > 0:
         return chunk_count * _CHUNK_SECONDS
 
+    if not str(mpd_path).lower().endswith(".mpd"):
+        return 0.0
+
     try:
         with open(mpd_path, encoding="utf-8") as handle:
             declared = parse_duration_seconds(handle.read())
         if declared and declared > 0:
             return declared
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         pass
     return 0.0

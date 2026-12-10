@@ -544,7 +544,7 @@ def snapshot_settings_from_ui(
         is_trim_mode = bool(tfields["is_trim_mode"])
         trim_start_ms = int(tfields["trim_start_ms"])
         trim_end_ms = int(tfields["trim_end_ms"])
-        trim_ranges = list(tfields["trim_ranges"])
+        trim_ranges = [dict(r) for r in tfields["trim_ranges"]]
         trim_sequence = list(tfields["trim_sequence"])
 
     size_slider_index = 0
@@ -847,7 +847,9 @@ def build_render_job_from_payload(payload: QueueAddPayload) -> Optional[RenderJo
         settings.is_trim_mode = bool(payload.trim.get("is_trim_mode", False))
         settings.trim_start_ms = int(payload.trim.get("trim_start_ms", 0))
         settings.trim_end_ms = int(payload.trim.get("trim_end_ms", 0))
-        settings.trim_ranges = list(payload.trim.get("trim_ranges") or [])
+        settings.trim_ranges = [
+            dict(r) for r in (payload.trim.get("trim_ranges") or []) if isinstance(r, dict)
+        ]
         settings.trim_sequence = list(payload.trim.get("trim_sequence") or [])
 
     settings.output_basename = payload.output_basename or settings.output_basename

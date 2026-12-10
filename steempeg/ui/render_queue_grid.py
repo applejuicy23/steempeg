@@ -25,6 +25,8 @@ from steempeg.render.queue_display import (
     format_job_output,
     format_job_preset,
     format_job_trim,
+    format_job_trim_details,
+    job_has_trim,
 )
 from steempeg.ui.widgets.elided_label import ElidedLabel
 
@@ -211,13 +213,13 @@ class QueueGridJobCard(QWidget):
         )
 
         trim_text = format_job_trim(job.settings)
+        has_trim = job_has_trim(job.settings)
         self._trim_label = QLabel(trim_text)
         self._trim_label.setStyleSheet(
             f"color: #b29ae7; font-size: 11px; background: transparent; {_FONT}"
         )
-        self._trim_label.setVisible(
-            job.settings.is_trim_mode and job.settings.trim_end_ms > job.settings.trim_start_ms
-        )
+        self._trim_label.setToolTip(format_job_trim_details(job.settings) if has_trim else "")
+        self._trim_label.setVisible(has_trim)
 
         self._output_label = ElidedLabel()
         self._output_label.setStyleSheet(
@@ -286,8 +288,9 @@ class QueueGridJobCard(QWidget):
         self._meta_label.setText(format_job_datetime_line(job))
         self._preset_label.setText(format_job_preset(job.settings))
         trim_text = format_job_trim(job.settings)
-        has_trim = job.settings.is_trim_mode and job.settings.trim_end_ms > job.settings.trim_start_ms
+        has_trim = job_has_trim(job.settings)
         self._trim_label.setText(trim_text)
+        self._trim_label.setToolTip(format_job_trim_details(job.settings) if has_trim else "")
         self._trim_label.setVisible(has_trim)
         self._output_label.setText(format_job_output(job))
         self.setAcceptDrops(_job_accepts_drop(job))

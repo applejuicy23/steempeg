@@ -33,7 +33,7 @@ def _estimate_key(app) -> tuple | None:
     ui = app.ui
     tl = getattr(app, "custom_timeline", None)
     trim = (
-        (int(tl.trim_start_ms), int(tl.trim_end_ms))
+        tuple(tl.trim_model.snapshot.range_tuples_ms())
         if tl is not None and tl.is_trim_mode
         else None
     )

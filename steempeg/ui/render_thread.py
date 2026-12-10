@@ -25,6 +25,14 @@ from steempeg.render.gpu_decode import (
     probe_nvdec_source,
     promote_nvdec_command,
 )
+from steempeg.render.multi_trim import (
+    build_multi_trim_filter_complex,
+    build_multi_trim_input_args,
+    normalize_trim_ranges,
+    probe_media_streams,
+    slice_ranges_for_mpds,
+    total_trim_duration_sec,
+)
 from steempeg.core.dash.mpd import estimate_render_duration_sec
 from steempeg.core.dash.repair import DASH_COPY_TIMESTAMP_FILTER
 
@@ -59,7 +67,37 @@ class RenderThread(QThread):
     progress_signal = Signal(str)  
     finished_signal = Signal(bool, str, str) 
 
-    def __init__(self, mpd_paths, quality_text, output_file, ffmpeg_exe, save_dir, selected_encoder, video_bitrate, fps_text, audio_only, mute_audio, audio_format, audio_bitrate_kbps, target_scale_h=-1, trim_start_sec=-1.0, trim_duration_sec=-1.0, encode_speed="balanced", *, rate_control=pro.RATE_BITRATE, quality_value=-1, two_pass=False, ten_bit=False, preset="", tune="", keyint_frames=0, gpu_decode=False, process_priority="normal", smart_renderer=True):
+    def __init__(
+        self,
+        mpd_paths,
+        quality_text,
+        output_file,
+        ffmpeg_exe,
+        save_dir,
+        selected_encoder,
+        video_bitrate,
+        fps_text,
+        audio_only,
+        mute_audio,
+        audio_format,
+        audio_bitrate_kbps,
+        target_scale_h=-1,
+        trim_start_sec=-1.0,
+        trim_duration_sec=-1.0,
+        encode_speed="balanced",
+        *,
+        trim_ranges=None,
+        rate_control=pro.RATE_BITRATE,
+        quality_value=-1,
+        two_pass=False,
+        ten_bit=False,
+        preset="",
+        tune="",
+        keyint_frames=0,
+        gpu_decode=False,
+        process_priority="normal",
+        smart_renderer=True,
+    ):
         super().__init__()
         self.process_priority = process_priority
         self.smart_renderer = smart_renderer
@@ -77,6 +115,7 @@ class RenderThread(QThread):
         self.target_scale_h = target_scale_h 
         self.trim_start_sec = trim_start_sec
         self.trim_duration_sec = trim_duration_sec
+        self.trim_ranges = normalize_trim_ranges(trim_ranges)
         self.mpd_paths = mpd_paths
         self.quality_text = quality_text
         self.output_file = output_file
@@ -98,9 +137,12 @@ class RenderThread(QThread):
         self.is_cancelled = False
         self.is_paused = False
         self.current_process = None
+        self._active_processes = set()
         self._process_lock = Lock()
         self._can_pause_process = False
         self._process_has_children = False
+        self.last_original_stats: dict | None = None
+        self._last_repair_error = ""
 
     @staticmethod
     def _parse_ffmpeg_time_hms(line: str) -> float | None:
@@ -162,6 +204,7 @@ class RenderThread(QThread):
         )
         with self._process_lock:
             self.current_process = process
+            self._active_processes.add(process)
             cancelled = self.is_cancelled
             self._can_pause_process = can_pause and not cancelled
             self._process_has_children = has_children
@@ -176,8 +219,15 @@ class RenderThread(QThread):
         try:
             process.wait()
         finally:
+            if process.stdout is not None:
+                try:
+                    process.stdout.close()
+                except OSError:
+                    pass
             with self._process_lock:
-                self.current_process = None
+                self._active_processes.discard(process)
+                if self.current_process is process:
+                    self.current_process = None
                 self.is_paused = False
                 self._process_has_children = False
 
@@ -216,6 +266,7 @@ class RenderThread(QThread):
         step: int,
         steps: int,
         watch_copy: bool = False,
+        lock_progress_duration: bool = False,
     ) -> None:
         """Run one ffmpeg invocation for a part; raise on cancel / failure."""
         logging.debug(f"FFmpeg cmd for part {part_index} ({step + 1}/{steps}): {cmd}")
@@ -247,7 +298,7 @@ class RenderThread(QThread):
                     last_ffmpeg_output.pop(0)
 
             parsed_dur = self._parse_ffmpeg_duration_hms(line)
-            if parsed_dur and parsed_dur > 0:
+            if not lock_progress_duration and parsed_dur and parsed_dur > 0:
                 if progress_duration <= 0:
                     progress_duration = parsed_dur
                 elif parsed_dur <= progress_duration * 2:
@@ -328,6 +379,7 @@ class RenderThread(QThread):
         step: int,
         steps: int,
         watch_copy: bool = False,
+        lock_progress_duration: bool = False,
     ) -> None:
         """Runs one encode. A dead NVDEC child is retried once on the CPU.
 
@@ -380,22 +432,29 @@ class RenderThread(QThread):
             step=step,
             steps=steps,
             watch_copy=watch_copy,
+            lock_progress_duration=lock_progress_duration,
         )
 
     def cancel(self):
-        """Record cancellation before touching the current FFmpeg process."""
+        """Record cancellation before touching any active FFmpeg child processes."""
         with self._process_lock:
             self.is_cancelled = True
             self._can_pause_process = False
-            process = self.current_process
+            processes = list(self._active_processes)
+            if self.current_process is not None and self.current_process not in processes:
+                processes.append(self.current_process)
             has_children = self._process_has_children
-            if process is not None and self.is_paused and process.poll() is None:
-                try:
-                    psutil.Process(process.pid).resume()
-                except psutil.Error:
-                    logging.debug("Could not resume FFmpeg PID %s before terminating it", process.pid)
-        if process is not None:
-            self._kill_ffmpeg(process, has_children=has_children)
+            for process in processes:
+                if process is not None and self.is_paused and process.poll() is None:
+                    try:
+                        psutil.Process(process.pid).resume()
+                    except psutil.Error:
+                        logging.debug(
+                            "Could not resume FFmpeg PID %s before terminating it", process.pid
+                        )
+        for process in processes:
+            if process is not None:
+                self._kill_ffmpeg(process, has_children=has_children)
 
     def _remove_partial_output(self):
         """Deletes the half-written output file left by a killed finalize step."""
@@ -438,23 +497,33 @@ class RenderThread(QThread):
             return
 
         try:
-            if self._try_smart_renderer():
+            original_ranges = self._effective_original_trim_ranges()
+            if original_ranges and self._is_original_video_export():
+                self._run_original_trimmed_export(original_ranges)
                 return
+
             repair_jump = self._original_repair_jump()
-            if repair_jump is not None and self._try_original_repair(repair_jump):
+            if repair_jump is not None:
+                if not self._try_original_repair(repair_jump):
+                    detail = f" ({self._last_repair_error})" if self._last_repair_error else ""
+                    self._fail_original_export(
+                        f"Original repair could not safely process this damaged recording{detail}."
+                    )
                 return
+
             try:
-                self._export_with_encoder_fallback(repair_fallback=repair_jump is not None)
+                self._export_with_encoder_fallback(repair_fallback=False)
             except _OriginalCopyFailed as exc:
                 self._check_cancelled()
-                logging.warning("Smart Renderer: Original copy reported a problem: %s", exc)
+                self._remove_partial_output()
+                logging.warning("Original copy reported a timeline problem: %s", exc)
                 repair_jump = self._original_repair_jump()
                 if repair_jump is not None:
                     if self._try_original_repair(repair_jump):
                         return
-                else:
-                    self.progress_signal.emit("Recording problem detected. Re-encoding…")
-                self._export_with_encoder_fallback(repair_fallback=True)
+                self._fail_original_export(
+                    f"Original stream copy encountered recording damage ({exc})."
+                )
         except Exception as exc:
             self.finished_signal.emit(False, str(exc), "")
 
@@ -493,12 +562,40 @@ class RenderThread(QThread):
             raise RuntimeError(output.strip()[-1000:] or f"Process exited with {process.returncode}")
         return output
 
+    def _is_original_video_export(self) -> bool:
+        return (
+            "Original" in self.quality_text
+            and "Target File" not in self.quality_text
+            and "Original" in self.fps_text
+            and not self.audio_only
+        )
+
+    def _effective_original_trim_ranges(self) -> list[tuple[float, float]]:
+        if len(self.trim_ranges) >= 2:
+            return list(self.trim_ranges)
+        if self.trim_start_sec >= 0 and self.trim_duration_sec > 0:
+            return [(self.trim_start_sec, self.trim_start_sec + self.trim_duration_sec)]
+        if len(self.trim_ranges) == 1:
+            return list(self.trim_ranges)
+        return []
+
+    def _fail_original_export(self, reason: str) -> None:
+        self._check_cancelled()
+        self._remove_partial_output()
+        msg = (
+            f"{reason} Full re-encoding was NOT started because Original mode preserves the "
+            "source video stream. Select a re-encoding preset (such as 1440p, 1080p, or 720p) "
+            "if you want to re-encode instead."
+        )
+        logging.error("Original export aborted: %s", msg)
+        self.finished_signal.emit(False, msg, "")
+
     def _smart_renderer_active(self) -> bool:
+        has_trim = bool(self._effective_original_trim_ranges())
         return (
             self.smart_renderer
-            and not (self.trim_start_sec >= 0 and self.trim_duration_sec > 0)
-            and "Original" in self.quality_text and "Target File" not in self.quality_text
-            and "Original" in self.fps_text and not self.audio_only
+            and not has_trim
+            and self._is_original_video_export()
             and os.path.splitext(self.output_file)[1].lower() == ".mp4"
         )
 
@@ -527,45 +624,394 @@ class RenderThread(QThread):
                 )
             except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as exc:
                 self._check_cancelled()
-                logging.warning("Partial repair failed: %s", exc)
+                self._remove_partial_output()
+                logging.error("Original partial repair failed: %s", exc)
+                self._last_repair_error = str(exc)
             else:
                 self.finished_signal.emit(True, "", self.output_file)
                 return True
-        self.progress_signal.emit("Partial repair unavailable. Re-encoding the recording…")
         return False
 
-    def _try_smart_renderer(self) -> bool:
-        script = os.environ.get("STEEMPEG_SMART_RENDERER", "").strip()
-        if not script:
-            script = os.environ.get("STEEMPEG_SMART_TRIM", "").strip()
-        if (
-            not script or getattr(sys, "frozen", False)
-            or len(self.mpd_paths) != 1
-            or self.trim_start_sec < 0 or self.trim_duration_sec <= 0
-            or "Original" not in self.quality_text or "Original" not in self.fps_text
-            or self.audio_only or (not self.mute_audio and self.audio_format not in {"AAC", "Copy"})
-            or os.path.splitext(self.output_file)[1].lower() != ".mp4"
-        ):
-            return False
+    def _run_original_trimmed_export(self, ranges: list[tuple[float, float]]) -> None:
+        from steempeg.render.original_cut import OriginalExportError
+        from steempeg.render.smart_renderer import export_original_trimmed
 
-        from steempeg.render.smart_renderer import smart_renderer
-
-        self.progress_signal.emit("Preparing Smart Renderer…")
+        self.progress_signal.emit("Rendering (0.0%)")
         try:
-            smart_renderer(
-                script, self.mpd_paths[0], self.output_file, self.ffmpeg_exe,
-                self.trim_start_sec, self.trim_duration_sec,
-                mute_audio=self.mute_audio, audio_format=self.audio_format,
-                audio_bitrate=self.audio_bitrate_kbps, run=self._run_smart_command,
-                progress=self.progress_signal.emit, check_cancelled=self._check_cancelled,
+            stats = export_original_trimmed(
+                self.mpd_paths,
+                self.output_file,
+                self.ffmpeg_exe,
+                ranges,
+                repair_damage=bool(self.smart_renderer),
+                mute_audio=bool(self.mute_audio),
+                audio_format=self.audio_format,
+                audio_bitrate=self.audio_bitrate_kbps,
+                preferred_encoder=self.selected_encoder,
+                run=self._run_smart_command,
+                progress=self.progress_signal.emit,
+                check_cancelled=self._check_cancelled,
             )
-        except (OSError, RuntimeError, ValueError) as exc:
+        except OriginalExportError as exc:
             self._check_cancelled()
-            logging.info("Smart Renderer skipped: %s", exc)
-            self.progress_signal.emit("Smart Renderer unavailable. Re-encoding…")
-            return False
+            self._remove_partial_output()
+            logging.error("Original export failed: %s", exc)
+            self.finished_signal.emit(False, str(exc), "")
+            return
+        except Exception as exc:
+            self._check_cancelled()
+            self._remove_partial_output()
+            self._fail_original_export(f"Original export failed unexpectedly: {exc}")
+            return
+        self.last_original_stats = stats
         self.finished_signal.emit(True, "", self.output_file)
-        return True
+
+    def _multi_trim_video_profile(self, encoder: str, upload: str) -> tuple[str, str, bool]:
+        """Return ``(scale_filter, encode_rate_args, use_two_pass)`` for Multi-Trim."""
+        if "Original" in self.quality_text and "Target File" not in self.quality_text:
+            bitrate = self.video_bitrate or "12M"
+            return (
+                f"scale=trunc(iw/2)*2:trunc(ih/2)*2{upload}",
+                f"-c:v {encoder} -b:v {bitrate} ",
+                False,
+            )
+        if "Target File Size" in self.quality_text:
+            bitrate_val = int(str(self.video_bitrate).replace("k", ""))
+            bufsize = f"{bitrate_val * 2}k"
+            if self.target_scale_h > 0:
+                scale_filter = f"scale=-2:min(ih\\,{self.target_scale_h})"
+            else:
+                scale_filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+            rate_args = (
+                f"-c:v {encoder} -b:v {self.video_bitrate} "
+                f"-maxrate {self.video_bitrate} -bufsize {bufsize} "
+            )
+            return (
+                f"{scale_filter}{upload}",
+                rate_args,
+                bool(self.two_pass and pro.supports_two_pass(encoder)),
+            )
+        match = re.search(r"^(\d+)p", self.quality_text or "")
+        scale_filter = (
+            f"scale=-2:{match.group(1)}{upload}"
+            if match
+            else f"scale=trunc(iw/2)*2:trunc(ih/2)*2{upload}"
+        )
+        if self.rate_control == pro.RATE_QUALITY and pro.supports_constant_quality(encoder):
+            rate_args = pro.constant_quality_args(encoder, self.quality_value)
+        else:
+            rate_args = f"-b:v {self.video_bitrate} "
+        return scale_filter, f"-c:v {encoder} {rate_args}", False
+
+    def _run_multi_trim_export(
+        self,
+        *,
+        encoder: str,
+        device_args: str,
+        upload: str,
+        ext: str,
+        creation_flags: int,
+        temp_files: list[str],
+        script_files: list[str],
+        two_pass_logs: list[str],
+    ) -> None:
+        """Render Multi-Trim selections via FFmpeg ``filter_complex_script`` per MPD part."""
+        ffprobe = ffprobe_beside(self.ffmpeg_exe)
+        sliced = slice_ranges_for_mpds(self.mpd_paths, self.trim_ranges, ffprobe_exe=ffprobe)
+        if not sliced:
+            raise RuntimeError("No valid Multi-Trim ranges overlap the source recording.")
+
+        part_count = len(sliced)
+        for idx, (mpd_path, part_ranges) in enumerate(sliced):
+            self._check_cancelled()
+            temp_out = os.path.join(self.save_dir, f"temp_steempeg_part_{idx}{ext}")
+            temp_files.append(temp_out)
+
+            streams = probe_media_streams(ffprobe, mpd_path)
+            self._check_cancelled()
+            source_has_audio = bool(streams.get("has_audio"))
+            if self.audio_only and not source_has_audio:
+                raise RuntimeError("Source clip has no audio track.")
+            include_audio = source_has_audio and (self.audio_only or not self.mute_audio)
+
+            audio_fmt = "AAC" if self.audio_format == "Copy" else self.audio_format
+            base_audio = build_audio_args(
+                audio_fmt, self.audio_bitrate_kbps, not include_audio
+            )
+            fps_arg = ""
+            if hasattr(self, "fps_text") and "Original" not in self.fps_text:
+                match_fps = re.search(r"(\d+)", self.fps_text)
+                if match_fps:
+                    fps_arg = f"-r {match_fps.group(1)} "
+
+            v_extra = (
+                pro.preset_args(encoder, self.preset)
+                or video_encoder_extra_args(encoder, self.encode_speed)
+            )
+            v_extra += pro.tune_args(encoder, self.tune) + pro.keyint_args(self.keyint_frames)
+            pix_args = pro.ten_bit_args(encoder) if self.ten_bit else ""
+            inputs_str = " ".join(
+                build_multi_trim_input_args(mpd_path, part_ranges, input_fix="-fflags +igndts ")
+            )
+
+            pre_cmds: list[str] = []
+            if self.audio_only:
+                graph, map_args = build_multi_trim_filter_complex(
+                    part_ranges,
+                    has_audio=True,
+                    audio_only=True,
+                )
+                fc_script = os.path.join(self.save_dir, f"temp_steempeg_fc_{idx}.txt")
+                with open(fc_script, "w", encoding="utf-8") as handle:
+                    handle.write(graph)
+                script_files.append(fc_script)
+                safe_fc = fc_script.replace("\\", "/")
+                map_str = " ".join(map_args)
+                cmd = (
+                    f'"{self.ffmpeg_exe}" {inputs_str} '
+                    f'-filter_complex_script "{safe_fc}" {map_str} '
+                    f'-vn {base_audio} -y "{temp_out}"'
+                )
+            else:
+                scale_filter, rate_args, want_two_pass = self._multi_trim_video_profile(
+                    encoder, upload
+                )
+                graph, map_args = build_multi_trim_filter_complex(
+                    part_ranges,
+                    has_audio=include_audio,
+                    audio_only=False,
+                    video_post_filter=scale_filter,
+                )
+                fc_script = os.path.join(self.save_dir, f"temp_steempeg_fc_{idx}.txt")
+                with open(fc_script, "w", encoding="utf-8") as handle:
+                    handle.write(graph)
+                script_files.append(fc_script)
+                safe_fc = fc_script.replace("\\", "/")
+                map_str = " ".join(map_args)
+
+                pass2_extra = ""
+                if want_two_pass:
+                    if pro.two_pass_runs_twice(encoder):
+                        log_prefix = pro.two_pass_log_prefix(self.save_dir, idx)
+                        two_pass_logs.append(log_prefix)
+                        v_only_graph, v_only_maps = build_multi_trim_filter_complex(
+                            part_ranges,
+                            has_audio=False,
+                            audio_only=False,
+                            video_post_filter=scale_filter,
+                        )
+                        fc_p1 = os.path.join(self.save_dir, f"temp_steempeg_fc_{idx}_p1.txt")
+                        with open(fc_p1, "w", encoding="utf-8") as handle:
+                            handle.write(v_only_graph)
+                        script_files.append(fc_p1)
+                        safe_fc_p1 = fc_p1.replace("\\", "/")
+                        p1_map = " ".join(v_only_maps)
+                        pre_cmds.append(
+                            f'"{self.ffmpeg_exe}" {device_args}{inputs_str} '
+                            f'-filter_complex_script "{safe_fc_p1}" {p1_map} '
+                            f"{fps_arg}{v_extra}{rate_args}{pix_args}"
+                            f"{pro.two_pass_args(encoder, 1, log_prefix)}-an -f null -"
+                        )
+                        pass2_extra = pro.two_pass_args(encoder, 2, log_prefix)
+                    else:
+                        pass2_extra = pro.single_run_two_pass_args(encoder)
+
+                cmd = (
+                    f'"{self.ffmpeg_exe}" {device_args}{inputs_str} '
+                    f'-filter_complex_script "{safe_fc}" {map_str} '
+                    f"{fps_arg}{v_extra}{rate_args}{pix_args}{pass2_extra}"
+                    f'{base_audio} -y "{temp_out}"'
+                )
+
+            expected_dur = total_trim_duration_sec(part_ranges)
+            runs = pre_cmds + [cmd]
+            for step, run_cmd in enumerate(runs):
+                try:
+                    self._run_encoded_part(
+                        run_cmd,
+                        mpd=mpd_path,
+                        temp_mp4=temp_out,
+                        cwd=os.path.dirname(os.path.abspath(mpd_path)),
+                        creation_flags=creation_flags,
+                        part_index=idx,
+                        expected_duration=expected_dur,
+                        step=step,
+                        steps=len(runs),
+                        watch_copy=False,
+                        lock_progress_duration=True,
+                    )
+                except Exception as exc:
+                    if upload and f"-c:v {encoder} " in run_cmd and not self.is_cancelled:
+                        raise _VaapiEncodeFailed(str(exc)) from exc
+                    raise
+
+            self._report_part_progress(idx, part_count, (idx + 1) * 100.0 / part_count)
+
+    def _run_single_or_full_export(
+        self,
+        *,
+        encoder: str,
+        device_args: str,
+        upload: str,
+        ext: str,
+        creation_flags: int,
+        temp_files: list[str],
+        two_pass_logs: list[str],
+        repair_fallback: bool,
+        watch_original_copy: bool,
+    ) -> bool:
+        """Render single-trim or full-clip MPD parts via the v61 command path."""
+        watch_part = False
+        for idx, mpd in enumerate(self.mpd_paths):
+            if self.is_cancelled:
+                raise Exception("Render cancelled by user.")
+
+            temp_mp4 = os.path.join(self.save_dir, f"temp_steempeg_part_{idx}{ext}")
+            temp_files.append(temp_mp4)
+            safe_mpd = mpd.replace("\\", "/")
+
+            fps_arg = ""
+            if hasattr(self, "fps_text") and "Original" not in self.fps_text:
+                match_fps = re.search(r"(\d+)", self.fps_text)
+                if match_fps:
+                    fps_arg = f"-r {match_fps.group(1)} "
+
+            is_mpd = safe_mpd.lower().endswith(".mpd")
+            input_fix = "-fflags +igndts " if is_mpd else ""
+            copy_ts_fix = (
+                f'-bsf:v "{DASH_COPY_TIMESTAMP_FILTER}" '
+                if is_mpd
+                else "-avoid_negative_ts make_zero "
+            )
+
+            trim_args = ""
+            is_trim = self.trim_start_sec >= 0 and self.trim_duration_sec > 0
+            if is_trim:
+                trim_args = f"-ss {self.trim_start_sec:.3f} -t {self.trim_duration_sec:.3f} "
+            trim_args = f"{trim_args}{input_fix}"
+
+            if is_trim:
+                copy_ts_fix = "-avoid_negative_ts make_zero "
+
+            base_audio = build_audio_args(
+                self.audio_format, self.audio_bitrate_kbps, self.mute_audio
+            )
+            enc = encoder
+            v_extra = (
+                pro.preset_args(enc, self.preset)
+                or video_encoder_extra_args(enc, self.encode_speed)
+            )
+            v_extra += pro.tune_args(enc, self.tune) + pro.keyint_args(self.keyint_frames)
+            pix_args = pro.ten_bit_args(enc) if self.ten_bit else ""
+            pre_cmds: list[str] = []
+
+            if self.audio_only:
+                cmd = (
+                    f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" '
+                    f'-vn {base_audio} -y "{temp_mp4}"'
+                )
+            elif "Original" in self.quality_text and "Target File" not in self.quality_text:
+                if is_trim or repair_fallback:
+                    bitrate = self.video_bitrate or "12M"
+                    cut_start = f"-ss {self.trim_start_sec:.3f} " if is_trim else ""
+                    cut_length = f"-t {self.trim_duration_sec:.3f} " if is_trim else ""
+                    cmd = (
+                        f'"{self.ffmpeg_exe}" {device_args}{cut_start}{input_fix}'
+                        f'-i "{safe_mpd}" {cut_length}'
+                        f'-vf "scale=trunc(iw/2)*2:trunc(ih/2)*2{upload}" {fps_arg}{v_extra}'
+                        f'-c:v {enc} -b:v {bitrate} {pix_args}{base_audio} -y "{temp_mp4}"'
+                    )
+                else:
+                    self._stream_copy_used = True
+                    if self.mute_audio:
+                        cmd = (
+                            f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" '
+                            f'{fps_arg}-c:v copy {copy_ts_fix}-an -y "{temp_mp4}"'
+                        )
+                    else:
+                        cmd = (
+                            f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" '
+                            f'{fps_arg}-c copy {copy_ts_fix}-y "{temp_mp4}"'
+                        )
+            elif "Target File Size" in self.quality_text:
+                bitrate_val = int(self.video_bitrate.replace("k", ""))
+                bufsize = f"{bitrate_val * 2}k"
+                if self.target_scale_h > 0:
+                    scale_filter = f"scale=-2:min(ih\\,{self.target_scale_h})"
+                else:
+                    scale_filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+                video = (
+                    f'{device_args}{trim_args}-i "{safe_mpd}" '
+                    f'-vf "{scale_filter}{upload}" {fps_arg}{v_extra}'
+                    f"-c:v {enc} -b:v {self.video_bitrate} -maxrate {self.video_bitrate} "
+                    f"-bufsize {bufsize} {pix_args}"
+                )
+                if self.two_pass and pro.supports_two_pass(enc):
+                    if pro.two_pass_runs_twice(enc):
+                        log_prefix = pro.two_pass_log_prefix(self.save_dir, idx)
+                        two_pass_logs.append(log_prefix)
+                        pre_cmds.append(
+                            f'"{self.ffmpeg_exe}" {video}'
+                            f"{pro.two_pass_args(enc, 1, log_prefix)}-an -f null -"
+                        )
+                        video += pro.two_pass_args(enc, 2, log_prefix)
+                    else:
+                        video += pro.single_run_two_pass_args(enc)
+                cmd = f'"{self.ffmpeg_exe}" {video}{base_audio} -y "{temp_mp4}"'
+            else:
+                match = re.search(r"^(\d+)p", self.quality_text)
+                if match:
+                    target_height = match.group(1)
+                    if (
+                        self.rate_control == pro.RATE_QUALITY
+                        and pro.supports_constant_quality(enc)
+                    ):
+                        rate_args = pro.constant_quality_args(enc, self.quality_value)
+                    else:
+                        rate_args = f"-b:v {self.video_bitrate} "
+                    cmd = (
+                        f'"{self.ffmpeg_exe}" {device_args}{trim_args}-i "{safe_mpd}" '
+                        f'-vf "scale=-2:{target_height}{upload}" {fps_arg}{v_extra}'
+                        f'-c:v {enc} {rate_args}{pix_args}{base_audio} -y "{temp_mp4}"'
+                    )
+                else:
+                    self._stream_copy_used = True
+                    cmd = (
+                        f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" '
+                        f'{fps_arg}-c copy {copy_ts_fix}-y "{temp_mp4}"'
+                    )
+
+            expected_duration = estimate_render_duration_sec(
+                mpd,
+                trim_duration_sec=self.trim_duration_sec if is_trim else -1.0,
+            )
+
+            runs = pre_cmds + [cmd]
+            watch_part = watch_original_copy and safe_mpd.lower().endswith(".mpd")
+            for step, run_cmd in enumerate(runs):
+                try:
+                    self._run_encoded_part(
+                        run_cmd,
+                        mpd=mpd,
+                        temp_mp4=temp_mp4,
+                        cwd=os.path.dirname(mpd),
+                        creation_flags=creation_flags,
+                        part_index=idx,
+                        expected_duration=expected_duration,
+                        step=step,
+                        steps=len(runs),
+                        watch_copy=watch_part,
+                    )
+                except _OriginalCopyFailed:
+                    raise
+                except Exception as exc:
+                    if upload and f"-c:v {enc} " in run_cmd and not self.is_cancelled:
+                        raise _VaapiEncodeFailed(str(exc)) from exc
+                    raise
+
+            part_count = len(self.mpd_paths)
+            self._report_part_progress(idx, part_count, (idx + 1) * 100.0 / part_count)
+        return watch_part
 
     def _run_export(self, encoder: str, *, repair_fallback=False) -> None:
         temp_files = []
@@ -592,184 +1038,32 @@ class RenderThread(QThread):
                     encoder = software_encoder
             # Get the target extension (.mp4, .mp3, .aac) from the final output file
             _, ext = os.path.splitext(self.output_file)
-            
-            # STEP 1: Render each .mpd part
-            for idx, mpd in enumerate(self.mpd_paths):
-                if self.is_cancelled:
-                    raise Exception("Render cancelled by user.")
-                    
-                # Use the correct extension for temporary files
-                temp_mp4 = os.path.join(self.save_dir, f"temp_steempeg_part_{idx}{ext}")
-                temp_files.append(temp_mp4)
-                
-                # Fix paths for FFmpeg (replace backslashes with forward slashes)
-                safe_mpd = mpd.replace('\\', '/')
 
-                fps_arg = ""
-                if hasattr(self, 'fps_text') and "Original" not in self.fps_text:
-                    match_fps = re.search(r'(\d+)', self.fps_text)
-                    if match_fps:
-                        fps_arg = f"-r {match_fps.group(1)} "
-
-                # Some Steam DASH clips ship a corrupt decode timeline: the first
-                # fragment carries a baseMediaDecodeTime that is offset by hundreds of
-                # seconds from the rest (e.g. chunk-0 at 0s, chunk-1 at +944s). ffprobe
-                # and the player hide this because they trust the presentation (PTS)
-                # timeline, but a raw "-c copy" mux writes the broken DTS verbatim and
-                # the muxer pads the gap, turning a 2-minute clip into a 15-minute file
-                # with a frozen tail. +igndts tells ffmpeg to drop the source DTS and
-                # regenerate a clean monotonic one from the (correct) PTS, which fixes
-                # stream copy losslessly and is a harmless no-op for re-encodes.
-                input_fix = "-fflags +igndts "
-
-                # Companion fix for stream copy: a few Steam clips also carry one absurd
-                # multi-hundred-second jump between the first fragment and the rest
-                # (e.g. frame 0 at 0s, the rest anchored at +944s). The mp4 muxer turns
-                # that single gap into an inflated track duration (a 2-minute clip
-                # becomes a 15-minute file with a frozen tail). setts rewrites the
-                # timestamps so any gap larger than 30s collapses to one normal frame
-                # interval, while leaving real sub-30s gaps (legit capture stalls)
-                # untouched. B-frame reorder is preserved because pts keeps its original
-                # offset from dts. Applied to copy only; re-encode paths don't need it.
-                copy_ts_fix = f'-bsf:v "{DASH_COPY_TIMESTAMP_FILTER}" '
-                
-
-                
-                
-                # --- FFMPEG COMMAND GENERATION ---
-                
-                # 0. Inject Trim Arguments BEFORE the input for maximum seeking speed!
-                trim_args = ""
-                is_trim = self.trim_start_sec >= 0 and self.trim_duration_sec > 0
-                if is_trim:
-                    trim_args = f"-ss {self.trim_start_sec:.3f} -t {self.trim_duration_sec:.3f} "
-                trim_args = f"{trim_args}{input_fix}"
-
-                # Trimmed stream-copy segments: the input -ss seek already lands past
-                # the corrupt head fragment, so the video-only setts retimestamp isn't
-                # needed. Worse, setts rewrites ONLY the video timeline (forces it to
-                # start at 0) while the audio keeps its seek-relative timestamps, which
-                # desynced the audio on trims ("кривой звук"). Drop setts for trims and
-                # let avoid_negative_ts shift BOTH streams together so A/V stays in sync.
-                if is_trim:
-                    copy_ts_fix = "-avoid_negative_ts make_zero "
-                
-                # 1. Prepare the audio arguments
-                base_audio = build_audio_args(
-                    self.audio_format, self.audio_bitrate_kbps, self.mute_audio
+            script_files: list[str] = []
+            if len(self.trim_ranges) >= 2:
+                watch_part = False
+                self._run_multi_trim_export(
+                    encoder=encoder,
+                    device_args=device_args,
+                    upload=upload,
+                    ext=ext,
+                    creation_flags=creation_flags,
+                    temp_files=temp_files,
+                    script_files=script_files,
+                    two_pass_logs=two_pass_logs,
                 )
-                enc = encoder
-                v_extra = (
-                    pro.preset_args(enc, self.preset)
-                    or video_encoder_extra_args(enc, self.encode_speed)
+            else:
+                watch_part = self._run_single_or_full_export(
+                    encoder=encoder,
+                    device_args=device_args,
+                    upload=upload,
+                    ext=ext,
+                    creation_flags=creation_flags,
+                    temp_files=temp_files,
+                    two_pass_logs=two_pass_logs,
+                    repair_fallback=repair_fallback,
+                    watch_original_copy=watch_original_copy,
                 )
-                v_extra += pro.tune_args(enc, self.tune) + pro.keyint_args(self.keyint_frames)
-                pix_args = pro.ten_bit_args(enc) if self.ten_bit else ""
-                # Pass-1 analysis runs (two-pass) go before ``cmd`` in this list.
-                pre_cmds: list[str] = []
-
-                # 2. Construct the final command based on video settings
-                if self.audio_only:
-                    cmd = f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" -vn {base_audio} -y "{temp_mp4}"'
-                    
-                elif "Original" in self.quality_text and "Target File" not in self.quality_text:
-                    if is_trim or repair_fallback:
-                        # Copy can only begin on a segment keyframe. Steam chunks are
-                        # a few seconds, so the file would include that leading gap
-                        # and run longer than the trim handles. Re-encode the window.
-                        bitrate = self.video_bitrate or "12M"
-                        cut_start = f"-ss {self.trim_start_sec:.3f} " if is_trim else ""
-                        cut_length = f"-t {self.trim_duration_sec:.3f} " if is_trim else ""
-                        cmd = (
-                            f'"{self.ffmpeg_exe}" {device_args}{cut_start}{input_fix}'
-                            f'-i "{safe_mpd}" {cut_length}'
-                            f'-vf "scale=trunc(iw/2)*2:trunc(ih/2)*2{upload}" {fps_arg}{v_extra}'
-                            f'-c:v {enc} -b:v {bitrate} {pix_args}{base_audio} -y "{temp_mp4}"'
-                        )
-                    else:
-                        self._stream_copy_used = True
-                        if self.mute_audio:
-                            cmd = f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" {fps_arg}-c:v copy {copy_ts_fix}-an -y "{temp_mp4}"'
-                        else:
-                            cmd = f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" {fps_arg}-c copy {copy_ts_fix}-y "{temp_mp4}"'
-                        
-                elif "Target File Size" in self.quality_text:
-                    bitrate_val = int(self.video_bitrate.replace('k', ''))
-                    bufsize = f"{bitrate_val * 2}k" 
-                    
-                    if self.target_scale_h > 0:
-                        scale_filter = f"scale=-2:min(ih\\,{self.target_scale_h})"
-                    else:
-                        scale_filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-                    
-                    video = (
-                        f'{device_args}{trim_args}-i "{safe_mpd}" -vf "{scale_filter}{upload}" {fps_arg}{v_extra}'
-                        f"-c:v {enc} -b:v {self.video_bitrate} -maxrate {self.video_bitrate} "
-                        f"-bufsize {bufsize} {pix_args}"
-                    )
-                    if self.two_pass and pro.supports_two_pass(enc):
-                        if pro.two_pass_runs_twice(enc):
-                            log_prefix = pro.two_pass_log_prefix(self.save_dir, idx)
-                            two_pass_logs.append(log_prefix)
-                            pre_cmds.append(
-                                f'"{self.ffmpeg_exe}" {video}'
-                                f"{pro.two_pass_args(enc, 1, log_prefix)}-an -f null -"
-                            )
-                            video += pro.two_pass_args(enc, 2, log_prefix)
-                        else:
-                            video += pro.single_run_two_pass_args(enc)
-                    cmd = f'"{self.ffmpeg_exe}" {video}{base_audio} -y "{temp_mp4}"'
-                    
-                else:
-                    match = re.search(r'^(\d+)p', self.quality_text)
-                    if match:
-                        target_height = match.group(1)
-                        if (
-                            self.rate_control == pro.RATE_QUALITY
-                            and pro.supports_constant_quality(enc)
-                        ):
-                            rate_args = pro.constant_quality_args(enc, self.quality_value)
-                        else:
-                            rate_args = f"-b:v {self.video_bitrate} "
-                        cmd = (
-                            f'"{self.ffmpeg_exe}" {device_args}{trim_args}-i "{safe_mpd}" '
-                            f'-vf "scale=-2:{target_height}{upload}" {fps_arg}{v_extra}'
-                            f'-c:v {enc} {rate_args}{pix_args}{base_audio} -y "{temp_mp4}"'
-                        )
-                    else:
-                        self._stream_copy_used = True
-                        cmd = f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" {fps_arg}-c copy {copy_ts_fix}-y "{temp_mp4}"'
-
-                expected_duration = estimate_render_duration_sec(
-                    mpd,
-                    trim_duration_sec=self.trim_duration_sec if is_trim else -1.0,
-                )
-
-                runs = pre_cmds + [cmd]
-                watch_part = watch_original_copy and safe_mpd.lower().endswith(".mpd")
-                for step, run_cmd in enumerate(runs):
-                    try:
-                        self._run_encoded_part(
-                            run_cmd,
-                            mpd=mpd,
-                            temp_mp4=temp_mp4,
-                            cwd=os.path.dirname(mpd),
-                            creation_flags=creation_flags,
-                            part_index=idx,
-                            expected_duration=expected_duration,
-                            step=step,
-                            steps=len(runs),
-                            watch_copy=watch_part,
-                        )
-                    except _OriginalCopyFailed:
-                        raise
-                    except Exception as exc:
-                        if upload and f"-c:v {enc} " in run_cmd and not self.is_cancelled:
-                            raise _VaapiEncodeFailed(str(exc)) from exc
-                        raise
-
-                part_count = len(self.mpd_paths)
-                self._report_part_progress(idx, part_count, (idx + 1) * 100.0 / part_count)
 
             # Final check before gluing
             if self.is_cancelled:
@@ -885,6 +1179,12 @@ class RenderThread(QThread):
                 if os.path.exists(tmp):
                     try: os.remove(tmp)
                     except: pass
+            for script_file in script_files:
+                if os.path.exists(script_file):
+                    try:
+                        os.remove(script_file)
+                    except OSError:
+                        pass
             for log_prefix in two_pass_logs:
                 pro.remove_two_pass_logs(log_prefix)
 

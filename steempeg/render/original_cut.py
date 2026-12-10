@@ -1,0 +1,1044 @@
+"""Built-in edge-accurate stream-copy and local GOP repair for Original exports.
+
+Supports single-Trim and Multi-Trim Original exports without requiring external helper
+scripts or falling back to silent full-clip re-encoding:
+
+- Healthy interior intervals between safe IDR/CRA keyframes are stream-copied directly.
+- Trim boundaries inside a GOP locally re-encode only the edge frames (``head``/``tail``)
+  or short intra-GOP ranges that contain fewer than two safe keyframes.
+- When ``repair_damage=True`` (Smart Renderer ON), each Trim range is independently checked
+  for packet anomalies and decode errors; only damaged GOPs inside a Trim are decoded and
+  re-encoded, while all surrounding healthy GOPs remain stream-copied.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from fractions import Fraction
+from math import ceil
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+from steempeg.render.multi_trim import (
+    _H264_PROFILES,
+    probe_video_packets,
+)
+
+_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+_TS_OFFSET = 10
+_EPSILON = Fraction(1, 1000)
+
+_IDR_NAL_TYPES = {"h264": {5}, "hevc": {19, 20}}
+_CRA_NAL_TYPES = {"h264": set(), "hevc": {21}}
+_BENIGN_DECODE_WARNING = re.compile(
+    r"Referenced QT chapter track not found|"
+    r"Application provided invalid, non monotonically increasing dts to muxer"
+)
+
+
+class OriginalExportError(RuntimeError):
+    """Raised when an Original export cannot safely stream-copy or locally repair."""
+
+
+@dataclass(frozen=True)
+class _PacketInfo:
+    pts: Fraction
+    dts: Fraction | None
+    is_key: bool
+    flags: str
+
+
+@dataclass
+class SegmentCutResult:
+    """Metadata and output path for one trimmed Original video segment (video-only MP4)."""
+
+    index: int
+    part_path: Path
+    mode: str  # "stream_copy" | "repaired_partial" | "short_exact"
+    copied_frames: int = 0
+    edge_frames: int = 0
+    repaired_frames: int = 0
+    damaged_gops: int = 0
+    repaired_intervals: list[tuple[float, float]] = field(default_factory=list)
+
+
+def _sec_str(value: Fraction | float) -> str:
+    return f"{float(value):.6f}"
+
+
+def _filter_decode_warnings(text: str) -> str:
+    lines = [
+        line.strip()
+        for line in (text or "").splitlines()
+        if line.strip() and not _BENIGN_DECODE_WARNING.search(line)
+    ]
+    return "\n".join(lines)
+
+
+def _run_bytes(argv: Sequence[str], *, timeout: int = 60) -> tuple[int, bytes, str]:
+    res = subprocess.run(
+        list(argv),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=timeout,
+        creationflags=_NO_WINDOW,
+    )
+    return res.returncode, res.stdout or b"", (res.stderr or b"").decode("utf-8", "replace")
+
+
+def _probe_first_nal_type(
+    ffmpeg: str, source: Path, codec: str, at: Fraction, *, check_cancelled
+) -> int | None:
+    """Return the first picture NAL unit type for the keyframe at ``at`` seconds."""
+    check_cancelled()
+    bsf = "h264_mp4toannexb" if codec == "h264" else "hevc_mp4toannexb"
+    rc, data, _ = _run_bytes(
+        [
+            ffmpeg, "-nostdin", "-v", "error",
+            "-seek_timestamp", "1",
+            "-ss", _sec_str(at + _EPSILON),
+            "-i", str(source),
+            "-map", "0:v:0",
+            "-c", "copy",
+            "-copypriorss", "1",
+            "-bsf:v", bsf,
+            "-frames:v", "1",
+            "-f", codec, "-",
+        ],
+        timeout=60,
+    )
+    check_cancelled()
+    if rc != 0 and not data:
+        return None
+    pos = 0
+    while (pos := data.find(b"\x00\x00\x01", pos) + 3) >= 3 and pos < len(data):
+        header = data[pos]
+        nal = (header & 0x1F) if codec == "h264" else ((header >> 1) & 0x3F)
+        if (nal in (1, 5)) if codec == "h264" else (nal < 32):
+            return nal
+    return None
+
+
+def _resolve_hardware_encoder(codec: str, preferred_encoder: str) -> str | None:
+    """Map selected UI GPU encoder to a matching H.264/HEVC hardware encoder."""
+    enc = (preferred_encoder or "").strip().lower()
+    if not enc or enc in {"libx264", "libx265", "libaom-av1", "libsvtav1"}:
+        return None
+    if "_nvenc" in enc:
+        return "h264_nvenc" if codec == "h264" else ("hevc_nvenc" if codec == "hevc" else None)
+    if "_amf" in enc:
+        return "h264_amf" if codec == "h264" else ("hevc_amf" if codec == "hevc" else None)
+    if "_qsv" in enc:
+        return "h264_qsv" if codec == "h264" else ("hevc_qsv" if codec == "hevc" else None)
+    return None
+
+
+def _build_codec_ts_args(
+    video_meta: dict[str, Any], *, preferred_encoder: str = "", use_hw: bool = True
+) -> list[str]:
+    """Build encoder args for edge/repair MPEG-TS segments matching source video."""
+    codec = str(video_meta.get("codec_name") or "").lower()
+    raw_pix_fmt = str(video_meta.get("pix_fmt") or "yuv420p")
+    hw_enc = _resolve_hardware_encoder(codec, preferred_encoder) if use_hw else None
+    force_pc_range = False
+
+    if hw_enc is not None:
+        pix_fmt = "yuv420p" if raw_pix_fmt == "yuvj420p" else raw_pix_fmt
+        force_pc_range = raw_pix_fmt == "yuvj420p"
+        if hw_enc in {"h264_nvenc", "hevc_nvenc"}:
+            args = [
+                "-c:v", hw_enc,
+                "-preset", "p1",
+                "-rc", "vbr",
+                "-cq", "16" if codec == "h264" else "18",
+                "-b:v", "0",
+                "-bf", "0",
+                "-aud", "1",
+                "-pix_fmt", pix_fmt,
+            ]
+        elif hw_enc in {"h264_amf", "hevc_amf"}:
+            args = [
+                "-c:v", hw_enc,
+                "-quality", "speed",
+                "-rc", "cqp",
+                "-qp_i", "18",
+                "-qp_p", "18",
+                "-bf", "0",
+                "-pix_fmt", pix_fmt,
+            ]
+        else:  # QSV
+            args = [
+                "-c:v", hw_enc,
+                "-preset", "veryfast",
+                "-global_quality", "18",
+                "-bf", "0",
+                "-pix_fmt", pix_fmt,
+            ]
+        if codec == "h264":
+            profile = str(video_meta.get("profile") or "")
+            if profile in _H264_PROFILES:
+                args += ["-profile:v", _H264_PROFILES[profile]]
+    elif codec == "h264":
+        args = [
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "16",
+            "-bf", "0",
+            "-x264-params", "aud=1:repeat-headers=1",
+            "-pix_fmt", raw_pix_fmt,
+        ]
+        profile = str(video_meta.get("profile") or "")
+        if profile in _H264_PROFILES:
+            args += ["-profile:v", _H264_PROFILES[profile]]
+    elif codec == "hevc":
+        args = [
+            "-c:v", "libx265",
+            "-preset", "ultrafast",
+            "-crf", "18",
+            "-x265-params", "bframes=0:repeat-headers=1:log-level=error",
+            "-pix_fmt", raw_pix_fmt,
+        ]
+    else:
+        raise OriginalExportError(
+            f"Original export does not support video codec '{codec}'. "
+            "Select a re-encoding preset (such as 1440p, 1080p, or 720p) instead."
+        )
+
+    has_range = False
+    for option, key in (
+        ("-color_range", "color_range"),
+        ("-colorspace", "color_space"),
+        ("-color_trc", "color_transfer"),
+        ("-color_primaries", "color_primaries"),
+    ):
+        val = video_meta.get(key)
+        if val not in (None, "", "unknown", "reserved"):
+            args += [option, str(val)]
+            if key == "color_range":
+                has_range = True
+    if force_pc_range and not has_range:
+        args += ["-color_range", "pc"]
+    return args
+
+
+def _run_encode_with_hw_fallback(
+    build_cmd: Callable[[list[str]], list[str]],
+    video_meta: dict[str, Any],
+    preferred_encoder: str,
+    run: Callable[..., str],
+    check_cancelled,
+) -> None:
+    """Run local edge/repair encode on GPU first (if enabled), falling back to CPU."""
+    codec = str(video_meta.get("codec_name") or "").lower()
+    hw_enc = _resolve_hardware_encoder(codec, preferred_encoder)
+    if hw_enc is not None:
+        try:
+            hw_args = _build_codec_ts_args(
+                video_meta, preferred_encoder=preferred_encoder, use_hw=True
+            )
+            run(build_cmd(hw_args))
+            return
+        except Exception as exc:
+            check_cancelled()
+            logging.debug("GPU local encode (%s) fell back to CPU: %s", hw_enc, exc)
+    cpu_args = _build_codec_ts_args(video_meta, preferred_encoder="", use_hw=False)
+    run(build_cmd(cpu_args))
+
+
+def _ts_output_args(out_path: Path, delay: Fraction | None) -> list[str]:
+    args: list[str] = []
+    if delay is not None:
+        args += ["-fps_mode", "passthrough", "-enc_time_base:v", "-1"]
+        if delay:
+            args += ["-bsf:v", f"setts=dts=DTS-{float(delay)!r}/TB"]
+    return [
+        *args,
+        "-output_ts_offset", str(_TS_OFFSET),
+        "-mpegts_copyts", "1",
+        "-muxdelay", "0",
+        "-muxpreload", "0",
+        "-f", "mpegts",
+        str(out_path),
+    ]
+
+
+def _between_bsf(low: Fraction, high: Fraction | None, tb: Fraction) -> str:
+    low_tick = ceil(low / tb)
+    if high is None:
+        return f"noise=drop=lt(pts\\,{low_tick})"
+    high_tick = ceil(high / tb)
+    return f"noise=drop=lt(pts\\,{low_tick})+gte(pts\\,{high_tick})"
+
+
+def _probe_range_packets(
+    ffprobe: str,
+    staged: Path,
+    video_index: int,
+    tb: Fraction,
+    origin: Fraction,
+    s: Fraction,
+    e: Fraction,
+    run: Callable[[list[str]], str],
+    check_cancelled,
+) -> tuple[list[_PacketInfo], Fraction]:
+    """Read packets in decode order covering ``[s, e)`` plus a preceding keyframe."""
+    import json
+
+    seek, preroll = s, Fraction(1)
+    while True:
+        check_cancelled()
+        raw = run(
+            [
+                ffprobe, "-v", "error",
+                "-select_streams", str(video_index),
+                "-read_intervals", f"{_sec_str(seek)}%{_sec_str(e + 3)}",
+                "-show_entries", "packet=pts,dts,flags",
+                "-of", "json",
+                str(staged),
+            ]
+        )
+        listed = (json.loads(raw or "{}")).get("packets") or []
+        packets: list[_PacketInfo] = []
+        for pkt in listed:
+            if pkt.get("pts") in (None, "N/A"):
+                raise OriginalExportError("Source video contains packets without PTS timestamps.")
+            pts = Fraction(int(pkt["pts"])) * tb
+            dts = (
+                Fraction(int(pkt["dts"])) * tb
+                if pkt.get("dts") not in (None, "N/A")
+                else None
+            )
+            flags = str(pkt.get("flags") or "")
+            packets.append(_PacketInfo(pts=pts, dts=dts, is_key="K" in flags, flags=flags))
+        if not packets or seek <= origin or any(p.is_key and p.pts <= s for p in packets):
+            return packets, seek
+        seek = max(origin, s - preroll)
+        preroll *= 2
+
+
+def _check_decode_span(
+    ffmpeg: str,
+    staged: Path,
+    video_index: int,
+    lo: Fraction,
+    hi: Fraction,
+    tb: Fraction,
+    run: Callable[[list[str]], str],
+    check_cancelled,
+    *,
+    probe_dir: Path | None = None,
+    keep_probe_ts: Path | None = None,
+) -> bool:
+    """Return True if ``[lo, hi)`` decodes cleanly with strict ``err_detect``."""
+    check_cancelled()
+    if probe_dir is not None:
+        probe_ts = probe_dir / "probe_span.ts"
+        try:
+            run(
+                [
+                    ffmpeg, "-nostdin", "-v", "error", "-y",
+                    "-copyts", "-seek_timestamp", "1",
+                    "-ss", _sec_str(lo),
+                    "-to", _sec_str(hi + 1),
+                    "-i", str(staged),
+                    "-map", f"0:{video_index}",
+                    "-c", "copy", "-copypriorss", "1",
+                    "-bsf:v", _between_bsf(lo, hi, tb),
+                    *_ts_output_args(probe_ts, None),
+                ]
+            )
+            check_cancelled()
+            out = run(
+                [
+                    ffmpeg, "-nostdin", "-v", "error",
+                    "-err_detect", "+crccheck+bitstream+buffer+explode",
+                    "-i", str(probe_ts),
+                    "-map", "0:v:0",
+                    "-fps_mode", "passthrough",
+                    "-enc_time_base:v", "demux",
+                    "-f", "null", "-",
+                ]
+            )
+            check_cancelled()
+            clean = not _filter_decode_warnings(out or "")
+            if clean and keep_probe_ts is not None and probe_ts.is_file():
+                os.replace(probe_ts, keep_probe_ts)
+            return clean
+        except RuntimeError as exc:
+            check_cancelled()
+            return not _filter_decode_warnings(str(exc))
+        finally:
+            try:
+                if probe_ts.exists():
+                    probe_ts.unlink()
+            except OSError:
+                pass
+
+    lo_tick = ceil(lo / tb)
+    hi_tick = ceil(hi / tb)
+    cmd = [
+        ffmpeg, "-nostdin", "-v", "error",
+        "-err_detect", "+crccheck+bitstream+buffer+explode",
+        "-copyts", "-seek_timestamp", "1",
+        "-ss", _sec_str(lo),
+        "-to", _sec_str(hi + 1),
+        "-i", str(staged),
+        "-map", f"0:{video_index}",
+        "-vf", f"select=gte(pts\\,{lo_tick})*lt(pts\\,{hi_tick})",
+        "-fps_mode", "passthrough",
+        "-enc_time_base:v", "demux",
+        "-f", "null", "-",
+    ]
+    try:
+        out = run(cmd)
+    except RuntimeError as exc:
+        check_cancelled()
+        err = _filter_decode_warnings(str(exc))
+        return not err
+    check_cancelled()
+    err = _filter_decode_warnings(out or "")
+    return not err
+
+
+def _gop_has_packet_anomaly(gop_packets: Sequence[_PacketInfo]) -> bool:
+    prev_dts: Fraction | None = None
+    for p in gop_packets:
+        if "C" in p.flags or "c" in p.flags:
+            return True
+        if p.dts is not None:
+            if prev_dts is not None and p.dts <= prev_dts:
+                return True
+            prev_dts = p.dts
+    if len(gop_packets) >= 2:
+        pts_sorted = sorted(p.pts for p in gop_packets)
+        if any((b - a) > Fraction(1, 1) for a, b in zip(pts_sorted, pts_sorted[1:])):
+            return True
+    return False
+
+
+def _localize_damaged_gops(
+    *,
+    ffmpeg: str,
+    staged: Path,
+    video_index: int,
+    tb: Fraction,
+    gop_bounds: list[tuple[Fraction, Fraction]],
+    packets: Sequence[_PacketInfo],
+    probe_dir: Path,
+    run: Callable[[list[str]], str],
+    check_cancelled,
+    healthy_body_ts: Path | None = None,
+) -> set[int]:
+    """Identify exact damaged GOP indices without re-encoding healthy GOPs."""
+    damaged: set[int] = set()
+    for idx, (lo, hi) in enumerate(gop_bounds):
+        gop_pkts = [p for p in packets if lo <= p.pts < hi]
+        if not gop_pkts or _gop_has_packet_anomaly(gop_pkts):
+            damaged.add(idx)
+
+    # First test whole unflagged span; when healthy and no packet anomalies, zero GOPs need repair.
+    unknown_indices = [i for i in range(len(gop_bounds)) if i not in damaged]
+    if not unknown_indices:
+        return damaged
+
+    all_clean_target = (
+        healthy_body_ts
+        if len(unknown_indices) == len(gop_bounds)
+        else None
+    )
+
+    def _probe_subset(indices: list[int]) -> None:
+        if not indices:
+            return
+        # Contiguous slice shortcut: decode [first.lo, last.hi) in one shot.
+        lo = gop_bounds[indices[0]][0]
+        hi = gop_bounds[indices[-1]][1]
+        is_contiguous = indices == list(range(indices[0], indices[-1] + 1))
+        keep_ts = all_clean_target if len(indices) == len(gop_bounds) else None
+        if is_contiguous and _check_decode_span(
+            ffmpeg,
+            staged,
+            video_index,
+            lo,
+            hi,
+            tb,
+            run,
+            check_cancelled,
+            probe_dir=probe_dir,
+            keep_probe_ts=keep_ts,
+        ):
+            return
+        if len(indices) == 1:
+            if is_contiguous or not _check_decode_span(
+                ffmpeg, staged, video_index, lo, hi, tb, run, check_cancelled, probe_dir=probe_dir
+            ):
+                damaged.add(indices[0])
+            return
+        mid = len(indices) // 2
+        _probe_subset(indices[:mid])
+        _probe_subset(indices[mid:])
+
+    # Group contiguous unknown GOPs so already-flagged damaged GOPs don't taint neighbors.
+    run_group: list[int] = []
+    for idx in unknown_indices:
+        if not run_group or idx == run_group[-1] + 1:
+            run_group.append(idx)
+        else:
+            _probe_subset(run_group)
+            run_group = [idx]
+    if run_group:
+        _probe_subset(run_group)
+    return damaged
+
+
+def _encode_short_segment(
+    *,
+    ffmpeg: str,
+    staged: Path,
+    video_meta: dict[str, Any],
+    start_pts: Fraction,
+    end_pts: Fraction,
+    out_path: Path,
+    tag: str,
+    repair_damage: bool,
+    preferred_encoder: str = "",
+    run: Callable[..., str],
+    check_cancelled,
+) -> bool:
+    """Encode an intra-GOP short range (``< 2`` keyframes) to video-only 90k MP4."""
+    check_cancelled()
+    tb = Fraction(str(video_meta.get("time_base") or "1/90000"))
+    v_idx = int(video_meta.get("index") or 0)
+    had_damage = False
+    if repair_damage:
+        had_damage = not _check_decode_span(
+            ffmpeg, staged, v_idx, start_pts, end_pts, tb, run, check_cancelled
+        )
+    err_flags = ["-err_detect", "ignore_err"] if repair_damage else []
+
+    def _build(c_args: list[str]) -> list[str]:
+        return [
+            ffmpeg, "-nostdin", "-v", "error", "-y",
+            *err_flags,
+            "-ss", _sec_str(max(Fraction(0), start_pts - 5)),
+            "-to", _sec_str(end_pts + 1),
+            "-copyts",
+            "-i", str(staged),
+            "-map", f"0:{v_idx}",
+            "-vf",
+            (
+                f"trim=start={float(start_pts):.6f}:end={float(end_pts):.6f},"
+                "setpts=PTS-STARTPTS"
+            ),
+            *c_args,
+            "-video_track_timescale", "90000",
+            "-tag:v", tag,
+            "-an",
+            "-movflags", "+faststart",
+            str(out_path),
+        ]
+
+    _run_encode_with_hw_fallback(_build, video_meta, preferred_encoder, run, check_cancelled)
+    check_cancelled()
+    if not out_path.is_file() or out_path.stat().st_size == 0:
+        raise OriginalExportError("Local short-segment encode produced an empty file.")
+    return had_damage
+
+
+def _probe_ts_timing(
+    ffprobe: str, ts_path: Path, run: Callable[[list[str]], str]
+) -> tuple[Fraction, Fraction, Fraction]:
+    """Return ``(first_pts_minus_dts, first_dts, last_dts)`` in source seconds for a TS part."""
+    import json
+
+    raw = run(
+        [
+            ffprobe, "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "packet=pts_time,dts_time",
+            "-of", "json",
+            str(ts_path),
+        ]
+    )
+    packets = (json.loads(raw or "{}")).get("packets") or []
+    if not packets:
+        raise OriginalExportError(f"Copied TS chunk '{ts_path.name}' contains no video packets.")
+    first, last = packets[0], packets[-1]
+    first_pts = Fraction(first["pts_time"]) - _TS_OFFSET
+    first_dts = Fraction(first["dts_time"]) - _TS_OFFSET
+    last_dts = Fraction(last["dts_time"]) - _TS_OFFSET
+    return first_pts - first_dts, first_dts, last_dts
+
+
+def _verify_segment_mp4(
+    _ffmpeg: str,
+    ffprobe: str,
+    part_path: Path,
+    run: Callable[[list[str]], str],
+    check_cancelled,
+) -> dict[str, Any]:
+    """Verify packet count and strict DTS monotonicity of one segment MP4."""
+    check_cancelled()
+    probe = probe_video_packets(ffprobe, str(part_path), run=run)
+    if int(probe["packets"]) <= 0:
+        raise OriginalExportError(f"Cut segment '{part_path.name}' produced zero video frames.")
+    if int(probe["dts_backwards"]) > 0 or int(probe["dts_equal"]) > 0:
+        raise OriginalExportError(
+            f"Non-monotonic DTS after cut in '{part_path.name}' "
+            f"(backwards={probe['dts_backwards']}, equal={probe['dts_equal']})."
+        )
+    return probe
+
+
+def cut_original_segment(
+    *,
+    staged: Path,
+    video_meta: dict[str, Any],
+    staged_dur: float,
+    start_pts: Fraction,
+    end_pts: Fraction,
+    work: Path,
+    index: int,
+    ffmpeg: str,
+    ffprobe: str,
+    tag: str,
+    repair_damage: bool,
+    preferred_encoder: str = "",
+    run: Callable[..., str],
+    check_cancelled,
+) -> SegmentCutResult:
+    """Cut one ``[start_pts, end_pts)`` range with stream copy and optional local GOP repair."""
+    check_cancelled()
+    codec = str(video_meta.get("codec_name") or "").lower()
+    if codec not in _IDR_NAL_TYPES:
+        raise OriginalExportError(
+            f"Original stream-copy export only supports H.264 and HEVC (got '{codec}'). "
+            "Select a re-encoding preset (such as 1440p, 1080p, or 720p) to re-encode."
+        )
+
+    v_idx = int(video_meta.get("index") or 0)
+    tb = Fraction(str(video_meta.get("time_base") or "1/90000"))
+    origin = Fraction(str(video_meta.get("start_time") or "0"))
+    v_dur = Fraction(str(video_meta.get("duration") or staged_dur or "0"))
+    limit = origin + v_dur
+    if (
+        start_pts < max(Fraction(0), origin)
+        or end_pts <= start_pts
+        or end_pts > limit + Fraction(1, 10)
+    ):
+        raise OriginalExportError(
+            f"Trim range [{float(start_pts):.3f}s, {float(end_pts):.3f}s] is outside "
+            f"source bounds [{float(origin):.3f}s, {float(limit):.3f}s]."
+        )
+
+    seg_dir = work / f"seg_{index:03d}"
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    part_out = work / f"part_{index:03d}.mp4"
+
+    packets, head_seek = _probe_range_packets(
+        ffprobe, staged, v_idx, tb, origin, start_pts, end_pts, run, check_cancelled
+    )
+    frames = sorted(p.pts for p in packets if start_pts <= p.pts < end_pts)
+    if not frames:
+        raise OriginalExportError(
+            f"No video frames found in trim range [{float(start_pts):.3f}s, {float(end_pts):.3f}s]."
+        )
+
+    key_indices = [i for i, p in enumerate(packets) if p.is_key and start_pts <= p.pts <= end_pts]
+    nals: dict[int, int | None] = {}
+    safe_nals = _IDR_NAL_TYPES[codec] | _CRA_NAL_TYPES[codec]
+
+    def _nal(i: int) -> int | None:
+        if i not in nals:
+            nals[i] = _probe_first_nal_type(
+                ffmpeg, staged, codec, packets[i].pts, check_cancelled=check_cancelled
+            )
+        return nals[i]
+
+    def _is_safe(i: int) -> bool:
+        return _nal(i) in safe_nals
+
+    safe_keys = [i for i in key_indices if _is_safe(i)]
+    reaches_eof = end_pts >= limit - Fraction(1, 20)
+
+    # Case C: short intra-GOP range (< 2 safe keyframes, or 1 keyframe not reaching EOF).
+    use_to_eof = len(safe_keys) == 1 and reaches_eof and packets[safe_keys[0]].pts < end_pts
+    if len(safe_keys) < 2 and not use_to_eof:
+        had_dmg = _encode_short_segment(
+            ffmpeg=ffmpeg,
+            staged=staged,
+            video_meta=video_meta,
+            start_pts=start_pts,
+            end_pts=end_pts,
+            out_path=part_out,
+            tag=tag,
+            repair_damage=repair_damage,
+            preferred_encoder=preferred_encoder,
+            run=run,
+            check_cancelled=check_cancelled,
+        )
+        vp = _verify_segment_mp4(ffmpeg, ffprobe, part_out, run, check_cancelled)
+        n_pkts = int(vp["packets"])
+        return SegmentCutResult(
+            index=index,
+            part_path=part_out,
+            mode="repaired_partial" if had_dmg else "short_exact",
+            copied_frames=0,
+            edge_frames=0 if had_dmg else n_pkts,
+            repaired_frames=n_pkts if had_dmg else 0,
+            damaged_gops=1 if had_dmg else 0,
+            repaired_intervals=[(float(start_pts - origin), float(end_pts - origin))]
+            if had_dmg
+            else [],
+        )
+
+    first_i = safe_keys[0]
+    first_pts_k1 = packets[first_i].pts
+    first_is_cra = _nal(first_i) in _CRA_NAL_TYPES[codec]
+
+    if use_to_eof:
+        # Copy from k1 to EOF with no tail.
+        last_i = len(packets)
+        k2_bound: Fraction | None = None
+        gop_keys = safe_keys
+        raw_body = packets[first_i:]
+        body_pkts = [p for p in raw_body if p.pts >= first_pts_k1] if first_is_cra else raw_body
+        tail_frames = 0
+    else:
+        # Case A: >= 2 safe IDR/CRA keyframes inside [start_pts, end_pts].
+        last_i = safe_keys[-1]
+        if first_pts_k1 >= end_pts:
+            # All safe keys sit past frame range end; treat as intra-GOP short cut.
+            had_dmg = _encode_short_segment(
+                ffmpeg=ffmpeg,
+                staged=staged,
+                video_meta=video_meta,
+                start_pts=start_pts,
+                end_pts=end_pts,
+                out_path=part_out,
+                tag=tag,
+                repair_damage=repair_damage,
+                preferred_encoder=preferred_encoder,
+                run=run,
+                check_cancelled=check_cancelled,
+            )
+            vp = _verify_segment_mp4(ffmpeg, ffprobe, part_out, run, check_cancelled)
+            n_pkts = int(vp["packets"])
+            return SegmentCutResult(
+                index=index,
+                part_path=part_out,
+                mode="repaired_partial" if had_dmg else "short_exact",
+                copied_frames=0,
+                edge_frames=0 if had_dmg else n_pkts,
+                repaired_frames=n_pkts if had_dmg else 0,
+                damaged_gops=1 if had_dmg else 0,
+                repaired_intervals=[(float(start_pts - origin), float(end_pts - origin))]
+                if had_dmg
+                else [],
+            )
+
+        k2_key_pts = packets[last_i].pts
+        if _nal(last_i) in _CRA_NAL_TYPES[codec]:
+            leading = [p.pts for p in packets[last_i:] if p.pts < k2_key_pts]
+            k2_bound = min(leading) if leading else k2_key_pts
+        else:
+            k2_bound = k2_key_pts
+
+        raw_body = packets[first_i:last_i]
+        body_pkts = [p for p in raw_body if p.pts >= first_pts_k1] if first_is_cra else raw_body
+        if (
+            not body_pkts
+            or not first_pts_k1 < k2_bound
+            or any(not (first_pts_k1 <= p.pts < k2_bound) for p in body_pkts)
+            or sum(1 for p in packets if first_pts_k1 <= p.pts < k2_bound) != len(body_pkts)
+        ):
+            raise OriginalExportError(
+                f"Cannot isolate closed GOP boundaries for segment #{index + 1} "
+                f"[{float(start_pts):.3f}s, {float(end_pts):.3f}s] (open GOP)."
+            )
+        gop_keys = safe_keys
+        tail_frames = sum(1 for pts in frames if pts >= k2_bound)
+
+    head_frames = sum(1 for pts in frames if pts < first_pts_k1)
+
+    # Split body into discrete GOP intervals [lo, hi) at safe IDR/CRA split points.
+    split_points: list[Fraction] = [first_pts_k1]
+    if not use_to_eof:
+        for ki in gop_keys[1:-1]:
+            kpts = packets[ki].pts
+            if _nal(ki) in _CRA_NAL_TYPES[codec]:
+                lead = [p.pts for p in packets[ki:] if p.pts < kpts]
+                sp = min(lead) if lead else kpts
+            else:
+                sp = kpts
+            if sp > split_points[-1] and sp < k2_bound:
+                split_points.append(sp)
+        split_points.append(k2_bound)
+    else:
+        for ki in gop_keys[1:]:
+            kpts = packets[ki].pts
+            if _nal(ki) in _CRA_NAL_TYPES[codec]:
+                lead = [p.pts for p in packets[ki:] if p.pts < kpts]
+                sp = min(lead) if lead else kpts
+            else:
+                sp = kpts
+            if sp > split_points[-1]:
+                split_points.append(sp)
+        eof_bound = max(p.pts for p in body_pkts) + Fraction(1, 2)
+        split_points.append(eof_bound)
+
+    gop_bounds: list[tuple[Fraction, Fraction]] = list(zip(split_points, split_points[1:]))
+
+    damaged_gops: set[int] = set()
+    reusable_body_ts = seg_dir / "body_000.ts"
+    if repair_damage and gop_bounds:
+        damaged_gops = _localize_damaged_gops(
+            ffmpeg=ffmpeg,
+            staged=staged,
+            video_index=v_idx,
+            tb=tb,
+            gop_bounds=gop_bounds,
+            packets=body_pkts,
+            probe_dir=seg_dir,
+            run=run,
+            check_cancelled=check_cancelled,
+            healthy_body_ts=reusable_body_ts,
+        )
+
+    # Group contiguous healthy GOPs into stream-copy spans and damaged GOPs into repair spans.
+    spans: list[tuple[str, Fraction, Fraction | None]] = []
+    cur_kind: str | None = None
+    cur_lo = first_pts_k1
+    cur_hi: Fraction | None = first_pts_k1
+    for gi, (glo, ghi) in enumerate(gop_bounds):
+        kind = "repair" if gi in damaged_gops else "copy"
+        is_last_eof = use_to_eof and gi == len(gop_bounds) - 1
+        actual_hi = None if (is_last_eof and kind == "copy") else ghi
+        if cur_kind is None:
+            cur_kind, cur_lo, cur_hi = kind, glo, actual_hi
+        elif kind == cur_kind:
+            cur_hi = actual_hi
+        else:
+            spans.append((cur_kind, cur_lo, cur_hi))
+            cur_kind, cur_lo, cur_hi = kind, glo, actual_hi
+    if cur_kind is not None:
+        spans.append((cur_kind, cur_lo, cur_hi))
+
+    # Build TS parts in chronological order. First emit all copy spans to inspect real DTS delay.
+    span_ts_paths: list[Path | None] = [None] * len(spans)
+    copy_timings: dict[int, tuple[Fraction, Fraction, Fraction]] = {}
+    copied_frames = 0
+    for si, (kind, slo, shi) in enumerate(spans):
+        if kind != "copy":
+            continue
+        check_cancelled()
+        ts_path = seg_dir / f"body_{si:03d}.ts"
+        if not (len(spans) == 1 and ts_path.is_file() and ts_path.stat().st_size > 0):
+            cmd = [
+                ffmpeg, "-nostdin", "-v", "error", "-y",
+                "-copyts", "-seek_timestamp", "1",
+                "-ss", _sec_str(slo),
+            ]
+            if shi is not None:
+                cmd += ["-to", _sec_str(shi + 1)]
+            cmd += [
+                "-i", str(staged),
+                "-map", f"0:{v_idx}",
+                "-c", "copy", "-copypriorss", "1",
+                "-bsf:v", _between_bsf(slo, shi, tb),
+                *_ts_output_args(ts_path, None),
+            ]
+            run(cmd)
+        copy_timings[si] = _probe_ts_timing(ffprobe, ts_path, run)
+        span_ts_paths[si] = ts_path
+        copied_frames += sum(
+            1 for p in body_pkts if slo <= p.pts and (shi is None or p.pts < shi)
+        )
+
+    def _safe_repair_seek(target_pts: Fraction) -> Fraction:
+        prev_keys = [p.pts for p in packets if p.is_key and p.pts <= target_pts]
+        return max(origin, (max(prev_keys) if prev_keys else origin) - _EPSILON)
+
+    # Emit repair spans inside body with strictly monotonic DTS between neighbors.
+    repaired_frames = 0
+    repaired_intervals: list[tuple[float, float]] = []
+    for si, (kind, slo, shi) in enumerate(spans):
+        if kind != "repair":
+            continue
+        check_cancelled()
+        ts_path = seg_dir / f"repair_{si:03d}.ts"
+        next_delay = copy_timings[si + 1][0] if (si + 1) in copy_timings else Fraction(0)
+        if (si - 1) in copy_timings:
+            prev_last_dts = copy_timings[si - 1][2]
+            if slo - next_delay > prev_last_dts:
+                dts_delay = next_delay
+            else:
+                dts_delay = max(Fraction(0), (slo - prev_last_dts) / 2)
+        else:
+            dts_delay = next_delay
+
+        lo_tick = ceil(slo / tb)
+        hi_expr = f"*lt(pts\\,{ceil(shi / tb)})" if shi is not None else ""
+        r_seek = _safe_repair_seek(slo)
+
+        def _build_repair_cmd(
+            c_args: list[str],
+            *,
+            _r_seek=r_seek,
+            _shi=shi,
+            _lo_tick=lo_tick,
+            _hi_expr=hi_expr,
+            _ts_path=ts_path,
+            _dts_delay=dts_delay,
+        ) -> list[str]:
+            cmd = [
+                ffmpeg, "-nostdin", "-v", "error", "-y",
+                "-err_detect", "ignore_err",
+                "-copyts", "-noaccurate_seek", "-seek_timestamp", "1",
+                "-ss", _sec_str(_r_seek),
+            ]
+            if _shi is not None:
+                cmd += ["-to", _sec_str(_shi + 1)]
+            cmd += [
+                "-i", str(staged),
+                "-map", f"0:{v_idx}",
+                "-vf", f"select=gte(pts\\,{_lo_tick}){_hi_expr}",
+                *c_args,
+                *_ts_output_args(_ts_path, _dts_delay),
+            ]
+            return cmd
+
+        _run_encode_with_hw_fallback(
+            _build_repair_cmd, video_meta, preferred_encoder, run, check_cancelled
+        )
+        timing = _probe_ts_timing(ffprobe, ts_path, run)
+        copy_timings[si] = timing
+        span_ts_paths[si] = ts_path
+        rep_cnt = sum(1 for p in body_pkts if slo <= p.pts and (shi is None or p.pts < shi))
+        repaired_frames += rep_cnt
+        end_rel = float((shi if shi is not None else limit) - origin)
+        repaired_intervals.append((float(slo - origin), end_rel))
+
+    ordered_ts: list[Path] = []
+    if head_frames > 0:
+        check_cancelled()
+        head_ts = seg_dir / "head.ts"
+        head_delay = copy_timings[0][0] if 0 in copy_timings else Fraction(0)
+        first_frame_tick = ceil(frames[0] / tb)
+        _run_encode_with_hw_fallback(
+            lambda c_args: [
+                ffmpeg, "-nostdin", "-v", "error", "-y",
+                "-copyts", "-noaccurate_seek", "-seek_timestamp", "1",
+                "-ss", _sec_str(head_seek),
+                "-i", str(staged),
+                "-map", f"0:{v_idx}",
+                "-vf", f"select=gte(pts\\,{first_frame_tick})",
+                "-frames:v", str(head_frames),
+                *c_args,
+                *_ts_output_args(head_ts, head_delay),
+            ],
+            video_meta,
+            preferred_encoder,
+            run,
+            check_cancelled,
+        )
+        ordered_ts.append(head_ts)
+
+    ordered_ts.extend(p for p in span_ts_paths if p is not None)
+
+    if tail_frames > 0 and k2_bound is not None:
+        check_cancelled()
+        tail_ts = seg_dir / "tail.ts"
+        last_span_idx = len(spans) - 1
+        last_delay, _, last_dts = copy_timings[last_span_idx]
+        if k2_bound - last_delay > last_dts:
+            tail_delay = last_delay
+        else:
+            tail_delay = max(Fraction(0), (k2_bound - last_dts) / 2)
+        tail_seek = max(
+            origin,
+            max((p.pts for p in packets if p.is_key and p.pts < k2_bound), default=origin)
+            - _EPSILON,
+        )
+        tail_tick = ceil(k2_bound / tb)
+        _run_encode_with_hw_fallback(
+            lambda c_args: [
+                ffmpeg, "-nostdin", "-v", "error", "-y",
+                "-copyts", "-noaccurate_seek", "-seek_timestamp", "1",
+                "-ss", _sec_str(tail_seek),
+                "-i", str(staged),
+                "-map", f"0:{v_idx}",
+                "-vf", f"select=gte(pts\\,{tail_tick})",
+                "-frames:v", str(tail_frames),
+                *c_args,
+                *_ts_output_args(tail_ts, tail_delay),
+            ],
+            video_meta,
+            preferred_encoder,
+            run,
+            check_cancelled,
+        )
+        ordered_ts.append(tail_ts)
+
+    combined_ts = seg_dir / "combined.ts"
+    with combined_ts.open("wb") as dest:
+        for ts_part in ordered_ts:
+            with ts_part.open("rb") as src_f:
+                while chunk := src_f.read(4 * 1024 * 1024):
+                    check_cancelled()
+                    dest.write(chunk)
+
+    mux_tag = tag or ("hev1" if codec == "hevc" else "avc1")
+    run(
+        [
+            ffmpeg, "-nostdin", "-v", "error", "-y",
+            "-copyts", "-itsoffset", str(-_TS_OFFSET),
+            "-i", str(combined_ts),
+            "-map", "0:v:0",
+            "-c:v", "copy",
+            "-tag:v", mux_tag,
+            "-output_ts_offset", _sec_str(-frames[0]),
+            "-an",
+            "-movflags", "+faststart",
+            str(part_out),
+        ]
+    )
+
+    try:
+        _verify_segment_mp4(ffmpeg, ffprobe, part_out, run, check_cancelled)
+    except OriginalExportError as exc:
+        # HEVC segments with newly encoded repair/edge parameter sets require hev1 over hvc1.
+        if codec == "hevc" and mux_tag != "hev1":
+            run(
+                [
+                    ffmpeg, "-nostdin", "-v", "error", "-y",
+                    "-copyts", "-itsoffset", str(-_TS_OFFSET),
+                    "-i", str(combined_ts),
+                    "-map", "0:v:0",
+                    "-c:v", "copy",
+                    "-tag:v", "hev1",
+                    "-output_ts_offset", _sec_str(-frames[0]),
+                    "-an",
+                    "-movflags", "+faststart",
+                    str(part_out),
+                ]
+            )
+            _verify_segment_mp4(ffmpeg, ffprobe, part_out, run, check_cancelled)
+        else:
+            raise exc
+
+    mode = "repaired_partial" if damaged_gops else "stream_copy"
+    return SegmentCutResult(
+        index=index,
+        part_path=part_out,
+        mode=mode,
+        copied_frames=copied_frames,
+        edge_frames=head_frames + tail_frames,
+        repaired_frames=repaired_frames,
+        damaged_gops=len(damaged_gops),
+        repaired_intervals=repaired_intervals,
+    )
