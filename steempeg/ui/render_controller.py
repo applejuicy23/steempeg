@@ -147,6 +147,7 @@ from steempeg.render.queue import (
     save_queue_payload_to_file,
     save_queue_to_file,
 )
+from steempeg.core.trim_model import snapshot_from_settings
 from steempeg.render.queue_display import format_dash_job_summary
 from steempeg.render.queue_history import (
     _utc_now_iso,
@@ -2004,9 +2005,10 @@ class RenderMixin:
             app_id = parse_app_id_from_name(clip_name) or parse_app_id_from_clip_folder(clip_name)
             expected_sec = None
             s = job.settings
-            if s.is_trim_mode and s.trim_end_ms > s.trim_start_ms:
-                expected_sec = (s.trim_end_ms - s.trim_start_ms) / 1000.0
-            elif not s.is_trim_mode:
+            trim_snap = snapshot_from_settings(s)
+            if trim_snap.is_trim_mode and trim_snap.total_duration_ms > 0:
+                expected_sec = trim_snap.total_duration_ms / 1000.0
+            elif not trim_snap.is_trim_mode:
                 # Full-clip job: source length is a fair abort/mismatch check.
                 # Trim jobs must NOT use full source — that caused false "849s vs 12s".
                 expected_sec = duration_from_source_clip(job.clip_path)
@@ -2015,7 +2017,7 @@ class RenderMixin:
 
             quality = getattr(s, "quality_text", "") or ""
             stream_copy = "Original" in quality and "Target File" not in quality
-            if stream_copy and s.is_trim_mode and s.trim_end_ms > s.trim_start_ms:
+            if stream_copy and trim_snap.is_trim_mode and trim_snap.total_duration_ms > 0:
                 # Trimmed Original is re-encoded so the cut can start mid-chunk.
                 stream_copy = False
 
@@ -3519,7 +3521,7 @@ class RenderMixin:
                 "is_trim_mode": bool(s.is_trim_mode),
                 "trim_start_ms": int(s.trim_start_ms or 0),
                 "trim_end_ms": int(s.trim_end_ms or 0),
-                "trim_ranges": list(getattr(s, "trim_ranges", None) or []),
+                "trim_ranges": [dict(r) for r in (getattr(s, "trim_ranges", None) or [])],
                 "trim_sequence": list(getattr(s, "trim_sequence", None) or []),
                 "active_segment_id": None,
                 "container": s.container_format or state["container"],
@@ -3659,7 +3661,7 @@ class RenderMixin:
             job.settings.is_trim_mode = bool(state["is_trim_mode"])
             job.settings.trim_start_ms = int(state["trim_start_ms"])
             job.settings.trim_end_ms = int(state["trim_end_ms"])
-            job.settings.trim_ranges = list(state.get("trim_ranges") or [])
+            job.settings.trim_ranges = [dict(r) for r in (state.get("trim_ranges") or [])]
             job.settings.trim_sequence = list(state.get("trim_sequence") or [])
             if not hasattr(self, "_queue_job_session_memory"):
                 self._queue_job_session_memory = {}
@@ -3680,7 +3682,7 @@ class RenderMixin:
             "is_trim_mode": bool(state["is_trim_mode"]),
             "trim_start_ms": int(state["trim_start_ms"]),
             "trim_end_ms": int(state["trim_end_ms"]),
-            "trim_ranges": list(state.get("trim_ranges") or []),
+            "trim_ranges": [dict(r) for r in (state.get("trim_ranges") or [])],
             "trim_sequence": list(state.get("trim_sequence") or []),
             "active_segment_id": state.get("active_segment_id"),
         }
@@ -3698,7 +3700,7 @@ class RenderMixin:
             job.settings.is_trim_mode = bool(state["is_trim_mode"])
             job.settings.trim_start_ms = int(state["trim_start_ms"])
             job.settings.trim_end_ms = int(state["trim_end_ms"])
-            job.settings.trim_ranges = list(state.get("trim_ranges") or [])
+            job.settings.trim_ranges = [dict(r) for r in (state.get("trim_ranges") or [])]
             job.settings.trim_sequence = list(state.get("trim_sequence") or [])
             if not hasattr(self, "_queue_job_session_memory"):
                 self._queue_job_session_memory = {}
@@ -4709,16 +4711,23 @@ class RenderMixin:
 
     def _format_trim_duration_str(self) -> str:
         job = self._desktop_queue_settings_job()
-        trim = self._capture_trim_state()
         if job is not None:
-            trim = {
-                "is_trim_mode": job.settings.is_trim_mode,
-                "trim_start_ms": job.settings.trim_start_ms,
-                "trim_end_ms": job.settings.trim_end_ms,
-            }
-        if trim["is_trim_mode"]:
-            start_s = trim["trim_start_ms"] / 1000.0
-            end_s = trim["trim_end_ms"] / 1000.0
+            snap = snapshot_from_settings(job.settings)
+        else:
+            snap = snapshot_from_settings(self._capture_trim_state())
+        if snap.is_trim_mode:
+            if len(snap.segments) >= 2:
+                total_sec = max(0, int(snap.total_duration_ms) // 1000)
+                t_h = total_sec // 3600
+                t_m = (total_sec % 3600) // 60
+                t_s = total_sec % 60
+                dur_label = (
+                    f"{t_h}:{t_m:02d}:{t_s:02d}" if t_h > 0 else f"{t_m:02d}:{t_s:02d}"
+                )
+                return f"✂️ {len(snap.segments)} trims · {dur_label}"
+            start_ms, end_ms = snap.legacy_bounds_ms
+            start_s = start_ms / 1000.0
+            end_s = end_ms / 1000.0
             s_h = int(start_s // 3600)
             s_m = int((start_s % 3600) // 60)
             s_s = int(start_s % 60)
@@ -8098,6 +8107,7 @@ class RenderMixin:
                 params.trim_start_sec,
                 params.trim_duration_sec,
                 params.encode_speed,
+                trim_ranges=params.trim_ranges,
                 rate_control=params.rate_control,
                 quality_value=params.quality_value,
                 two_pass=params.two_pass,
