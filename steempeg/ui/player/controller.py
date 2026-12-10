@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from steempeg.core.dash import health
+from steempeg.core.trim_preview import MultiTrimPreviewController
 from steempeg.core.rendered_media import (
     duration_from_source_clip,
     is_sane_media_duration,
@@ -455,6 +456,15 @@ class PlayerMixin(VideoSurfaceInput):
                         logging.debug("Sniper kill on clear failed", exc_info=True)
                     sniper.video_path = None
 
+            preview_ctrl = getattr(self, "_trim_preview_controller", None)
+            if preview_ctrl is not None:
+                preview_ctrl.reset()
+            prev_suppress = getattr(self, "_suppress_trim_state_side_effects", False)
+            self._suppress_trim_state_side_effects = True
+            try:
+                self.custom_timeline.disable_trim_mode(record_undo=False, clear_history=True)
+            finally:
+                self._suppress_trim_state_side_effects = prev_suppress
             self.custom_timeline.set_vlc_time(0, False)
             self.custom_timeline.setEnabled(False)
             self.custom_timeline.set_duration(0)
@@ -1231,7 +1241,40 @@ class PlayerMixin(VideoSurfaceInput):
             )
             was_paused = bool(self.player.pause)
             if was_paused or at_end:
-                if at_end:
+                canvas = getattr(getattr(self, "custom_timeline", None), "canvas", None)
+                multi_restarted = False
+                if canvas is not None and canvas.trim_controller.is_multi_trim:
+                    preview = self._get_trim_preview_controller()
+                    segs = canvas.trim_controller.segments
+                    if segs and (
+                        preview.is_finished
+                        or (at_end and not preview.in_manual_gap_mode)
+                    ):
+                        start_ms = float(segs[0].start_ms)
+                        start_sec = start_ms / 1000.0
+                        if (
+                            at_end
+                            and sys.platform.startswith("linux")
+                            and str(path).lower().rsplit(",", 2)[0].endswith(".mpd")
+                            and not getattr(self, "_is_switching", False)
+                            and not getattr(self, "_awaiting_first_frame", False)
+                        ):
+                            logging.debug("Restarting Linux DASH Multi-Trim preview")
+                            self.player.play(path)
+                            self._ignore_vlc_until = time.time() + 0.75
+                            self._kick_linux_embed_surface()
+                            if start_sec > 0.05:
+                                self._safe_mpv_seek(start_sec)
+                        elif not self._safe_mpv_seek(start_sec):
+                            return
+                        if at_end:
+                            self._restart_from_eof = True
+                        self._ignore_playback_stall(0.5)
+                        preview.notify_restart_preview(start_ms, 0)
+                        self.custom_timeline.force_jump(start_ms, seek=False)
+                        multi_restarted = True
+
+                if at_end and not multi_restarted:
                     if (
                         sys.platform.startswith("linux")
                         and str(path).lower().rsplit(",", 2)[0].endswith(".mpd")
@@ -2905,6 +2948,7 @@ class PlayerMixin(VideoSurfaceInput):
 
     def _set_trim_button_active(self, active: bool) -> None:
         """Sync the Trim / Cancel button and tools pill with trim mode."""
+        self._trim_button_active_state = bool(active)
         if not hasattr(self, "btn_trim"):
             return
         if active:
@@ -2954,42 +2998,47 @@ class PlayerMixin(VideoSurfaceInput):
             canvas.trim_controller.set_duration(duration)
 
         has_ranges = bool(trim_ranges)
-        if is_trim_mode and duration > 0 and (has_ranges or trim_end_ms > trim_start_ms):
-            canvas._clear_legacy_trim_staging()
-            if has_ranges:
-                canvas.trim_controller.load_dict(
-                    {
-                        "is_trim_mode": True,
-                        "trim_start_ms": int(trim_start_ms),
-                        "trim_end_ms": int(trim_end_ms),
-                        "trim_ranges": trim_ranges,
-                        "trim_sequence": trim_sequence or [],
-                        "active_segment_id": active_segment_id,
-                    },
-                    record_undo=False,
-                    clear_history=True,
-                    silent_legacy=True,
-                )
-            else:
-                canvas.trim_controller.clear_history()
-                canvas.trim_controller.set_single_range(
-                    float(trim_start_ms),
-                    float(trim_end_ms),
-                    record_undo=False,
-                    silent_legacy=True,
-                )
-            if canvas.is_trim_mode:
-                self._set_trim_button_active(True)
-                if not silent:
-                    self.custom_timeline.trim_changed.emit(
-                        int(canvas.trim_start_ms), int(canvas.trim_end_ms)
+        self._get_trim_preview_controller().reset()
+        prev_suppress = getattr(self, "_suppress_trim_state_side_effects", False)
+        self._suppress_trim_state_side_effects = bool(silent)
+        try:
+            if is_trim_mode and duration > 0 and (has_ranges or trim_end_ms > trim_start_ms):
+                canvas._clear_legacy_trim_staging()
+                if has_ranges:
+                    canvas.trim_controller.load_dict(
+                        {
+                            "is_trim_mode": True,
+                            "trim_start_ms": int(trim_start_ms),
+                            "trim_end_ms": int(trim_end_ms),
+                            "trim_ranges": trim_ranges,
+                            "trim_sequence": trim_sequence or [],
+                            "active_segment_id": active_segment_id,
+                        },
+                        record_undo=False,
+                        clear_history=True,
+                        silent_legacy=True,
                     )
+                else:
+                    canvas.trim_controller.clear_history()
+                    canvas.trim_controller.set_single_range(
+                        float(trim_start_ms),
+                        float(trim_end_ms),
+                        record_undo=False,
+                        silent_legacy=True,
+                    )
+                if canvas.is_trim_mode:
+                    self._set_trim_button_active(True)
+                    if not silent:
+                        self.custom_timeline.trim_changed.emit(
+                            int(canvas.trim_start_ms), int(canvas.trim_end_ms)
+                        )
+                else:
+                    self._set_trim_button_active(False)
             else:
+                canvas.disable_trim_mode(record_undo=False, clear_history=True)
                 self._set_trim_button_active(False)
-        else:
-            canvas.disable_trim_mode()
-            canvas.trim_controller.clear_history()
-            self._set_trim_button_active(False)
+        finally:
+            self._suppress_trim_state_side_effects = prev_suppress
         canvas.update()
 
     def _deferred_apply_trim_restore(self) -> None:
@@ -3128,6 +3177,58 @@ class PlayerMixin(VideoSurfaceInput):
         if self._safe_mpv_seek(target):
             logging.info("Related-clip seek to %.2fs (dur=%.2fs)", target, dur)
 
+    def _get_trim_preview_controller(self) -> MultiTrimPreviewController:
+        """Lazily create the Multi-Trim playback preview coordinator."""
+        ctrl = getattr(self, "_trim_preview_controller", None)
+        if ctrl is None:
+            ctrl = MultiTrimPreviewController()
+            self._trim_preview_controller = ctrl
+        return ctrl
+
+    def on_trim_state_changed(self, snapshot) -> None:
+        """Keep trim UI controls, repeat state, preview tracking, and render setup in sync."""
+        if not hasattr(self, "custom_timeline"):
+            return
+        canvas = self.custom_timeline.canvas
+        self._get_trim_preview_controller().notify_segments_changed(snapshot.segments)
+
+        want_active = bool(snapshot.is_trim_mode)
+        if getattr(self, "_trim_button_active_state", None) != want_active:
+            self._set_trim_button_active(want_active)
+
+        if not want_active:
+            self._apply_video_border(False)
+            if canvas.repeat_enabled:
+                canvas.set_repeat_enabled(False)
+
+        canvas._remember_repeat_range()
+        if (
+            not getattr(self, "_loading_queue_job", False)
+            and not getattr(self, "_suppress_trim_state_side_effects", False)
+            and not canvas.trim_model.in_edit_transaction
+        ):
+            self.on_trim_changed(int(canvas.trim_start_ms), int(canvas.trim_end_ms))
+
+    def undo_trim(self) -> bool:
+        """Undo the last Multi-Trim operation on the active clip timeline."""
+        if not hasattr(self, "custom_timeline") or not self.custom_timeline.isEnabled():
+            return False
+        canvas = self.custom_timeline.canvas
+        if canvas.duration_ms <= 0 or canvas.drag_state != "none":
+            return False
+        canvas._clear_legacy_trim_staging()
+        return bool(canvas.trim_controller.undo())
+
+    def redo_trim(self) -> bool:
+        """Redo the previously undone Multi-Trim operation on the active clip timeline."""
+        if not hasattr(self, "custom_timeline") or not self.custom_timeline.isEnabled():
+            return False
+        canvas = self.custom_timeline.canvas
+        if canvas.duration_ms <= 0 or canvas.drag_state != "none":
+            return False
+        canvas._clear_legacy_trim_staging()
+        return bool(canvas.trim_controller.redo())
+
     def _deactivate_trim_ui(self):
         """Turn off trim mode on the timeline and reset its button/border chrome."""
         if not hasattr(self, 'custom_timeline'):
@@ -3263,6 +3364,11 @@ class PlayerMixin(VideoSurfaceInput):
         """ Commands MPV to jump. """
         if not hasattr(self, 'custom_timeline') or not self.custom_timeline.isEnabled():
             return
+        canvas = getattr(self.custom_timeline, "canvas", None)
+        if canvas is not None:
+            self._get_trim_preview_controller().notify_manual_seek(
+                float(position_ms), canvas.trim_controller.segments
+            )
         if self._safe_mpv_seek(position_ms / 1000.0):
             self._ignore_playback_stall(0.6)
 
@@ -3328,8 +3434,16 @@ class PlayerMixin(VideoSurfaceInput):
         if not hasattr(self, 'custom_timeline'):
             return
         tl = self.custom_timeline
+        preview_ctrl = getattr(self, "_trim_preview_controller", None)
+        if preview_ctrl is not None:
+            preview_ctrl.reset()
         tl.canvas.set_repeat_clip(None)
-        tl.disable_trim_mode()
+        prev_suppress = getattr(self, "_suppress_trim_state_side_effects", False)
+        self._suppress_trim_state_side_effects = True
+        try:
+            tl.disable_trim_mode(record_undo=False, clear_history=True)
+        finally:
+            self._suppress_trim_state_side_effects = prev_suppress
         if hasattr(tl, 'preview_widget'):
             tl.preview_widget.hide()
             tl.preview_widget.clear_for_new_media()
@@ -5345,6 +5459,10 @@ class PlayerMixin(VideoSurfaceInput):
                     self._set_trim_button_active(True)
                     self.update_final_setup(trim_only=True)
                 if not canvas.sync_repeat_player(self.player, time_sec):
+                    if canvas.trim_controller.is_multi_trim and canvas.trim_controller.segments:
+                        self._get_trim_preview_controller().notify_restart_preview(
+                            float(canvas.trim_controller.segments[0].start_ms), 0
+                        )
                     self._ignore_playback_stall(0.6)
                     return
             
@@ -5377,9 +5495,16 @@ class PlayerMixin(VideoSurfaceInput):
                 self._record_salvage_playback_evidence()
 
             user_scrubbing = canvas is not None and canvas.drag_state == 'playhead'
+            preview_ctrl = self._get_trim_preview_controller()
+            multi_repeat_eof = (
+                canvas is not None
+                and canvas.trim_controller.is_multi_trim
+                and canvas.repeat_enabled
+                and not preview_ctrl.in_manual_gap_mode
+            )
             if at_end:
                 self._restart_from_eof = False
-                if not user_scrubbing:
+                if not user_scrubbing and not multi_repeat_eof:
                     if not self.player.pause:
                         self.player.pause = True
                     self._sync_play_button_icon(paused=True)
@@ -5403,6 +5528,37 @@ class PlayerMixin(VideoSurfaceInput):
                 if canvas is not None:
                     current_ms = float(getattr(canvas, "visual_ms", current_ms) or current_ms)
                 is_playing = False
+            elif canvas is not None and canvas.trim_controller.is_multi_trim:
+                action = preview_ctrl.evaluate(
+                    pos_ms=current_ms,
+                    segments=canvas.trim_controller.segments,
+                    is_playing=is_playing,
+                    at_eof=at_end,
+                    repeat_enabled=bool(canvas.repeat_enabled),
+                    user_scrubbing=user_scrubbing,
+                )
+                if action.kind == "seek" and action.target_ms is not None:
+                    self._safe_mpv_seek(action.target_ms / 1000.0)
+                    if at_end:
+                        if self.player.pause:
+                            self.player.pause = False
+                        self._restart_from_eof = True
+                        self._sync_play_button_icon(paused=False)
+                    self._ignore_playback_stall(0.6)
+                    canvas.set_duration(duration_ms)
+                    canvas.force_jump(action.target_ms, seek=False)
+                    return
+                if action.kind == "finish" and action.target_ms is not None:
+                    if not self.player.pause:
+                        self.player.pause = True
+                    if abs(current_ms - action.target_ms) > 120.0:
+                        self._safe_mpv_seek(action.target_ms / 1000.0)
+                    canvas.set_duration(duration_ms)
+                    canvas.force_jump(action.target_ms, seek=False)
+                    canvas.is_playing = False
+                    self._sync_play_button_icon(paused=True)
+                    current_ms = float(action.target_ms)
+                    is_playing = False
 
             # Send the data to our smooth custom timeline (even during seek grace —
             # freezing here left the stick at 0 until grace ended, then teleported).
@@ -5431,7 +5587,10 @@ class PlayerMixin(VideoSurfaceInput):
             if not getattr(self, 'is_fullscreen', False):
                 tl = getattr(self, 'custom_timeline', None)
                 if tl is not None and tl.is_trim_mode:
-                    want_yellow = tl.trim_start_ms <= current_ms <= tl.trim_end_ms
+                    if tl.trim_model.segments:
+                        want_yellow = tl.trim_model.segment_at(current_ms) is not None
+                    else:
+                        want_yellow = tl.trim_start_ms <= current_ms <= tl.trim_end_ms
             self._apply_video_border(want_yellow)
 
             # --- BUFFERING INDICATOR (native mpv OSD, no Qt overlay) ---
