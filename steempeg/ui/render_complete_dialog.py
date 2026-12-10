@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from enum import Enum
 
-from PySide6.QtCore import Qt, QPoint, QSize, Signal
+from PySide6.QtCore import Qt, QPoint, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton
 
@@ -118,7 +118,6 @@ class RenderCompleteDialog(SteempegDialog):
 
         menu = QMenu(self)
         menu.setStyleSheet(ut.library_menu_stylesheet())
-        menu.setIconSize(QSize(18, 18))
         logo = app_logo_pixmap(18, dpr=1.0)
         action_steempeg = menu.addAction(QIcon(logo) if logo is not None else app_window_icon(),
                                          "Open in Steempeg")
