@@ -33,6 +33,8 @@ from steempeg.render.queue_display import (
     format_job_output,
     format_job_preset,
     format_job_trim,
+    format_job_trim_details,
+    job_has_trim,
 )
 from steempeg.ui.layout_defaults import (
     LIBRARY_TAB_TO_TOOLBAR_SPACING,
@@ -453,10 +455,11 @@ class QueueJobCard(QFrame):
         self._preset_label = preset
 
         trim_text = format_job_trim(job.settings)
-        has_trim = job.settings.is_trim_mode and job.settings.trim_end_ms > job.settings.trim_start_ms
+        has_trim = job_has_trim(job.settings)
         trim_lbl = ElidedLabel(trim_text, self)
         trim_lbl.setStyleSheet(f"color: #b29ae7; font-size: 11px; {_FONT}")
         trim_lbl.setVisible(has_trim)
+        trim_lbl.setToolTip(format_job_trim_details(job.settings) if has_trim else "")
         trim_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         trim_lbl.setMinimumWidth(0)
         self._trim_label = trim_lbl
@@ -547,10 +550,7 @@ class QueueJobCard(QFrame):
         if hasattr(self, "_preset_label"):
             self._preset_label.setVisible(show_meta)
         if hasattr(self, "_trim_label"):
-            has_trim = (
-                self._job.settings.is_trim_mode
-                and self._job.settings.trim_end_ms > self._job.settings.trim_start_ms
-            )
+            has_trim = job_has_trim(self._job.settings)
             self._trim_label.setVisible(show_meta and has_trim)
         # Keep title + output path always — they elide.
         if show_thumb:
@@ -583,7 +583,9 @@ class QueueJobCard(QFrame):
             self._preset_label.setText(format_job_preset(job.settings))
         if hasattr(self, "_trim_label"):
             trim_text = format_job_trim(job.settings)
+            has_trim = job_has_trim(job.settings)
             self._trim_label.setText(trim_text)
+            self._trim_label.setToolTip(format_job_trim_details(job.settings) if has_trim else "")
         if hasattr(self, "_out_label"):
             self._out_label.setText(format_job_output(job))
         self.setAcceptDrops(_job_accepts_drop(job))
@@ -2008,11 +2010,11 @@ class RenderQueuePanel(QWidget):
                 continue
             if hasattr(card, "_trim_label"):
                 trim_text = format_job_trim(job.settings)
-                has_trim = (
-                    job.settings.is_trim_mode
-                    and job.settings.trim_end_ms > job.settings.trim_start_ms
-                )
+                has_trim = job_has_trim(job.settings)
                 card._trim_label.setText(trim_text)
+                card._trim_label.setToolTip(
+                    format_job_trim_details(job.settings) if has_trim else ""
+                )
                 card._trim_label.setVisible(has_trim)
             break
 
