@@ -7,6 +7,7 @@ ThumbnailPreviewWidget is the floating thumbnail shown while hovering the timeli
 fed by PreviewSniperWorker.
 """
 import json
+import math
 import os
 import re
 import sys
@@ -460,14 +461,19 @@ class TimelineCanvas(QWidget):
         self.user_seek_lock_time = 0 
         
         self.trim_controller = TrimStateController(self)
+        self.multi_trim_enabled = True
         self._legacy_trim_active = False
         self._legacy_trim_start_ms = 0.0
         self._legacy_trim_end_ms = 0.0
         self._legacy_trim_start_pending = False
         self._legacy_trim_end_pending = False
+        self._drag_trim_segment_id: str | None = None
+        self._hovered_trim_handle: tuple[str, str] | None = None
+        self._drag_trim_last_bounds: tuple[float, float] | None = None
+        self._mpv_multi_repeat_active = False
         self.trim_controller.legacy_trim_changed.connect(self.trim_changed.emit)
         self.trim_controller.state_changed.connect(self.trim_state_changed.emit)
-        self.trim_controller.state_changed.connect(lambda _snap: self.update())
+        self.trim_controller.state_changed.connect(self._on_trim_state_changed_canvas)
 
         self.repeat_enabled = False
         self._repeat_clip = None
@@ -1456,24 +1462,152 @@ class TimelineCanvas(QWidget):
         if hasattr(self, "sniper") and self.sniper:
             self.sniper._cancel_background_warm()
 
-    def _trim_handle_at(self, x, y):
-        """Return 'trim_l', 'trim_r', or None. Vertical grab zone matches paint + hover cursor."""
+    def _update_x_band(self, x1: float, x2: float, *, pad: float = 20.0) -> None:
+        """Schedule a repaint only for the horizontal band spanning *x1*..*x2*."""
+        w = self.width()
+        h = self.height()
+        if w <= 0 or h <= 0:
+            return
+        scale = max(0.5, float(self.interface_scale.factor))
+        pad_px = float(pad) * scale
+        lo = max(0, int(math.floor(min(x1, x2) - pad_px)))
+        hi = min(w, int(math.ceil(max(x1, x2) + pad_px)))
+        if hi <= lo:
+            return
+        self.update(lo, 0, hi - lo, h)
+
+    def _on_trim_state_changed_canvas(self, _snapshot) -> None:
+        """Refresh either the dragged segment's dirty band or the full strip."""
+        if (
+            self.drag_state in ("trim_l", "trim_r")
+            and self._drag_trim_segment_id
+        ):
+            seg = self.trim_controller.model.get_segment(self._drag_trim_segment_id)
+            if seg is not None:
+                sx = self.ms_to_x(seg.start_ms)
+                ex = self.ms_to_x(seg.end_ms)
+                prev = self._drag_trim_last_bounds
+                self._drag_trim_last_bounds = (sx, ex)
+                if prev is not None:
+                    self._update_x_band(
+                        min(prev[0], sx), max(prev[1], ex), pad=16.0
+                    )
+                else:
+                    self._update_x_band(sx, ex, pad=16.0)
+                return
+        self.update()
+
+    def _trim_handle_hit(self, x: float, y: float) -> tuple[str, str] | None:
+        """Return ``(segment_id, 'trim_l' | 'trim_r')`` under *(x, y)*, or None."""
         if not self.is_trim_mode:
             return None
         scale = self.interface_scale.factor
-        y /= scale
+        y_unscaled = y / scale
         track_y, track_height = self._TRACK_Y, self._TRACK_H
         hit_tolerance = 10.0 * scale
         vertical_pad = 10.0
-        if y < track_y - vertical_pad or y > track_y + track_height + vertical_pad:
+        if (
+            y_unscaled < track_y - vertical_pad
+            or y_unscaled > track_y + track_height + vertical_pad
+        ):
             return None
-        start_x = self.ms_to_x(self.trim_start_ms)
-        end_x = self.ms_to_x(self.trim_end_ms)
-        if abs(x - start_x) <= hit_tolerance:
-            return 'trim_l'
-        if abs(x - end_x) <= hit_tolerance:
-            return 'trim_r'
-        return None
+
+        segs = self.trim_controller.segments
+        if not segs:
+            start_x = self.ms_to_x(self.trim_start_ms)
+            end_x = self.ms_to_x(self.trim_end_ms)
+            dl = abs(x - start_x)
+            dr = abs(x - end_x)
+            if dl <= hit_tolerance and (dl <= dr or x <= (start_x + end_x) * 0.5):
+                return ("", "trim_l")
+            if dr <= hit_tolerance:
+                return ("", "trim_r")
+            return None
+
+        active_id = self.trim_controller.active_segment_id
+        best: tuple[str, str] | None = None
+        best_score: tuple[float, int, int] | None = None
+
+        for seg in segs:
+            sx = self.ms_to_x(seg.start_ms)
+            ex = self.ms_to_x(seg.end_ms)
+            mid = (sx + ex) * 0.5
+            active_pen = 0 if seg.id == active_id else 1
+
+            dl = abs(x - sx)
+            dr = abs(x - ex)
+            in_left = dl <= hit_tolerance
+            in_right = dr <= hit_tolerance
+
+            if in_left and in_right:
+                if x <= mid:
+                    cand = ((dl, 0 if x >= sx else 1, active_pen), (seg.id, "trim_l"))
+                else:
+                    cand = ((dr, 0 if x <= ex else 1, active_pen), (seg.id, "trim_r"))
+                if best_score is None or cand[0] < best_score:
+                    best_score, best = cand
+                continue
+
+            if in_left:
+                # Interior side gets priority on touching seams (end_i == start_{i+1}).
+                score = (dl, 0 if x >= sx else 1, active_pen)
+                if best_score is None or score < best_score:
+                    best_score = score
+                    best = (seg.id, "trim_l")
+            if in_right:
+                score = (dr, 0 if x <= ex else 1, active_pen)
+                if best_score is None or score < best_score:
+                    best_score = score
+                    best = (seg.id, "trim_r")
+        return best
+
+    def _trim_handle_at(self, x, y):
+        """Return 'trim_l', 'trim_r', or None. Vertical grab zone matches paint + hover cursor."""
+        hit = self._trim_handle_hit(x, y)
+        return hit[1] if hit is not None else None
+
+    def segment_at_x(self, x: float, *, pixel_tolerance: float = 3.0):
+        """Return the TrimSegment under widget coordinate *x*, if any."""
+        if not self.is_trim_mode or self.duration_ms <= 0:
+            return None
+        segs = self.trim_controller.segments
+        if not segs:
+            return None
+        ms = self.x_to_ms(x)
+        exact = self.trim_controller.model.segment_at(ms)
+        if exact is not None:
+            return exact
+
+        tol = max(0.0, float(pixel_tolerance) * self.interface_scale.factor)
+        if tol <= 0.0:
+            return None
+        active_id = self.trim_controller.active_segment_id
+        best = None
+        best_dist = tol + 1.0
+        for seg in segs:
+            sx = self.ms_to_x(seg.start_ms)
+            ex = self.ms_to_x(seg.end_ms)
+            if sx - tol <= x <= ex + tol:
+                dist = 0.0 if sx <= x <= ex else min(abs(x - sx), abs(x - ex))
+                if (
+                    best is None
+                    or dist < best_dist - 1e-6
+                    or (abs(dist - best_dist) <= 1e-6 and seg.id == active_id)
+                ):
+                    best = seg
+                    best_dist = dist
+        return best
+
+    def segment_at_pos(self, x: float, y: float):
+        """Return the TrimSegment under canvas coordinates *(x, y)*, or None."""
+        if not self.is_trim_mode or self.duration_ms <= 0:
+            return None
+        scale = self.interface_scale.factor
+        y_unscaled = y / scale
+        track_y, track_height = self._TRACK_Y, self._TRACK_H
+        if y_unscaled < track_y - 6.0 or y_unscaled > track_y + track_height + 6.0:
+            return None
+        return self.segment_at_x(x)
 
     @property
     def trim_model(self):
@@ -1610,7 +1744,19 @@ class TimelineCanvas(QWidget):
         self.update()
 
     @property
+    def is_repeat_active(self) -> bool:
+        """True when Always Repeat is enabled on an active TM or Multi-Trim selection."""
+        if not (self.repeat_enabled and self.is_trim_mode):
+            return False
+        if self.trim_controller.segments:
+            return True
+        end = min(self.trim_end_ms, self.duration_ms)
+        return end > self.trim_start_ms
+
+    @property
     def repeat_bounds(self):
+        if self.trim_controller.is_multi_trim:
+            return None
         end = min(self.trim_end_ms, self.duration_ms)
         if self.repeat_enabled and self.is_trim_mode and end > self.trim_start_ms:
             return self.trim_start_ms, end
@@ -1621,18 +1767,25 @@ class TimelineCanvas(QWidget):
         if key == self._repeat_clip:
             return False
         self._repeat_clip = key
-        bounds = self._session_repeat_ranges.get(key)
-        if bounds:
+        saved = self._session_repeat_ranges.get(key)
+        if saved is not None:
             self._clear_legacy_trim_staging()
-            self.trim_controller.set_single_range(
-                bounds[0], bounds[1], record_undo=False, silent_legacy=True
-            )
-        self.set_repeat_enabled(bool(bounds))
-        return bool(bounds)
+            if hasattr(saved, "segments"):
+                self.trim_controller.load_snapshot(
+                    saved, record_undo=False, clear_history=False, silent_legacy=True
+                )
+            elif isinstance(saved, (tuple, list)) and len(saved) >= 2:
+                self.trim_controller.set_single_range(
+                    saved[0], saved[1], record_undo=False, silent_legacy=True
+                )
+        self.set_repeat_enabled(bool(saved))
+        return bool(saved)
 
     def set_repeat_enabled(self, enabled):
         self.repeat_enabled = enabled
         self._repeat_last_ms = None
+        if not enabled:
+            self._mpv_multi_repeat_active = False
         self._remember_repeat_range()
         self.repeat_changed.emit()
         self.update()
@@ -1641,12 +1794,48 @@ class TimelineCanvas(QWidget):
         if self._repeat_clip is None:
             return
         if self.repeat_enabled and self.is_trim_mode:
-            self._session_repeat_ranges[self._repeat_clip] = (self.trim_start_ms, self.trim_end_ms)
+            if self.trim_controller.is_trim_mode:
+                self._session_repeat_ranges[self._repeat_clip] = self.trim_controller.snapshot
+            else:
+                self._session_repeat_ranges[self._repeat_clip] = (
+                    self.trim_start_ms,
+                    self.trim_end_ms,
+                )
         else:
             self._session_repeat_ranges.pop(self._repeat_clip, None)
 
     def sync_repeat_player(self, player, position):
-        """Apply mpv's frame-accurate A–B loop and detect its wrap on the UI clock."""
+        """Apply mpv's frame-accurate A–B loop (TM) or Multi-Trim repeat state."""
+        if self.trim_controller.is_multi_trim:
+            player_changed = self._repeat_player is not player
+            if player_changed:
+                self._repeat_player = player
+            if self._mpv_repeat_bounds is not None or player_changed:
+                player.ab_loop_a = "no"
+                player.ab_loop_b = "no"
+                self._mpv_repeat_bounds = None
+            want_multi = bool(self.repeat_enabled)
+            if want_multi != self._mpv_multi_repeat_active or (want_multi and player_changed):
+                self._mpv_multi_repeat_active = want_multi
+                self._remember_repeat_range()
+                self._repeat_last_ms = None
+                segs = self.trim_controller.segments
+                if want_multi and segs:
+                    pos_ms = None if position is None else float(position) * 1000.0
+                    in_seg = (
+                        pos_ms is not None
+                        and self.trim_controller.model.segment_at(pos_ms) is not None
+                    )
+                    if not in_seg:
+                        first_start = float(segs[0].start_ms)
+                        player.seek(
+                            first_start / 1000.0, reference="absolute", precision="exact"
+                        )
+                        self.force_jump(first_start, seek=False)
+                        return False
+            return True
+
+        self._mpv_multi_repeat_active = False
         bounds = self.repeat_bounds
         if self._repeat_player is not player:
             self._repeat_player = player
@@ -1747,13 +1936,23 @@ class TimelineCanvas(QWidget):
         self.trim_controller.enable_default(self.visual_ms)
         self.update()
 
-    def disable_trim_mode(self):
+    def disable_trim_mode(
+        self,
+        *,
+        record_undo: bool = True,
+        clear_history: bool = False,
+    ):
         if self.repeat_enabled:
             self.set_repeat_enabled(False)
         self._clear_legacy_trim_staging()
         self._legacy_trim_start_ms = 0.0
         self._legacy_trim_end_ms = 0.0
-        self.trim_controller.disable()
+        self._drag_trim_segment_id = None
+        self._drag_trim_last_bounds = None
+        self._hovered_trim_handle = None
+        self.trim_controller.disable(record_undo=record_undo)
+        if clear_history:
+            self.trim_controller.clear_history()
         self.update()
 
     def process_60fps_frame(self):
@@ -1816,6 +2015,101 @@ class TimelineCanvas(QWidget):
                 return
             host = host.parentWidget()
 
+    def _paint_trim_segments(
+        self,
+        painter: QPainter,
+        track_y: float,
+        track_height: float,
+    ) -> None:
+        """Render all non-overlapping TM/TA trim segments with active emphasis."""
+        if not self.is_trim_mode:
+            return
+        segs = self.trim_controller.segments
+        if not segs:
+            start_x = self._x_for_time(self.trim_start_ms)
+            end_x = self._x_for_time(self.trim_end_ms)
+            painter.fillRect(
+                QRectF(start_x, track_y, max(1.0, end_x - start_x), track_height),
+                self.trim_body_color,
+            )
+            painter.fillRect(
+                QRectF(start_x, track_y - 2.0, 4.0, track_height + 4.0),
+                self.trim_handle_color,
+            )
+            painter.fillRect(
+                QRectF(end_x - 4.0, track_y - 2.0, 4.0, track_height + 4.0),
+                self.trim_handle_color,
+            )
+            return
+
+        active_id = self.trim_controller.active_segment_id
+        is_multi = len(segs) >= 2
+        draw_order = [s for s in segs if s.id != active_id] + [
+            s for s in segs if s.id == active_id
+        ]
+        hovered_handle = getattr(self, "_hovered_trim_handle", None)
+
+        for seg in draw_order:
+            start_x = self._x_for_time(seg.start_ms)
+            end_x = self._x_for_time(seg.end_ms)
+            seg_w = max(2.0, end_x - start_x)
+            base = QColor(seg.color)
+            if not base.isValid():
+                base = QColor(self.trim_handle_color)
+            is_active = seg.id == active_id
+
+            if not is_multi:
+                body_alpha = 80
+            elif is_active:
+                body_alpha = 115
+            else:
+                body_alpha = 65
+            body_color = QColor(base.red(), base.green(), base.blue(), body_alpha)
+            painter.fillRect(QRectF(start_x, track_y, seg_w, track_height), body_color)
+
+            if is_multi:
+                edge_alpha = 255 if is_active else 145
+                edge_h = 1.5 if is_active else 1.0
+                edge_color = QColor(base.red(), base.green(), base.blue(), edge_alpha)
+                painter.fillRect(QRectF(start_x, track_y, seg_w, edge_h), edge_color)
+                painter.fillRect(
+                    QRectF(start_x, track_y + track_height - edge_h, seg_w, edge_h),
+                    edge_color,
+                )
+                if is_active:
+                    painter.fillRect(
+                        QRectF(start_x, track_y - 1.0, seg_w, 1.0),
+                        QColor(255, 255, 255, 195),
+                    )
+
+            handle_w = min(4.0 if (is_active or not is_multi) else 3.0, max(1.5, seg_w * 0.5))
+            overhang = 2.0 if (is_active or not is_multi) else 1.0
+            handle_color = QColor(base.red(), base.green(), base.blue(), 255 if is_active else 215)
+            l_rect = QRectF(start_x, track_y - overhang, handle_w, track_height + overhang * 2.0)
+            r_rect = QRectF(
+                end_x - handle_w,
+                track_y - overhang,
+                handle_w,
+                track_height + overhang * 2.0,
+            )
+            painter.fillRect(l_rect, handle_color)
+            painter.fillRect(r_rect, handle_color)
+
+            if hovered_handle == (seg.id, "trim_l") or (
+                self.drag_state == "trim_l" and self._drag_trim_segment_id == seg.id
+            ):
+                painter.fillRect(
+                    QRectF(start_x, track_y - overhang, 1.0, track_height + overhang * 2.0),
+                    QColor(255, 255, 255, 210),
+                )
+            if hovered_handle == (seg.id, "trim_r") or (
+                self.drag_state == "trim_r" and self._drag_trim_segment_id == seg.id
+            ):
+                painter.fillRect(
+                    QRectF(end_x - 1.0, track_y - overhang, 1.0, track_height + overhang * 2.0),
+                    QColor(255, 255, 255, 210),
+                )
+
     def paintEvent(self, event):
         
         painter = QPainter(self)
@@ -1855,11 +2149,7 @@ class TimelineCanvas(QWidget):
         painter.fillRect(QRectF(pad, track_y, fill_x_end - pad, track_height), accent_qcolor(self.fill_color))
         
         if self.is_trim_mode:
-            start_x = self._x_for_time(self.trim_start_ms)
-            end_x = self._x_for_time(self.trim_end_ms)
-            painter.fillRect(QRectF(start_x, track_y, end_x - start_x, track_height), self.trim_body_color)
-            painter.fillRect(QRectF(start_x, track_y - 2.0, 4.0, track_height + 4.0), self.trim_handle_color)
-            painter.fillRect(QRectF(end_x - 4.0, track_y - 2.0, 4.0, track_height + 4.0), self.trim_handle_color)
+            self._paint_trim_segments(painter, track_y, track_height)
 
         # --- Gamemode: Shading non-game segments (menu / lobby / loading) ---
         for seg_start, seg_end, seg_mode in getattr(self, 'mode_segments', []):
@@ -2073,7 +2363,7 @@ class TimelineCanvas(QWidget):
             handle_w = 4.0
             # Centering a standard white stick
             handle_x = fill_x_end - (handle_w / 2.0) 
-            color = QColor("#ffe680") if self.repeat_bounds else self.handle_color
+            color = QColor("#ffe680") if self.is_repeat_active else self.handle_color
             painter.fillRect(QRectF(handle_x, track_y - 4.0, handle_w, track_height + 8.0), color)
         else:
             
@@ -2091,7 +2381,7 @@ class TimelineCanvas(QWidget):
         
             painter.scale(1.001, 1.001) 
             
-            image = self._repeat_scroller_img if self.repeat_bounds else self.master_scroller_img
+            image = self._repeat_scroller_img if self.is_repeat_active else self.master_scroller_img
             painter.drawImage(QPointF(0.0, 0.0), image)
             
             painter.restore()
@@ -2185,16 +2475,31 @@ class TimelineCanvas(QWidget):
                     return
 
         # Disable the other buttons if we are not on the icon.
-        if event.button() != Qt.LeftButton: return
-        
-        trim_handle = self._trim_handle_at(x, y)
-        if trim_handle:
-            self.drag_state = trim_handle
+        if event.button() != Qt.LeftButton:
+            return
+
+        handle_hit = self._trim_handle_hit(x, y)
+        if handle_hit is not None:
+            seg_id, side = handle_hit
+            if seg_id:
+                self.trim_controller.set_active_segment(seg_id)
+            self._drag_trim_segment_id = seg_id or self.trim_controller.active_segment_id
+            drag_seg = self.trim_controller.model.get_segment(self._drag_trim_segment_id)
+            self._drag_trim_last_bounds = (
+                (self.ms_to_x(drag_seg.start_ms), self.ms_to_x(drag_seg.end_ms))
+                if drag_seg is not None
+                else None
+            )
+            self.drag_state = side
             self.trim_controller.begin_edit()
             return
 
+        clicked_seg = self.segment_at_pos(x, y)
+        if clicked_seg is not None:
+            self.trim_controller.set_active_segment(clicked_seg.id)
+
         self.drag_state = 'playhead'
-        self.pause_requested.emit() 
+        self.pause_requested.emit()
         self.update_playhead(x)
 
     def _marker_at(self, x, y):
@@ -2342,16 +2647,50 @@ class TimelineCanvas(QWidget):
         elif action == action_screenshot: # Sending the order to take a screenshot
             self.screenshot_requested.emit(float(marker.get('time_ms', 0)))
 
-    def show_track_context_menu(self, pos, time_ms):
+    def add_trim_at(self, time_ms: float):
+        """Insert a centered Multi-Trim segment at *time_ms* using TrimModel rules."""
+        if not self.multi_trim_enabled or self.duration_ms <= 0:
+            return None
+        self._clear_legacy_trim_staging()
+        return self.trim_controller.add_segment(
+            time_ms,
+            None,
+            centered=True,
+            activate=True,
+            record_undo=True,
+        )
+
+    def split_trim_at(self, segment_id: str | None, time_ms: float):
+        """Split a Multi-Trim segment at *time_ms* when both halves are valid."""
+        if not self.multi_trim_enabled or self.duration_ms <= 0:
+            return None
+        self._clear_legacy_trim_staging()
+        return self.trim_controller.split_segment(
+            segment_id,
+            time_ms,
+            activate_right=True,
+            record_undo=True,
+        )
+
+    def remove_trim_segment(self, segment_id: str) -> bool:
+        """Delete a Multi-Trim segment by persistent ID."""
+        if not self.multi_trim_enabled:
+            return False
+        self._clear_legacy_trim_staging()
+        return self.trim_controller.remove_segment(segment_id, record_undo=True)
+
+    def build_track_context_menu(self, time_ms: float):
+        """Build the right-click timeline menu and action map for *time_ms*."""
         from steempeg.ui import ui_theme as ut
         from steempeg.ui.asset_menu import AssetMenu
+        from steempeg.ui.icon_assets import tinted_pixmap
 
         menu = AssetMenu(self)
         ut.set_stylesheet_if_changed(menu, ut.context_menu_stylesheet())
         self._prepare_immersive_safe_menu(menu)
 
         express = getattr(self, "light_screenshot_marks", False)
-        action_add_marker = action_screenshot = None
+        action_map: dict[str, object] = {}
         if not express:
             action_add_marker = menu.addAction(
                 QIcon(get_resource_path("pointuser.png")), "Add Marker Here"
@@ -2359,8 +2698,54 @@ class TimelineCanvas(QWidget):
             action_screenshot = menu.addAction(
                 QIcon(get_resource_path("camera.png")), "Take Screenshot Here"
             )
+            action_map["add_marker"] = action_add_marker
+            action_map["screenshot"] = action_screenshot
+
+        if self.multi_trim_enabled and not express:
+            if menu.actions():
+                menu.addSeparator()
+            hit_seg = (
+                self.trim_controller.model.segment_at(time_ms)
+                if self.is_trim_mode
+                else None
+            )
+            if hit_seg is None:
+                can_add = self.trim_controller.can_add_segment_at(time_ms)
+                label = "+ New Trim" if can_add else "+ New Trim (Not enough space)"
+                action_new_trim = menu.addAction(label)
+                icon_pm = tinted_pixmap(
+                    "trim_icon.png", self.trim_controller.next_segment_color(), 16
+                )
+                if not icon_pm.isNull():
+                    action_new_trim.setIcon(QIcon(icon_pm))
+                    action_new_trim.setIconVisibleInMenu(True)
+                action_new_trim.setEnabled(can_add)
+                action_map["new_trim"] = action_new_trim
+            else:
+                can_split = self.trim_controller.can_split_at(time_ms, hit_seg.id)
+                action_split = menu.addAction("Split here")
+                split_pm = tinted_pixmap("trim_icon.png", hit_seg.color, 16)
+                if not split_pm.isNull():
+                    action_split.setIcon(QIcon(split_pm))
+                    action_split.setIconVisibleInMenu(True)
+                action_split.setEnabled(can_split)
+                action_map["split_trim"] = (action_split, hit_seg.id)
+
+                action_remove = menu.addAction("Remove Trim")
+                remove_pm = tinted_pixmap("cancel.png", "#fb7185", 16)
+                if not remove_pm.isNull():
+                    action_remove.setIcon(QIcon(remove_pm))
+                    action_remove.setIconVisibleInMenu(True)
+                action_map["remove_trim"] = (action_remove, hit_seg.id)
+
         repeat = self._add_repeat_action(menu, time_ms)
-        if express and repeat is None:
+        if repeat is not None:
+            action_map["repeat"] = repeat
+        return menu, action_map
+
+    def show_track_context_menu(self, pos, time_ms):
+        menu, action_map = self.build_track_context_menu(time_ms)
+        if not menu.actions():
             return
 
         self._context_menu_open = True
@@ -2369,20 +2754,33 @@ class TimelineCanvas(QWidget):
         finally:
             self._context_menu_open = False
             self._resync_hover_after_menu()
-        
+
         if action is None:
             return
-        if action == repeat:
+        if action == action_map.get("repeat"):
             self.set_repeat_enabled(not self.repeat_enabled)
-        elif action == action_add_marker:
+        elif action == action_map.get("add_marker"):
             self.add_marker_requested.emit(float(time_ms))
-        elif action == action_screenshot:
+        elif action == action_map.get("screenshot"):
             self.screenshot_requested.emit(float(time_ms))
+        elif action == action_map.get("new_trim"):
+            self.add_trim_at(float(time_ms))
+        else:
+            split_entry = action_map.get("split_trim")
+            remove_entry = action_map.get("remove_trim")
+            if split_entry and action == split_entry[0]:
+                self.split_trim_at(split_entry[1], float(time_ms))
+            elif remove_entry and action == remove_entry[0]:
+                self.remove_trim_segment(remove_entry[1])
 
     def _add_repeat_action(self, menu, time_ms):
-        if self.repeat_enabled or (
-            self.is_trim_mode and self.trim_start_ms <= time_ms <= self.trim_end_ms
-        ):
+        in_segment = False
+        if self.is_trim_mode:
+            if self.trim_controller.segments:
+                in_segment = self.trim_controller.model.segment_at(time_ms) is not None
+            else:
+                in_segment = self.trim_start_ms <= time_ms <= self.trim_end_ms
+        if self.repeat_enabled or in_segment:
             from steempeg.ui.icon_assets import tinted_pixmap
 
             action = menu.addAction("Stop repeating" if self.repeat_enabled else "Always Repeat")
@@ -2559,9 +2957,12 @@ class TimelineCanvas(QWidget):
         
         x, y = event.position().x(), event.position().y()
         ms = self.x_to_ms(x)
-        
+
+        prev_hover_x = float(getattr(self, "hover_x", -1.0))
+        prev_hovered_handle = getattr(self, "_hovered_trim_handle", None)
+        marker_changed = False
         self.hover_x = float(x)
-        self.is_hovering = True 
+        self.is_hovering = True
         self.is_hovering_trim_handle = False
         # Came back onto the strip — cancel pending leave-warm and any background run.
         if hasattr(self, "_sniper_leave_timer"):
@@ -2575,13 +2976,13 @@ class TimelineCanvas(QWidget):
             found_marker = self._marker_at(x, y)
         elif self.drag_state in ("marker_arm", "marker") and self._marker_press:
             found_marker = self._marker_press.get("marker")
-        
+
         # Updating the UI when the icon focus changes.
         if found_marker != getattr(self, 'hovered_marker', None):
+            marker_changed = True
             self.hovered_marker = found_marker
             if found_marker:
                 self._hide_hover_preview()
-            self.update()
             
             # Logic for a Pop-up Tooltip Beneath the Scrollbar
             if hasattr(self, 'text_tooltip'):
@@ -2628,22 +3029,27 @@ class TimelineCanvas(QWidget):
                 else:
                     self.text_tooltip.hide()
         
-        #Change the cursor to the default (arrow) when hovering over an icon.
+        # Change the cursor to the default (arrow) when hovering over an icon.
+        hover_handle = None
         if found_marker:
             current_cursor = Qt.ArrowCursor
         else:
             current_cursor = Qt.PointingHandCursor
-            
-        if self._trim_handle_at(x, y):
-            current_cursor, self.is_hovering_trim_handle = Qt.SizeHorCursor, True
-                
+
+        if self.drag_state == 'none' and not found_marker:
+            hover_handle = self._trim_handle_hit(x, y)
+            if hover_handle is not None:
+                current_cursor, self.is_hovering_trim_handle = Qt.SizeHorCursor, True
+        handle_changed = hover_handle != prev_hovered_handle
+        self._hovered_trim_handle = hover_handle
+
         if self.drag_state in ['trim_l', 'trim_r']:
             current_cursor, self.is_hovering_trim_handle = Qt.SizeHorCursor, True
         elif self.drag_state in ("marker_arm", "marker"):
             current_cursor = Qt.SizeHorCursor
-            
+
         self.setCursor(current_cursor)
-        
+
         if hasattr(self, 'preview_widget'):
             if getattr(self, 'hovered_marker', None) or self.drag_state in (
                 "marker_arm",
@@ -2656,8 +3062,13 @@ class TimelineCanvas(QWidget):
                 sec = int(hover_ms // 1000)
                 h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
                 time_str = f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
-                
-                is_in_trim = self.is_trim_mode and (self.trim_start_ms <= hover_ms <= self.trim_end_ms)
+
+                if not self.is_trim_mode:
+                    is_in_trim = False
+                elif self.trim_controller.segments:
+                    is_in_trim = self.trim_controller.model.segment_at(hover_ms) is not None
+                else:
+                    is_in_trim = self.trim_start_ms <= hover_ms <= self.trim_end_ms
                 current_thumb_dir = getattr(self, 'thumb_dir', None) if self._thumb_dir_is_valid() else None
                 has_disk_thumb = False
                 
@@ -2700,7 +3111,10 @@ class TimelineCanvas(QWidget):
                 self._place_hover_preview(event.globalPosition().x())
         
         if self.drag_state == 'none':
-            self.update() 
+            if marker_changed or handle_changed or prev_hover_x < 0:
+                self.update()
+            else:
+                self._update_x_band(prev_hover_x, x, pad=28.0)
             return
 
         # Custom-pin drag: arm → drag after a few pixels so click still jumps.
@@ -2728,23 +3142,25 @@ class TimelineCanvas(QWidget):
         if self.drag_state == 'playhead':
             self.update_playhead(x)
         elif self.drag_state == 'trim_l':
-            active = self.trim_controller.active_segment
-            if active is not None:
+            seg_id = self._drag_trim_segment_id or self.trim_controller.active_segment_id
+            if seg_id:
                 self.trim_controller.update_segment(
-                    active.id, start_ms=ms, clamp=True, record_undo=False
+                    seg_id, start_ms=ms, clamp=True, record_undo=False
                 )
             else:
                 self.trim_start_ms = max(0.0, min(ms, self.trim_end_ms - 1000))
-            self.update()
+                self.update()
         elif self.drag_state == 'trim_r':
-            active = self.trim_controller.active_segment
-            if active is not None:
+            seg_id = self._drag_trim_segment_id or self.trim_controller.active_segment_id
+            if seg_id:
                 self.trim_controller.update_segment(
-                    active.id, end_ms=ms, clamp=True, record_undo=False
+                    seg_id, end_ms=ms, clamp=True, record_undo=False
                 )
             else:
-                self.trim_end_ms = min(float(self.duration_ms), max(ms, self.trim_start_ms + 1000))
-            self.update()
+                self.trim_end_ms = min(
+                    float(self.duration_ms), max(ms, self.trim_start_ms + 1000)
+                )
+                self.update()
         elif self.drag_state == "marker_arm":
             # Still under threshold — wait for release (click) or more move.
             self.update()
@@ -2756,8 +3172,11 @@ class TimelineCanvas(QWidget):
             self.update_playhead(event.position().x())
             self.resume_requested.emit()
         elif self.drag_state in ['trim_l', 'trim_r']:
-            if not self.trim_controller.commit_edit(emit_legacy=True):
+            committed = self.trim_controller.commit_edit(emit_legacy=True)
+            if not committed and not self.trim_controller.segments:
                 self.trim_changed.emit(int(self.trim_start_ms), int(self.trim_end_ms))
+            self._drag_trim_segment_id = None
+            self._drag_trim_last_bounds = None
             self.update()
         elif self.drag_state == "marker":
             press = self._marker_press or {}
@@ -3537,7 +3956,16 @@ class CustomTimelineWidget(QScrollArea):
     def set_duration(self, ms): self.canvas.set_duration(ms)
     def set_vlc_time(self, ms, is_p): self.canvas.set_vlc_time(ms, is_p)
     def enable_trim_mode(self): self.canvas.enable_trim_mode()
-    def disable_trim_mode(self): self.canvas.disable_trim_mode()
+    def disable_trim_mode(
+        self,
+        *,
+        record_undo: bool = True,
+        clear_history: bool = False,
+    ):
+        self.canvas.disable_trim_mode(
+            record_undo=record_undo,
+            clear_history=clear_history,
+        )
     
 
 # --- TIMELINE HOVER PREVIEW SPINNER ---
