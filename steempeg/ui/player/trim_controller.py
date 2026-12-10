@@ -35,6 +35,8 @@ class TrimStateController(QObject):
     trim_mode_changed = Signal(bool)
     # Emitted with (can_undo, can_redo) whenever undo/redo availability changes.
     history_changed = Signal(bool, bool)
+    # Emitted whenever clip duration_ms changes (for editor bounds/hints).
+    duration_changed = Signal(int)
     # Backward-compatible signal mirroring TimelineCanvas.trim_changed(start_ms, end_ms).
     legacy_trim_changed = Signal(int, int)
 
@@ -53,6 +55,7 @@ class TrimStateController(QObject):
             max_history=max_history,
         )
         self._suppress_legacy_signal = False
+        self._last_change_source = ""
         self._model.add_listener(self._on_model_changed)
 
     @property
@@ -123,7 +126,16 @@ class TrimStateController(QObject):
     def can_redo(self) -> bool:
         return self._model.can_redo
 
+    @property
+    def effective_min_segment_ms(self) -> int:
+        return self._model.effective_min_segment_ms
+
+    @property
+    def last_change_source(self) -> str:
+        return self._last_change_source
+
     def _on_model_changed(self, snapshot: TrimSnapshot, event: TrimChangeEvent) -> None:
+        self._last_change_source = str(event.source or "")
         if event.mode_changed:
             self.trim_mode_changed.emit(snapshot.is_trim_mode)
         if event.segments_changed:
@@ -147,7 +159,48 @@ class TrimStateController(QObject):
     # -- Delegated operations -------------------------------------------------
 
     def set_duration(self, duration_ms: float) -> bool:
-        return self._model.set_duration(duration_ms)
+        changed = self._model.set_duration(duration_ms)
+        if changed:
+            self.duration_changed.emit(self._model.duration_ms)
+        return changed
+
+    def get_segment(self, segment_id: str | None) -> TrimSegment | None:
+        return self._model.get_segment(segment_id)
+
+    def index_of(self, segment_id: str | None) -> int:
+        return self._model.index_of(segment_id)
+
+    def neighbor_bounds(self, segment_id: str) -> tuple[int, int] | None:
+        return self._model.neighbor_bounds(segment_id)
+
+    def free_gaps(self) -> tuple[tuple[int, int], ...]:
+        return self._model.free_gaps()
+
+    def find_free_slot(
+        self,
+        anchor_ms: float | None = None,
+        *,
+        preferred_length_ms: int = DEFAULT_SEGMENT_LENGTH_MS,
+    ) -> tuple[int, int] | None:
+        return self._model.find_free_slot(
+            anchor_ms,
+            preferred_length_ms=preferred_length_ms,
+        )
+
+    def can_add_segment_at(self, ms: float) -> bool:
+        return self._model.can_add_segment_at(ms)
+
+    def can_split_at(
+        self,
+        ms: float,
+        segment_id: str | None = None,
+        *,
+        gap_ms: int = 0,
+    ) -> bool:
+        return self._model.can_split_at(ms, segment_id=segment_id, gap_ms=gap_ms)
+
+    def next_segment_color(self) -> str:
+        return self._model.next_segment_color()
 
     def enable_default(
         self,
@@ -196,6 +249,7 @@ class TrimStateController(QObject):
         label: str = "",
         activate: bool = True,
         clamp: bool = True,
+        centered: bool = False,
         record_undo: bool = True,
     ) -> TrimSegment | None:
         return self._model.add_segment(
@@ -206,6 +260,7 @@ class TrimStateController(QObject):
             label=label,
             activate=activate,
             clamp=clamp,
+            centered=centered,
             record_undo=record_undo,
         )
 
