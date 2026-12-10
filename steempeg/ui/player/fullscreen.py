@@ -5,7 +5,15 @@ play/pause unless a text field has focus, Escape leaves immersive mode, mouse mo
 wakes the floating controls, and minimizing the window hides the timeline preview.
 """
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtWidgets import QApplication, QLineEdit, QTextEdit
+from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QComboBox,
+    QLineEdit,
+    QPlainTextEdit,
+    QTextEdit,
+)
 
 _PLAYER_INPUT_EVENTS = frozenset((
     QEvent.Type.ApplicationStateChange,
@@ -13,6 +21,36 @@ _PLAYER_INPUT_EVENTS = frozenset((
     QEvent.Type.ShortcutOverride,
     QEvent.Type.MouseMove,
 ))
+
+
+def _is_text_input_focused(widget) -> bool:
+    """True when focus is inside a widget with its own text editing / undo stack."""
+    if widget is None:
+        return False
+    if isinstance(widget, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+        return True
+    return isinstance(widget, QComboBox) and widget.isEditable()
+
+
+def _match_trim_history_key(event) -> str | None:
+    """Return ``'undo'``, ``'redo'``, or ``None`` for a Qt key event."""
+    mods = event.modifiers()
+    if mods & Qt.KeyboardModifier.AltModifier:
+        return None
+    ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+    shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+
+    if event.matches(QKeySequence.StandardKey.Redo):
+        return "redo"
+    if ctrl and event.key() == Qt.Key.Key_Y and not shift:
+        return "redo"
+    if ctrl and shift and event.key() == Qt.Key.Key_Z:
+        return "redo"
+    if event.matches(QKeySequence.StandardKey.Undo):
+        return "undo"
+    if ctrl and not shift and event.key() == Qt.Key.Key_Z:
+        return "undo"
+    return None
 
 
 class FullscreenEventFilter(QObject):
@@ -93,6 +131,25 @@ class FullscreenEventFilter(QObject):
                     return False
                 # Swallow Esc aimed at the main window so QDialog.reject() can't fire.
                 return True
+
+            # 3. CTRL+Z / CTRL+Y / CTRL+SHIFT+Z: Trim Undo / Redo
+            hist_action = _match_trim_history_key(event)
+            if hist_action is not None:
+                if (
+                    QApplication.activeModalWidget() is None
+                    and QApplication.activePopupWidget() is None
+                    and not _is_text_input_focused(QApplication.focusWidget())
+                ):
+                    ui = getattr(self.app_instance, "ui", None)
+                    footer = getattr(self.app_instance, "player_footer_frame", None)
+                    ta_dlg = getattr(self.app_instance, "_trim_advanced_dlg", None)
+                    active_win = QApplication.activeWindow()
+                    allowed_wins = tuple(w for w in (ui, footer, ta_dlg) if w is not None)
+                    if active_win is None or active_win in allowed_wins:
+                        fn_name = "undo_trim" if hist_action == "undo" else "redo_trim"
+                        handler = getattr(self.app_instance, fn_name, None)
+                        if callable(handler) and handler():
+                            return True
 
         # MOUSE LOGIC (FULLSCREEN ONLY)
         if getattr(self.app_instance, 'is_fullscreen', False):
