@@ -5,6 +5,7 @@ import os
 import re
 
 from steempeg.core.dash import discovery
+from steempeg.core.trim_model import format_trim_ms, snapshot_from_settings
 from steempeg.render.bitrate import format_video_mbps
 from steempeg.render.queue import RenderJob, RenderJobSettings
 
@@ -16,6 +17,13 @@ def ms_to_clock(ms: int) -> str:
     if hours:
         return f"{hours}:{minutes:02d}:{seconds:02d}"
     return f"{minutes}:{seconds:02d}"
+
+
+def job_has_trim(settings: RenderJobSettings | None) -> bool:
+    """True when the job has at least one active Trim or Multi-Trim range."""
+    if settings is None:
+        return False
+    return snapshot_from_settings(settings).is_trim_mode
 
 
 def clip_duration_label(clip_path: str) -> str:
@@ -44,11 +52,29 @@ def clip_duration_label(clip_path: str) -> str:
 
 
 def format_job_trim(settings: RenderJobSettings) -> str:
-    if settings.is_trim_mode and settings.trim_end_ms > settings.trim_start_ms:
-        start = ms_to_clock(settings.trim_start_ms)
-        end = ms_to_clock(settings.trim_end_ms)
-        return f"✂️ {start} — {end}"
-    return "Full clip"
+    snap = snapshot_from_settings(settings)
+    if not snap.is_trim_mode:
+        return "Full clip"
+    if len(snap.segments) == 1:
+        seg = snap.segments[0]
+        return f"✂️ {ms_to_clock(seg.start_ms)} — {ms_to_clock(seg.end_ms)}"
+    return f"✂️ {len(snap.segments)} trims · {ms_to_clock(snap.total_duration_ms)}"
+
+
+def format_job_trim_details(settings: RenderJobSettings | None) -> str:
+    """Compact multi-segment breakdown for tooltips and Render History details."""
+    if settings is None:
+        return ""
+    snap = snapshot_from_settings(settings)
+    if not snap.is_trim_mode:
+        return ""
+    if len(snap.segments) == 1:
+        seg = snap.segments[0]
+        return f"{format_trim_ms(seg.start_ms)} — {format_trim_ms(seg.end_ms)}"
+    return "  •  ".join(
+        f"#{idx} {format_trim_ms(seg.start_ms)} — {format_trim_ms(seg.end_ms)}"
+        for idx, seg in enumerate(snap.segments, start=1)
+    )
 
 
 def _short_codec(codec_text: str) -> str:
