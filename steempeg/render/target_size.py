@@ -11,6 +11,7 @@ import os
 import re
 
 from steempeg.core.dash import discovery
+from steempeg.core.trim_model import snapshot_from_settings
 from steempeg.render.bitrate import BitratePlan, plan_bitrate
 from steempeg.render.output_formats import audio_needs_bitrate
 from steempeg.render.queue import RenderJob, RenderJobSettings
@@ -87,8 +88,9 @@ def plan_for_saved_target(
 def clip_duration_and_height(job: RenderJob) -> tuple[float, int]:
     """Seconds to encode and the tallest video height declared in the manifests."""
     settings = job.settings
-    trimmed = settings.is_trim_mode and settings.trim_end_ms > settings.trim_start_ms
-    duration = (settings.trim_end_ms - settings.trim_start_ms) / 1000.0 if trimmed else 0.0
+    snap = snapshot_from_settings(settings)
+    trimmed = snap.is_trim_mode and snap.total_duration_ms > 0
+    duration = (snap.total_duration_ms / 1000.0) if trimmed else 0.0
     height = 0
     salvage = [path for path in (getattr(job, "salvage_mpds", []) or []) if os.path.isfile(path)]
     manifests = salvage or discovery.find_mpd_paths(job.clip_path)
