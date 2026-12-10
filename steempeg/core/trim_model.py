@@ -72,6 +72,86 @@ def _sanitize_color(color: Any, fallback: str = PRIMARY_SEGMENT_COLOR) -> str:
     return fallback
 
 
+def format_trim_ms(ms: int | float, *, force_hours: bool = False) -> str:
+    """Format milliseconds as ``MM:SS.mmm`` or ``HH:MM:SS.mmm``."""
+    parsed = _parse_finite_ms(ms)
+    total_ms = max(0, parsed or 0)
+    hours, rem = divmod(total_ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    seconds, millis = divmod(rem, 1_000)
+    if hours > 0 or force_hours:
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
+    return f"{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
+def parse_trim_ms(text: str) -> int | None:
+    """Parse ``MM:SS.mmm``, ``HH:MM:SS.mmm``, plain seconds, or ``NNNms`` into ms."""
+    if not isinstance(text, str):
+        return None
+    cleaned = text.strip()
+    if not cleaned or cleaned.startswith("-"):
+        return None
+    normalized = cleaned.replace(",", ".")
+    lower = normalized.lower()
+    if lower.endswith("ms"):
+        raw_ms = lower[:-2].strip()
+        if not raw_ms or raw_ms.startswith(("-", "+")):
+            return None
+        try:
+            val = float(raw_ms)
+        except ValueError:
+            return None
+        if not math.isfinite(val) or val < 0:
+            return None
+        return int(round(val))
+
+    if ":" in normalized:
+        parts = [p.strip() for p in normalized.split(":")]
+        if len(parts) == 2:
+            m_str, s_str = parts
+            if not m_str.isdigit() or not s_str or s_str.startswith(("-", "+")):
+                return None
+            try:
+                seconds = float(s_str)
+            except ValueError:
+                return None
+            if not math.isfinite(seconds) or seconds < 0.0 or seconds >= 60.0:
+                return None
+            total_ms = (int(m_str) * 60.0 + seconds) * 1000.0
+            return int(round(total_ms))
+        if len(parts) == 3:
+            h_str, m_str, s_str = parts
+            if (
+                not h_str.isdigit()
+                or not m_str.isdigit()
+                or not s_str
+                or s_str.startswith(("-", "+"))
+            ):
+                return None
+            minutes = int(m_str)
+            if minutes >= 60:
+                return None
+            try:
+                seconds = float(s_str)
+            except ValueError:
+                return None
+            if not math.isfinite(seconds) or seconds < 0.0 or seconds >= 60.0:
+                return None
+            total_ms = ((int(h_str) * 3600.0) + (minutes * 60.0) + seconds) * 1000.0
+            return int(round(total_ms))
+        return None
+
+    if normalized.startswith("+"):
+        return None
+    try:
+        seconds = float(normalized)
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds < 0.0:
+        return None
+    return int(round(seconds * 1000.0))
+
+
 @dataclass(frozen=True)
 class TrimSegment:
     """An immutable, non-empty trim range on a clip timeline."""
@@ -664,6 +744,107 @@ class TrimModel:
 
         return (prev_end, self._duration_ms) if self._duration_ms > prev_end else None
 
+    def can_add_segment_at(self, ms: float) -> bool:
+        """True when there is enough free space around *ms* for a new segment."""
+        if self._duration_ms <= 0:
+            return False
+        gap = self.free_gap_at(ms)
+        if gap is None:
+            return False
+        return (gap[1] - gap[0]) >= self.effective_min_segment_ms
+
+    def can_split_at(
+        self,
+        ms: float,
+        segment_id: str | None = None,
+        *,
+        gap_ms: int = 0,
+    ) -> bool:
+        """True when *ms* can split the target segment into two valid halves."""
+        split_pt = _parse_finite_ms(ms)
+        if split_pt is None:
+            return False
+        target = (
+            self.get_segment(segment_id)
+            if segment_id is not None
+            else self.segment_at(split_pt)
+        )
+        if target is None:
+            return False
+        gap = max(0, _parse_finite_ms(gap_ms) or 0)
+        left_end = split_pt - (gap // 2)
+        right_start = left_end + gap
+        min_len = self.effective_min_segment_ms
+        return (
+            left_end - target.start_ms >= min_len
+            and target.end_ms - right_start >= min_len
+        )
+
+    def next_segment_color(self) -> str:
+        """Return the color that would be assigned to the next added segment."""
+        return _pick_next_color(self._snapshot.segments)
+
+    def free_gaps(self) -> tuple[tuple[int, int], ...]:
+        """Return all free intervals ``(start_ms, end_ms)`` >= ``effective_min_segment_ms``."""
+        if self._duration_ms <= 0:
+            return ()
+        min_len = self.effective_min_segment_ms
+        if not self._snapshot.segments:
+            return ((0, self._duration_ms),) if self._duration_ms >= min_len else ()
+
+        gaps: list[tuple[int, int]] = []
+        prev_end = 0
+        for seg in self._snapshot.segments:
+            if seg.start_ms - prev_end >= min_len:
+                gaps.append((prev_end, seg.start_ms))
+            prev_end = max(prev_end, seg.end_ms)
+        if self._duration_ms - prev_end >= min_len:
+            gaps.append((prev_end, self._duration_ms))
+        return tuple(gaps)
+
+    def find_free_slot(
+        self,
+        anchor_ms: float | None = None,
+        *,
+        preferred_length_ms: int = DEFAULT_SEGMENT_LENGTH_MS,
+    ) -> tuple[int, int] | None:
+        """Pick an available ``(start_ms, end_ms)`` range near *anchor_ms* (or first gap)."""
+        gaps = self.free_gaps()
+        if not gaps:
+            return None
+        req_len = max(
+            self.effective_min_segment_ms,
+            _parse_finite_ms(preferred_length_ms) or DEFAULT_SEGMENT_LENGTH_MS,
+        )
+        anchor = _parse_finite_ms(anchor_ms) if anchor_ms is not None else None
+        if anchor is None:
+            gs, ge = gaps[0]
+            span = min(req_len, ge - gs)
+            return (gs, gs + span)
+
+        clamped = max(0, min(anchor, self._duration_ms))
+        for gs, ge in gaps:
+            if gs <= clamped <= ge:
+                span = min(req_len, ge - gs)
+                start = clamped - (span // 2)
+                end = start + span
+                if start < gs:
+                    start = gs
+                    end = gs + span
+                if end > ge:
+                    end = ge
+                    start = ge - span
+                return (start, end)
+
+        best_gs, best_ge = min(
+            gaps,
+            key=lambda g: min(abs(clamped - g[0]), abs(clamped - g[1])),
+        )
+        span = min(req_len, best_ge - best_gs)
+        if clamped < best_gs:
+            return (best_gs, best_gs + span)
+        return (best_ge - span, best_ge)
+
     def neighbor_bounds(self, segment_id: str) -> tuple[int, int] | None:
         """Return ``(min_start_ms, max_end_ms)`` allowed without overlapping neighbors."""
         idx = self.index_of(segment_id)
@@ -1001,6 +1182,7 @@ class TrimModel:
         label: str = "",
         activate: bool = True,
         clamp: bool = True,
+        centered: bool = False,
         record_undo: bool = True,
     ) -> TrimSegment | None:
         """Add a new non-overlapping segment, clamping into the free gap when *clamp* is True."""
@@ -1022,11 +1204,22 @@ class TrimModel:
                 min_len,
                 _parse_finite_ms(preferred_length_ms) or DEFAULT_SEGMENT_LENGTH_MS,
             )
-            start = max(gap_start, min(parsed_start, gap_end))
-            end = min(start + req_len, gap_end)
-            if end - start < min_len:
-                start = max(gap_start, gap_end - min_len)
-                end = gap_end
+            if centered:
+                span = min(req_len, gap_end - gap_start)
+                start = parsed_start - (span // 2)
+                end = start + span
+                if start < gap_start:
+                    start = gap_start
+                    end = gap_start + span
+                if end > gap_end:
+                    end = gap_end
+                    start = gap_end - span
+            else:
+                start = max(gap_start, min(parsed_start, gap_end))
+                end = min(start + req_len, gap_end)
+                if end - start < min_len:
+                    start = max(gap_start, gap_end - min_len)
+                    end = gap_end
         else:
             parsed_end = _parse_finite_ms(end_ms)
             if parsed_end is None:
