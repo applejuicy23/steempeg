@@ -292,6 +292,7 @@ class ExpressRender(QObject):
             params.trim_start_sec,
             params.trim_duration_sec,
             params.encode_speed,
+            trim_ranges=params.trim_ranges,
             rate_control=params.rate_control,
             quality_value=params.quality_value,
             two_pass=params.two_pass,

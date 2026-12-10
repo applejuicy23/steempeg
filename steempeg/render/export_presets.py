@@ -436,6 +436,8 @@ def apply_preset_to_job(job: RenderJob, preset: RenderJobSettings, *, preset_nam
         trim_start_ms=keep.trim_start_ms,
         trim_end_ms=keep.trim_end_ms,
         is_trim_mode=keep.is_trim_mode,
+        trim_ranges=[dict(r) for r in (getattr(keep, "trim_ranges", None) or [])],
+        trim_sequence=list(getattr(keep, "trim_sequence", None) or []),
         output_basename=keep.output_basename,
         orig_fps=keep.orig_fps,
         orig_video_mbps=keep.orig_video_mbps,
