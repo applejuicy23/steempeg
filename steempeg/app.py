@@ -2620,16 +2620,32 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 else:
                     self.btn_clipcutback.setText("⏪")
 
+                self.btn_trim_advanced = QPushButton()
+                self.btn_trim_advanced.setFixedSize(40, 40)
+                self.btn_trim_advanced.setCursor(Qt.PointingHandCursor)
+                self.btn_trim_advanced.setToolTip("Trim Advanced")
+                self.btn_trim_advanced.setStyleSheet(btn_style)
+                ta_icon = get_resource_path("markersettings.png")
+                if os.path.exists(ta_icon):
+                    self.btn_trim_advanced.setIcon(QIcon(ta_icon))
+                    self.btn_trim_advanced.setIconSize(QSize(22, 22))
+                else:
+                    self.btn_trim_advanced.setText("⚙")
+
                 trim_tools_layout.addWidget(self.btn_clipcut1)
                 trim_tools_layout.addWidget(self.btn_clipcut2)
                 trim_tools_layout.addWidget(self.btn_clipcutback)
-                
+                trim_tools_layout.addWidget(self.btn_trim_advanced)
+                self._trim_advanced_placement = "pill"
+                self._screenshot_placement = "inline"
+
                 self.trim_tools_pill.hide() # Hide at startup so it doesn't get in the way.
-                
+
                 # Integrating our brilliant Uno =)) logic!
                 self.btn_clipcut1.clicked.connect(self.set_trim_start_to_playhead)
                 self.btn_clipcut2.clicked.connect(self.set_trim_end_to_playhead)
                 self.btn_clipcutback.clicked.connect(self.jump_to_trim_start)
+                self.btn_trim_advanced.clicked.connect(self.show_trim_advanced)
 
                 # Marker pill: add mark + Marker Settings (like theater/fullscreen pill)
                 from steempeg.ui.design_tokens import with_tooltip_style
@@ -2721,7 +2737,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 )
 
                 ensure_adaptive_trim_hook(self)
-                sync_trim_tools_placement(self)
+                sync_trim_tools_placement(self, animate=False)
                 
                 # ROW 3: The Playback Buttons (Centered horizontally)
                 
@@ -3031,7 +3047,8 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 self.custom_timeline.pause_requested.connect(self.on_timeline_press)
                 self.custom_timeline.seek_requested.connect(self.on_timeline_seek)
                 self.custom_timeline.resume_requested.connect(self.on_timeline_release)
-                self.custom_timeline.trim_changed.connect(self.on_trim_changed) 
+                self.custom_timeline.trim_changed.connect(self.on_trim_changed)
+                self.custom_timeline.trim_state_changed.connect(self.on_trim_state_changed)
                 self.custom_timeline.screenshot_requested.connect(self.take_screenshot)
                 self.custom_timeline.add_marker_requested.connect(self.add_user_marker)
                 self.custom_timeline.open_steam_screenshot_requested.connect(
@@ -4588,6 +4605,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             "btn_clipcut1",
             "btn_clipcut2",
             "btn_clipcutback",
+            "btn_trim_advanced",
             "btn_screenshot",
             "btn_marker_settings",
         ):
@@ -4597,6 +4615,14 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                     btn.setStyleSheet(_pill_pressed)
                 except RuntimeError:
                     pass
+        try:
+            from steempeg.ui.player.controls.adaptive_trim_tools import (
+                sync_trim_advanced_button_style,
+            )
+
+            sync_trim_advanced_button_style(self)
+        except Exception:
+            pass
         for attr in ("btn_add_marker",):
             btn = getattr(self, attr, None)
             if btn is not None:
@@ -4643,7 +4669,10 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
     def _apply_footer_interface_scale(self, scale=None, *, dense=None) -> None:
         from steempeg.ui import ui_theme as ut
-        from steempeg.ui.player.controls.adaptive_trim_tools import schedule_sync_trim_tools_placement
+        from steempeg.ui.player.controls.adaptive_trim_tools import (
+            schedule_sync_trim_tools_placement,
+            sync_trim_advanced_button_style,
+        )
         from steempeg.ui.ui_density import COMFORT
         from steempeg.ui.widgets.press_feedback import install_press_feedback
 
@@ -4675,8 +4704,8 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             pill.layout().setSpacing(px(4))
             pill.setStyleSheet(ut.player_chrome_pill_stylesheet(radius=px(dense.chrome_chip // 2)))
         for button in (self.btn_theater, self.btn_fullscreen, self.btn_clipcut1,
-                       self.btn_clipcut2, self.btn_clipcutback, self.btn_add_marker,
-                       self.btn_marker_settings, self.btn_screenshot):
+                       self.btn_clipcut2, self.btn_clipcutback, self.btn_trim_advanced,
+                       self.btn_add_marker, self.btn_marker_settings, self.btn_screenshot):
             button.setFixedSize(chip, chip)
             screenshot = button is self.btn_screenshot
             radius = px(max(6, dense.chrome_chip // 6) if screenshot else dense.chrome_chip // 2)
@@ -4688,6 +4717,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 QPushButton:pressed {{ background: rgba(255, 255, 255, {pressed}); }}
             """))
             self._sync_chrome_button_icon_size(button, self._player_chrome_icon_size(dense))
+        sync_trim_advanced_button_style(self)
         self._apply_theater_button_icon(closed=bool(getattr(self, "is_theater", False)))
         self._apply_trim_button_scale(self.custom_timeline.is_trim_mode)
         for button, width, height, icon in (
@@ -6437,6 +6467,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             "btn_clipcut1",
             "btn_clipcut2",
             "btn_clipcutback",
+            "btn_trim_advanced",
         ):
             b = getattr(self, attr, None) or getattr(self.ui, attr, None)
             if b is not None and hasattr(b, "setFixedSize"):
@@ -6464,6 +6495,14 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 else:
                     b.setStyleSheet(marker_qss)
                 self._sync_chrome_button_icon_size(b, icon_sz)
+        try:
+            from steempeg.ui.player.controls.adaptive_trim_tools import (
+                sync_trim_advanced_button_style,
+            )
+
+            sync_trim_advanced_button_style(self)
+        except Exception:
+            pass
 
         for ctrl_attr in ("volume_control", "speed_control"):
             ctrl = getattr(self, ctrl_attr, None)

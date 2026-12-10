@@ -861,6 +861,12 @@ class LifecycleMixin:
 
         show_marker_settings_dialog(self)
 
+    def show_trim_advanced(self):
+        """Open the non-modal Trim Advanced Multi-Trim manager."""
+        from steempeg.ui.trim_advanced_dialog import show_trim_advanced_dialog
+
+        show_trim_advanced_dialog(self)
+
     @staticmethod
     def _seal_linux_about_dialog(dialog) -> None:
         """Size About labels to the stylesheet font, then fit the dialog to that.
