@@ -35,6 +35,7 @@ class RenderedMediaPlayerWindow(ExpressPlayerWindow):
         layout = QVBoxLayout(footer)
         layout.setContentsMargins(15, 10, 15, 12)
         self._timeline = CustomTimelineWidget()
+        self._timeline.canvas.multi_trim_enabled = False
         self._timeline.pause_requested.connect(self._on_timeline_press)
         self._timeline.seek_requested.connect(self._on_timeline_seek)
         self._timeline.resume_requested.connect(self._on_timeline_release)

@@ -612,6 +612,7 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         lay.setSpacing(6)
 
         self._timeline = CustomTimelineWidget()
+        self._timeline.canvas.multi_trim_enabled = False
         self._timeline.canvas.light_screenshot_marks = True
         self._timeline.screenshot_preview_requested.connect(self._show_screenshot_preview)
         self._timeline.pause_requested.connect(self._on_timeline_press)
