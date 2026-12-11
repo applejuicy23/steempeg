@@ -1254,15 +1254,15 @@ class PlayerMixin(VideoSurfaceInput):
                         start_sec = start_ms / 1000.0
                         if (
                             at_end
-                            and sys.platform.startswith("linux")
                             and str(path).lower().rsplit(",", 2)[0].endswith(".mpd")
                             and not getattr(self, "_is_switching", False)
                             and not getattr(self, "_awaiting_first_frame", False)
                         ):
-                            logging.debug("Restarting Linux DASH Multi-Trim preview")
+                            logging.debug("Restarting DASH Multi-Trim preview after EOF")
                             self.player.play(path)
                             self._ignore_vlc_until = time.time() + 0.75
-                            self._kick_linux_embed_surface()
+                            if sys.platform.startswith("linux"):
+                                self._kick_linux_embed_surface()
                             if start_sec > 0.05:
                                 self._safe_mpv_seek(start_sec)
                         elif not self._safe_mpv_seek(start_sec):
@@ -1272,25 +1272,32 @@ class PlayerMixin(VideoSurfaceInput):
                         self._ignore_playback_stall(0.5)
                         preview.notify_restart_preview(start_ms, 0)
                         self.custom_timeline.force_jump(start_ms, seek=False)
+                        canvas.is_playing = True
+                        canvas.vlc_last_update_time = time.perf_counter()
+                        canvas.user_seek_lock_time = 0.0
                         multi_restarted = True
 
                 if at_end and not multi_restarted:
                     if (
-                        sys.platform.startswith("linux")
-                        and str(path).lower().rsplit(",", 2)[0].endswith(".mpd")
+                        str(path).lower().rsplit(",", 2)[0].endswith(".mpd")
                         and not getattr(self, "_is_switching", False)
                         and not getattr(self, "_awaiting_first_frame", False)
                     ):
-                        # The Linux DASH demuxer can return EOF again after a seek.
-                        logging.debug("Restarting Linux DASH preview after EOF")
+                        # The DASH demuxer can return EOF again after a seek.
+                        logging.debug("Restarting DASH preview after EOF")
                         self.player.play(path)
                         self._ignore_vlc_until = time.time() + 0.75
-                        self._kick_linux_embed_surface()
+                        if sys.platform.startswith("linux"):
+                            self._kick_linux_embed_surface()
                     elif not self._safe_mpv_seek(0):
                         return
                     self._restart_from_eof = True
                     self._ignore_playback_stall(0.5)
-                    self.custom_timeline.force_jump(0)
+                    self.custom_timeline.force_jump(0, seek=False)
+                    if canvas is not None:
+                        canvas.is_playing = True
+                        canvas.vlc_last_update_time = time.perf_counter()
+                        canvas.user_seek_lock_time = 0.0
                 paused = False
             else:
                 self._restart_from_eof = False
@@ -3320,24 +3327,29 @@ class PlayerMixin(VideoSurfaceInput):
             return False
         player = self.player
         try:
-            # On Linux the DASH demuxer can remain latched in EOF after the
-            # clip finishes.  A regular seek then either raises MPV_ERROR
-            # or is silently ignored, which makes the playhead appear stuck
-            # at the right edge until the centre Play button restarts the
+            # On Windows and Linux the FFmpeg DASH demuxer can remain latched
+            # in EOF after the clip finishes.  A regular seek then either raises
+            # MPV_ERROR or is silently ignored, which makes the playhead appear
+            # stuck at the right edge until the centre Play button restarts the
             # stream.  Re-open the same MPD at the requested position, just
             # like the transport restart path does, so dragging works from
             # the finished state as well.
             if (
-                sys.platform.startswith("linux")
-                and bool(getattr(player, "eof_reached", False))
+                bool(getattr(player, "eof_reached", False))
                 and not getattr(self, "_restart_from_eof", False)
                 and str(getattr(player, "path", "") or "").lower().rsplit(",", 2)[0].endswith(".mpd")
             ):
                 path = player.path
                 player.loadfile(path, start=max(0.0, float(position_sec)))
                 self._restart_from_eof = True
-                self._ignore_vlc_until = time.time() + 0.75
-                self._kick_linux_embed_surface()
+                until = time.time() + 0.75
+                self._ignore_vlc_until = until
+                canvas = getattr(getattr(self, "custom_timeline", None), "canvas", None)
+                if canvas is not None:
+                    lock_until = float(getattr(canvas, "user_seek_lock_time", 0.0) or 0.0)
+                    canvas.user_seek_lock_time = max(lock_until, until)
+                if sys.platform.startswith("linux"):
+                    self._kick_linux_embed_surface()
                 return True
             player.seek(float(position_sec), reference="absolute", precision=precision)
             return True
@@ -5443,7 +5455,7 @@ class PlayerMixin(VideoSurfaceInput):
             if self.player.seeking:
                 return
             at_end = bool(self.player.eof_reached)
-            if at_end and ignoring_stale:
+            if ignoring_stale and (at_end or getattr(self, "_restart_from_eof", False)):
                 return
             duration_sec = self._playback_duration_sec()
             if duration_sec is None or duration_sec <= 0:
@@ -5508,6 +5520,8 @@ class PlayerMixin(VideoSurfaceInput):
                     if not self.player.pause:
                         self.player.pause = True
                     self._sync_play_button_icon(paused=True)
+                    if duration_ms > 0:
+                        current_ms = float(duration_ms)
             else:
                 self._eof_rewind_pending = 0
                 self._restart_from_eof = False
