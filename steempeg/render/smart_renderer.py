@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from fractions import Fraction
 from pathlib import Path
@@ -27,26 +28,105 @@ from steempeg.render.multi_trim import (
 from steempeg.render.original_cut import (
     OriginalExportError,
     SegmentCutResult,
+    _filter_decode_warnings,
+    _make_cmd_progress,
     cut_original_segment,
+    invoke_ffmpeg_run,
 )
 from steempeg.render.output_formats import build_audio_args
 
 
-def _stage_mp4(source, work, ffmpeg, run, *, mute_audio, jump=None):
+class _SmoothProgress:
+    """Thread-safe monotonic ``Rendering (XX.X%)`` progress emitter."""
+
+    def __init__(self, emit, *, min_step: float = 0.2) -> None:
+        self._emit = emit
+        self._min_step = float(min_step)
+        self._last_pct = -1.0
+        self._lock = threading.Lock()
+
+    def set_percent(self, pct: float, *, force: bool = False) -> None:
+        if self._emit is None:
+            return
+        clamped = min(99.9, max(0.0, float(pct)))
+        with self._lock:
+            if not force and self._last_pct >= 0.0 and clamped < self._last_pct + self._min_step:
+                return
+            if clamped <= self._last_pct:
+                return
+            self._last_pct = clamped
+            self._emit(f"Rendering ({clamped:.1f}%)")
+
+    def subrange(self, lo: float, hi: float):
+        def _update(frac: float) -> None:
+            f = min(1.0, max(0.0, float(frac)))
+            self.set_percent(lo + (hi - lo) * f)
+
+        return _update
+
+
+def _stage_mp4(source, work, ffmpeg, run, *, mute_audio, jump=None, on_progress=None):
     ffmpeg_prefix = [ffmpeg, "-nostdin", "-v", "error", "-y"]
     staged = work / "source.mp4"
     maps = ["-map", "0:v:0"] + ([] if mute_audio else ["-map", "0:a?"])
     input_args = ["-fflags", "+igndts"] if jump is not None else []
     copy_args = ["-bsf:v", DASH_COPY_TIMESTAMP_FILTER] if jump is not None else []
-    run([*ffmpeg_prefix, *input_args, "-i", str(source), *maps,
-         "-c", "copy", *copy_args, str(staged)])
+    stage_end = 0.55 if jump is not None else 1.0
+    invoke_ffmpeg_run(
+        run,
+        [
+            *ffmpeg_prefix, *input_args, "-i", str(source),
+            *maps, "-c", "copy", *copy_args, str(staged),
+        ],
+        on_progress=_make_cmd_progress(on_progress, 0.0, stage_end, expected_dur_sec=30.0),
+    )
     if jump is None:
+        if on_progress is not None:
+            on_progress(1.0)
         return staged
     logging.info("Smart Renderer: normalizing initial DASH timestamp jump of %.3fs", jump)
     normalized = work / "normalized.mp4"
-    run([*ffmpeg_prefix, "-i", str(staged), *maps, "-c", "copy", "-shortest",
-         "-avoid_negative_ts", "make_zero", "-fflags", "+genpts", str(normalized)])
+    invoke_ffmpeg_run(
+        run,
+        [
+            *ffmpeg_prefix, "-i", str(staged), *maps, "-c", "copy", "-shortest",
+            "-avoid_negative_ts", "make_zero", "-fflags", "+genpts", str(normalized),
+        ],
+        on_progress=_make_cmd_progress(on_progress, stage_end, 1.0, expected_dur_sec=30.0),
+    )
+    if on_progress is not None:
+        on_progress(1.0)
     return normalized
+
+
+def _probe_mpd_stream_offsets(
+    ffprobe: str, mpd_path: Path, run
+) -> tuple[Fraction | None, Fraction | None]:
+    """Return ``(video_start_time, audio_start_time)`` for an MPD manifest."""
+    try:
+        info = json.loads(
+            run(
+                [
+                    ffprobe, "-v", "error",
+                    "-show_entries", "stream=codec_type,start_time",
+                    "-of", "json",
+                    str(mpd_path),
+                ]
+            )
+        )
+    except Exception:
+        return None, None
+    v_start: Fraction | None = None
+    a_start: Fraction | None = None
+    for s in info.get("streams") or []:
+        st = s.get("start_time")
+        if st in (None, "N/A", ""):
+            continue
+        if s.get("codec_type") == "video" and v_start is None:
+            v_start = Fraction(str(st))
+        elif s.get("codec_type") == "audio" and a_start is None:
+            a_start = Fraction(str(st))
+    return v_start, a_start
 
 
 def repair_original_export(source, output, ffmpeg_exe, jump, *, mute_audio, run, progress, check_cancelled):
@@ -80,9 +160,27 @@ def repair_original_export(source, output, ffmpeg_exe, jump, *, mute_audio, run,
         first = min(packet["pts"] for packet in packets)
         # Keep the entire reported problem range in the encoded prefix and
         # resume copying at a keyframe beyond it, never in the middle of a GOP.
+        # When the normalized clip is shorter than the raw gap, fall back to an early keyframe.
         first_safe = first + Fraction(str(jump)) / base
         split = next((packet for packet in packets
                       if packet["pts"] >= first_safe and "K" in packet.get("flags", "")), None)
+        if split is None:
+            fallback_safe = first + Fraction(1, 1) / base
+            split = next(
+                (
+                    packet
+                    for packet in packets
+                    if packet["pts"] >= fallback_safe and "K" in packet.get("flags", "")
+                ),
+                None,
+            ) or next(
+                (
+                    packet
+                    for packet in packets
+                    if packet["pts"] > first and "K" in packet.get("flags", "")
+                ),
+                None,
+            )
         if split is None:
             raise RuntimeError("No keyframe after the damaged opening")
         split_pts = split["pts"]
@@ -148,8 +246,9 @@ def repair_original_export(source, output, ffmpeg_exe, jump, *, mute_audio, run,
             warnings = run([*ff, "-xerror", "-ss", f"{start:.6f}", "-i", str(cut),
                             "-t", "3", "-map", "0:v:0", "-fps_mode", "passthrough",
                             "-enc_time_base:v", "demux", "-f", "null", "-"])
-            if warnings.strip():
-                raise RuntimeError(warnings.strip())
+            cleaned = _filter_decode_warnings(warnings or "")
+            if cleaned:
+                raise RuntimeError(cleaned)
         check_cancelled()
         os.replace(cut, output)
 
@@ -676,7 +775,10 @@ def _probe_original_source(
             "Select a re-encoding preset to re-encode."
         )
     audio = audios[0] if audios else None
-    dur = float((info.get("format") or {}).get("duration") or video.get("duration") or 0.0)
+    fmt = info.get("format") or {}
+    dur = float(fmt.get("duration") or video.get("duration") or 0.0)
+    if fmt.get("start_time") not in (None, "N/A", ""):
+        video["_format_start_time"] = fmt.get("start_time")
     return video, audio, dur
 
 
@@ -740,31 +842,121 @@ def export_original_trimmed(
         staged_sources: list[dict] = []
         seg_jobs: list[dict] = []
         global_idx = 0
+        smooth = _SmoothProgress(progress)
+        has_mpd = any(Path(src_p).suffix.lower() == ".mpd" for src_p, _ in sliced)
+        stage_hi = 22.0 if has_mpd else 5.0
+        cut_lo = stage_hi
+        cut_hi = 82.0
 
         for src_idx, (raw_src, local_ranges) in enumerate(sliced):
             check_cancelled()
             src_path = Path(raw_src).resolve(strict=True)
             staged = src_path
+            base_offset: Fraction | None = None
+            audio_offset_override: Fraction | None = None
+            src_lo = stage_hi * (src_idx / max(1, len(sliced)))
+            src_hi = stage_hi * ((src_idx + 1) / max(1, len(sliced)))
+            stage_cb = smooth.subrange(src_lo, src_hi)
+
             if src_path.suffix.lower() == ".mpd":
                 logging.debug("Original export: staging DASH stream %s", src_path)
                 src_work = work / f"src_{src_idx:03d}"
                 src_work.mkdir(parents=True, exist_ok=True)
                 jump = initial_decode_timeline_jump(str(src_path.parent)) if repair_damage else None
-                try:
-                    staged = _stage_mp4(
-                        src_path, src_work, ffmpeg, run, mute_audio=mute_audio, jump=jump
+                min_s = min(float(ls) for ls, _ in local_ranges)
+                max_e = max(float(le) for _, le in local_ranges)
+                win_lo = max(0.0, min_s - 10.0)
+                win_hi = max_e + 8.0
+                maps = ["-map", "0:v:0"] + ([] if mute_audio else ["-map", "0:a?"])
+                windowed_ok = False
+                if jump is None:
+                    win_mp4 = src_work / "window.mp4"
+                    try:
+                        if win_lo <= 0.0:
+                            exp_dur = max(1.0, win_hi)
+                            invoke_ffmpeg_run(
+                                run,
+                                [
+                                    *ff, "-to", f"{win_hi:.6f}", "-i", str(src_path),
+                                    *maps, "-c", "copy", str(win_mp4),
+                                ],
+                                on_progress=_make_cmd_progress(
+                                    stage_cb, 0.0, 1.0,
+                                    expected_frames=max(1, round(exp_dur * 60.0)),
+                                    expected_dur_sec=exp_dur,
+                                ),
+                            )
+                            vm, am, sd = _probe_original_source(ffprobe, win_mp4, run)
+                            if sd >= max_e - 0.25:
+                                staged = win_mp4
+                                video_meta, audio_meta, staged_dur = vm, am, sd
+                                windowed_ok = True
+                        else:
+                            mpd_v_start, mpd_a_start = _probe_mpd_stream_offsets(
+                                ffprobe, src_path, run
+                            )
+                            if mpd_v_start is not None:
+                                exp_dur = max(1.0, win_hi - win_lo)
+                                invoke_ffmpeg_run(
+                                    run,
+                                    [
+                                        *ff, "-ss", f"{win_lo:.6f}", "-to", f"{win_hi:.6f}",
+                                        "-i", str(src_path), *maps, "-c", "copy", "-copyts",
+                                        str(win_mp4),
+                                    ],
+                                    on_progress=_make_cmd_progress(
+                                        stage_cb, 0.0, 1.0,
+                                        expected_frames=max(1, round(exp_dur * 60.0)),
+                                    ),
+                                )
+                                vm, am, sd = _probe_original_source(ffprobe, win_mp4, run)
+                                v_orig = Fraction(str(vm.get("start_time") or "0"))
+                                v_lim = v_orig + Fraction(str(sd))
+                                need_s = mpd_v_start + Fraction(str(min_s))
+                                need_e = mpd_v_start + Fraction(str(max_e)) - Fraction(1, 5)
+                                if v_orig <= need_s and v_lim >= need_e:
+                                    staged = win_mp4
+                                    video_meta, audio_meta, staged_dur = vm, am, sd
+                                    base_offset = mpd_v_start
+                                    audio_offset_override = (
+                                        (mpd_a_start - mpd_v_start)
+                                        if mpd_a_start is not None
+                                        else Fraction(0)
+                                    )
+                                    windowed_ok = True
+                    except Exception as exc:
+                        check_cancelled()
+                        logging.debug("Windowed DASH stage fell back to full remux: %s", exc)
+                if not windowed_ok:
+                    try:
+                        staged = _stage_mp4(
+                            src_path, src_work, ffmpeg, run,
+                            mute_audio=mute_audio, jump=jump, on_progress=stage_cb,
+                        )
+                    except Exception as exc:
+                        check_cancelled()
+                        raise OriginalExportError(
+                            f"Could not remux DASH stream for Original export: {exc}. "
+                            "Select a re-encoding preset if the manifest cannot be stream-copied."
+                        ) from exc
+                    video_meta, audio_meta, staged_dur = _probe_original_source(
+                        ffprobe, staged, run
                     )
-                except Exception as exc:
-                    check_cancelled()
-                    raise OriginalExportError(
-                        f"Could not remux DASH stream for Original export: {exc}. "
-                        "Select a re-encoding preset if the manifest cannot be stream-copied."
-                    ) from exc
+            else:
+                video_meta, audio_meta, staged_dur = _probe_original_source(ffprobe, staged, run)
+                stage_cb(1.0)
 
-            video_meta, audio_meta, staged_dur = _probe_original_source(ffprobe, staged, run)
             codec = str(video_meta.get("codec_name") or "").lower()
-            video_offset = Fraction(str(video_meta.get("start_time") or "0"))
-            audio_offset = Fraction(str((audio_meta or {}).get("start_time") or "0")) - video_offset
+            v_stream_start = Fraction(str(video_meta.get("start_time") or "0"))
+            fmt_start = Fraction(str(video_meta.get("_format_start_time") or v_stream_start))
+            video_offset = base_offset if base_offset is not None else v_stream_start
+            if audio_offset_override is not None:
+                audio_offset = audio_offset_override
+            else:
+                a_start = Fraction(str((audio_meta or {}).get("start_time") or "0"))
+                audio_offset = a_start - video_offset
+            audio_source_offset = video_offset - fmt_start
+            audio_max_end = float(staged_dur)
             common_tag = "hev1" if codec == "hevc" else "avc1"
             staged_sources.append(
                 {
@@ -772,6 +964,8 @@ def export_original_trimmed(
                     "video_meta": video_meta,
                     "audio_meta": audio_meta,
                     "staged_dur": staged_dur,
+                    "audio_source_offset": audio_source_offset,
+                    "audio_max_end": audio_max_end,
                     "codec": codec,
                     "video_offset": video_offset,
                     "audio_offset": audio_offset,
@@ -801,10 +995,25 @@ def export_original_trimmed(
             len(seg_jobs),
             preferred_encoder or "cpu",
         )
-        progress("Rendering (10.0%)")
+        smooth.set_percent(cut_lo)
+
+        seg_fracs = [0.0] * len(seg_jobs)
+        seg_lock = threading.Lock()
+
+        def _make_seg_progress(idx: int):
+            def _update(frac: float) -> None:
+                with seg_lock:
+                    clamped = min(1.0, max(0.0, float(frac)))
+                    if clamped > seg_fracs[idx]:
+                        seg_fracs[idx] = clamped
+                    avg = sum(seg_fracs) / max(1, len(seg_fracs))
+                smooth.set_percent(cut_lo + (cut_hi - cut_lo) * avg)
+
+            return _update
 
         def _do_cut(item: dict) -> SegmentCutResult:
             src_info = staged_sources[item["src_idx"]]
+            g_idx = int(item["global_idx"])
             return cut_original_segment(
                 staged=src_info["staged"],
                 video_meta=src_info["video_meta"],
@@ -812,12 +1021,13 @@ def export_original_trimmed(
                 start_pts=item["abs_start"],
                 end_pts=item["abs_end"],
                 work=work,
-                index=item["global_idx"],
+                index=g_idx,
                 ffmpeg=ffmpeg,
                 ffprobe=ffprobe,
                 tag=src_info["tag"],
                 repair_damage=repair_damage,
                 preferred_encoder=preferred_encoder,
+                on_progress=_make_seg_progress(g_idx),
                 run=run,
                 check_cancelled=check_cancelled,
             )
@@ -825,22 +1035,16 @@ def export_original_trimmed(
         workers = max(1, min(4, len(seg_jobs)))
         try:
             if workers == 1:
-                for done_idx, item in enumerate(seg_jobs, start=1):
+                for item in seg_jobs:
                     res = _do_cut(item)
                     seg_results[res.index] = res
-                    pct = 10.0 + 68.0 * (done_idx / len(seg_jobs))
-                    progress(f"Rendering ({pct:.1f}%)")
             else:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     futures = [pool.submit(_do_cut, item) for item in seg_jobs]
-                    done = 0
                     for fut in as_completed(futures):
                         check_cancelled()
                         res = fut.result()
                         seg_results[res.index] = res
-                        done += 1
-                        pct = 10.0 + 68.0 * (done / len(seg_jobs))
-                        progress(f"Rendering ({pct:.1f}%)")
         except OriginalExportError:
             raise
         except Exception as exc:
@@ -853,10 +1057,12 @@ def export_original_trimmed(
         ordered_results = [seg_results[i] for i in range(len(seg_jobs))]
         ordered_parts = [r.part_path for r in ordered_results]
         part_probes = [
-            probe_video_packets(ffprobe, str(part), include_extradata=True)
-            for part in ordered_parts
+            r.part_probe
+            if r.part_probe is not None
+            else probe_video_packets(ffprobe, str(r.part_path), include_extradata=True)
+            for r in ordered_results
         ]
-        progress("Rendering (82.0%)")
+        smooth.set_percent(83.0)
         if len(ordered_parts) >= 2:
             logging.debug("Original export: checking stream-copy compatibility")
             ok, reason, common_tag = validate_parts_for_stream_copy(
@@ -871,7 +1077,7 @@ def export_original_trimmed(
             common_tag = staged_sources[0]["tag"]
 
         check_cancelled()
-        progress("Rendering (88.0%)")
+        smooth.set_percent(84.0)
         logging.debug("Original export: joining video & synced audio into %s", output_path)
         joined = work / "joined.mp4"
         all_have_audio = all(bool(staged_sources[j["src_idx"]]["audio_meta"]) for j in seg_jobs)
@@ -890,6 +1096,9 @@ def export_original_trimmed(
         else:
             video_inputs = ["-i", str(ordered_parts[0])]
 
+        expected_packets = sum(int(p["packets"]) for p in part_probes)
+        expected_v_dur = sum(float(p["v_dur"]) for p in part_probes)
+
         if has_audio:
             audio_inputs: list[str] = []
             for s_info in staged_sources:
@@ -901,8 +1110,8 @@ def export_original_trimmed(
                 q_row = compute_quantized_audio_ranges(
                     [item["local_range"]],
                     [part_probes[idx]],
-                    source_video_offset=float(s_info["video_offset"]),
-                    source_duration=float(s_info["staged_dur"]),
+                    source_video_offset=float(s_info["audio_source_offset"]),
+                    source_duration=float(s_info["audio_max_end"]),
                     audio_offset=float(s_info["audio_offset"]),
                 )[0]
                 a_start, a_end, target_dur = q_row
@@ -945,13 +1154,21 @@ def export_original_trimmed(
                 "-movflags", "+faststart",
                 str(joined),
             ]
-        run(join_cmd)
+        invoke_ffmpeg_run(
+            run,
+            join_cmd,
+            on_progress=_make_cmd_progress(
+                smooth.subrange(84.0, 96.0),
+                0.0,
+                1.0,
+                expected_frames=expected_packets,
+                expected_dur_sec=expected_v_dur,
+            ),
+        )
 
         check_cancelled()
-        progress("Rendering (96.0%)")
+        smooth.set_percent(96.0)
         logging.debug("Original export: verifying output seams and sync")
-        expected_packets = sum(int(p["packets"]) for p in part_probes)
-        expected_v_dur = sum(float(p["v_dur"]) for p in part_probes)
         expected_req_dur = total_trim_duration_sec(norm_ranges)
         seam_times: list[float] = []
         acc = 0.0
@@ -974,6 +1191,7 @@ def export_original_trimmed(
             ffmpeg_exe=ffmpeg,
             ffprobe_exe=ffprobe,
             run=run,
+            verify_seams_if_empty=bool(repair_damage),
         )
 
         copied_frames = sum(r.copied_frames for r in ordered_results)
@@ -996,7 +1214,7 @@ def export_original_trimmed(
         )
 
         check_cancelled()
-        progress("Rendering (99.9%)")
+        smooth.set_percent(99.9, force=True)
         os.replace(joined, output_path)
         return {
             **verify_stats,
