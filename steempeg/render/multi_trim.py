@@ -520,6 +520,7 @@ def verify_multi_trim_output(
     ffprobe_exe: str,
     run: Callable[[list[str]], str],
     max_av_diff_sec: float = 0.08,
+    verify_seams_if_empty: bool = True,
 ) -> dict[str, Any]:
     """Verify packet counts, DTS monotonicity, A/V sync, and decode cleanly around seams."""
     out = Path(output_path)
@@ -565,11 +566,12 @@ def verify_multi_trim_output(
             )
 
     # Check decoding around t=0 and every seam boundary in batches.
-    checkpoints = [0.0] + [max(0.0, float(t) - 0.5) for t in seam_times if float(t) > 0.25]
     deduped: list[float] = []
-    for cp in checkpoints:
-        if not deduped or abs(cp - deduped[-1]) >= 0.75:
-            deduped.append(cp)
+    if seam_times or verify_seams_if_empty:
+        checkpoints = [0.0] + [max(0.0, float(t) - 0.5) for t in seam_times if float(t) > 0.25]
+        for cp in checkpoints:
+            if not deduped or abs(cp - deduped[-1]) >= 0.75:
+                deduped.append(cp)
 
     for idx in range(0, len(deduped), 8):
         batch = deduped[idx : idx + 8]
