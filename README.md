@@ -259,7 +259,7 @@ Steempeg stands on the shoulders of giants:
 
 Found a bug or have an idea? Open an **[Issue](https://github.com/applejuicy23/steempeg/issues)** — feedback is welcome.
 
-This is primarily a solo project; PRs are appreciated but may take time to review.
+Steempeg is a solo-developed project, so pull requests are not accepted. Please open an Issue to share feature ideas or report bugs.
 
 ---
 
