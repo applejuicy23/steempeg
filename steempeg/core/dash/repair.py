@@ -106,6 +106,87 @@ def _segment_start_ticks(folder, stream_idx, first_num, template_timescale):
     return int(round(start_seconds * template_timescale))
 
 
+def _patch_manifest_xml(
+    content: str,
+    folder: str,
+    v_nums: list[int],
+    a_nums: list[int],
+) -> str:
+    """Pin Period start to PT0S and inject SegmentTimeline + presentationTimeOffset."""
+    # 1) Pin the period to time 0. Steam's "start=PT8.119S" desyncs the demuxer's
+    #    timeline against the fragments' own timestamps.
+    content = re.sub(r'(<Period\b[^>]*?\bstart=")PT[^"]*(")', r'\g<1>PT0S\g<2>', content)
+
+    # 2) Give each track an explicit SegmentTimeline covering every chunk it has.
+    #    contentType (or the mimeType) tells us video (stream0) from audio (stream1).
+    def patch_adaptation_set(as_match):
+        block = as_match.group(0)
+        is_audio = 'contentType="audio"' in block or 'audio/mp4' in block
+        stream_idx = 1 if is_audio else 0
+        nums = (a_nums or v_nums) if is_audio else v_nums
+        if not nums:
+            return block
+        start_num = nums[0]
+        count = len(nums)
+
+        def patch_template(t_match):
+            tag = t_match.group(0)
+            dur_m = re.search(r'duration="(\d+)"', tag)
+            ts_m = re.search(r'timescale="(\d+)"', tag)
+            if not dur_m:
+                return tag
+            seg_dur = dur_m.group(1)
+            template_ts = int(ts_m.group(1)) if ts_m else 1000000
+
+            if 'startNumber=' in tag:
+                tag = re.sub(r'startNumber="\d+"', f'startNumber="{start_num}"', tag)
+            else:
+                tag = tag.replace(
+                    '<SegmentTemplate ',
+                    f'<SegmentTemplate startNumber="{start_num}" ',
+                    1,
+                )
+
+            # Anchor the timeline to the fragments' real start time so displayed
+            # time is 0-based AND stays consistent across seeks. Falls back to 0
+            # if the boxes can't be read (clip still plays; seek may drift).
+            anchor = _segment_start_ticks(folder, stream_idx, start_num, template_ts) or 0
+            tag = re.sub(r'\s*presentationTimeOffset="\d+"', '', tag)
+            if anchor:
+                tag = tag.replace(
+                    '<SegmentTemplate ',
+                    f'<SegmentTemplate presentationTimeOffset="{anchor}" ',
+                    1,
+                )
+
+            timeline = (
+                f'<SegmentTimeline><S t="{anchor}" d="{seg_dur}" '
+                f'r="{count - 1}"/></SegmentTimeline>'
+            )
+
+            stripped = tag.rstrip()
+            if stripped.endswith('/>'):
+                open_tag = stripped[:-2].rstrip() + '>'
+                return f"{open_tag}{timeline}</SegmentTemplate>"
+            # already a container tag: drop any existing timeline, inject ours
+            body = re.sub(r'<SegmentTimeline>.*?</SegmentTimeline>', '', tag, flags=re.DOTALL)
+            return re.sub(r'>', '>' + timeline, body, count=1)
+
+        return re.sub(
+            r'<SegmentTemplate\b[^>]*?/>|<SegmentTemplate\b[^>]*?>',
+            patch_template,
+            block,
+            count=1,
+        )
+
+    return re.sub(
+        r'<AdaptationSet\b.*?</AdaptationSet>',
+        patch_adaptation_set,
+        content,
+        flags=re.DOTALL,
+    )
+
+
 def fix_steam_manifest(mpd_path):
     """Rewrite a Steam session.mpd so ffmpeg's DASH demuxer plays the whole clip.
 
@@ -129,62 +210,7 @@ def fix_steam_manifest(mpd_path):
         with open(mpd_path, "r", encoding="utf-8") as f:
             content = f.read()
 
-        # 1) Pin the period to time 0. Steam's "start=PT8.119S" desyncs the demuxer's
-        #    timeline against the fragments' own timestamps.
-        content = re.sub(r'(<Period\b[^>]*?\bstart=")PT[^"]*(")', r'\g<1>PT0S\g<2>', content)
-
-        # 2) Give each track an explicit SegmentTimeline covering every chunk it has.
-        #    contentType (or the mimeType) tells us video (stream0) from audio (stream1).
-        def patch_adaptation_set(as_match):
-            block = as_match.group(0)
-            is_audio = 'contentType="audio"' in block or 'audio/mp4' in block
-            stream_idx = 1 if is_audio else 0
-            nums = (a_nums or v_nums) if is_audio else v_nums
-            if not nums:
-                return block
-            start_num = nums[0]
-            count = len(nums)
-
-            def patch_template(t_match):
-                tag = t_match.group(0)
-                dur_m = re.search(r'duration="(\d+)"', tag)
-                ts_m = re.search(r'timescale="(\d+)"', tag)
-                if not dur_m:
-                    return tag
-                seg_dur = dur_m.group(1)
-                template_ts = int(ts_m.group(1)) if ts_m else 1000000
-
-                if 'startNumber=' in tag:
-                    tag = re.sub(r'startNumber="\d+"', f'startNumber="{start_num}"', tag)
-                else:
-                    tag = tag.replace('<SegmentTemplate ',
-                                      f'<SegmentTemplate startNumber="{start_num}" ', 1)
-
-                # Anchor the timeline to the fragments' real start time so displayed
-                # time is 0-based AND stays consistent across seeks. Falls back to 0
-                # if the boxes can't be read (clip still plays; seek may drift).
-                anchor = _segment_start_ticks(folder, stream_idx, start_num, template_ts) or 0
-                tag = re.sub(r'\s*presentationTimeOffset="\d+"', '', tag)
-                if anchor:
-                    tag = tag.replace('<SegmentTemplate ',
-                                      f'<SegmentTemplate presentationTimeOffset="{anchor}" ', 1)
-
-                timeline = (f"<SegmentTimeline><S t=\"{anchor}\" d=\"{seg_dur}\" "
-                            f"r=\"{count - 1}\"/></SegmentTimeline>")
-
-                stripped = tag.rstrip()
-                if stripped.endswith('/>'):
-                    open_tag = stripped[:-2].rstrip() + '>'
-                    return f"{open_tag}{timeline}</SegmentTemplate>"
-                # already a container tag: drop any existing timeline, inject ours
-                body = re.sub(r'<SegmentTimeline>.*?</SegmentTimeline>', '', tag, flags=re.DOTALL)
-                return re.sub(r'>', '>' + timeline, body, count=1)
-
-            return re.sub(r'<SegmentTemplate\b[^>]*?/>|<SegmentTemplate\b[^>]*?>',
-                          patch_template, block, count=1)
-
-        content = re.sub(r'<AdaptationSet\b.*?</AdaptationSet>', patch_adaptation_set,
-                         content, flags=re.DOTALL)
+        content = _patch_manifest_xml(content, folder, v_nums, a_nums)
 
         fixed_path = os.path.join(folder, "session_fixed.mpd")
         write_text_atomic(fixed_path, content)
@@ -195,6 +221,34 @@ def fix_steam_manifest(mpd_path):
         # manifest so the clip still gets a chance to play
         logging.error(f"Failed to fix manifest accurately: {e}")
         return mpd_path
+
+
+def upgrade_recovered_manifest(recovered_path: str) -> str:
+    """Patch a legacy session_recovered.mpd in place if it lacks a SegmentTimeline.
+
+    Old recovered manifests wrote bare ``duration``/``startNumber`` without
+    ``<SegmentTimeline>`` or ``presentationTimeOffset``, which breaks seeking in
+    FFmpeg's DASH demuxer whenever fragments have non-zero baseMediaDecodeTime.
+    Writes back to ``recovered_path`` in place (never creating ``session_fixed.mpd``)
+    so health classification stays ``"recovered"``.
+    """
+    try:
+        with open(recovered_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        if "<SegmentTimeline>" in content:
+            return recovered_path
+
+        folder = os.path.dirname(recovered_path)
+        v_nums = _stream_chunk_numbers(folder, 0)
+        if not v_nums:
+            return recovered_path
+        a_nums = _stream_chunk_numbers(folder, 1)
+
+        patched = _patch_manifest_xml(content, folder, v_nums, a_nums)
+        write_text_atomic(recovered_path, patched)
+    except Exception as exc:
+        logging.warning("Failed to upgrade recovered manifest %s: %s", recovered_path, exc)
+    return recovered_path
 
 
 def _probe_video_dimensions(mpd_path):
@@ -323,19 +377,29 @@ def recover_orphaned_clip(
             a_start = min(a_nums)
             has_audio = True
 
-    # Explicit per-track timelines so ffmpeg reads every chunk (a bare duration makes
-    # it stop after the first segment — the same bug fix_steam_manifest works around).
+    # Explicit per-track timelines and presentationTimeOffset so ffmpeg reads every
+    # chunk and seeks cleanly even when baseMediaDecodeTime is non-zero.
     v_count = len(v_nums)
-    v_timeline = f'<SegmentTimeline><S t="0" d="{_VIDEO_CHUNK_DUR}" r="{v_count - 1}"/></SegmentTimeline>'
+    v_anchor = _segment_start_ticks(folder_path, 0, v_start, _VIDEO_TIMESCALE) or 0
+    v_pto = f'presentationTimeOffset="{v_anchor}" ' if v_anchor > 0 else ""
+    v_timeline = (
+        f'<SegmentTimeline><S t="{v_anchor}" d="{_VIDEO_CHUNK_DUR}" '
+        f'r="{v_count - 1}"/></SegmentTimeline>'
+    )
 
     audio_block = ""
     if has_audio:
         a_count = len(a_nums)
-        a_timeline = f'<SegmentTimeline><S t="0" d="{_AUDIO_CHUNK_DUR}" r="{a_count - 1}"/></SegmentTimeline>'
+        a_anchor = _segment_start_ticks(folder_path, 1, a_start, _AUDIO_TIMESCALE) or 0
+        a_pto = f'presentationTimeOffset="{a_anchor}" ' if a_anchor > 0 else ""
+        a_timeline = (
+            f'<SegmentTimeline><S t="{a_anchor}" d="{_AUDIO_CHUNK_DUR}" '
+            f'r="{a_count - 1}"/></SegmentTimeline>'
+        )
         audio_block = f"""
             <AdaptationSet id="1" contentType="audio" segmentAlignment="true">
               <Representation id="1" bandwidth="192000" mimeType="audio/mp4">
-                <SegmentTemplate timescale="{_AUDIO_TIMESCALE}" startNumber="{a_start}" initialization="{audio_init_name}" media="chunk-stream1-$Number%05d$.m4s">{a_timeline}</SegmentTemplate>
+                <SegmentTemplate {a_pto}timescale="{_AUDIO_TIMESCALE}" startNumber="{a_start}" initialization="{audio_init_name}" media="chunk-stream1-$Number%05d$.m4s">{a_timeline}</SegmentTemplate>
               </Representation>
             </AdaptationSet>"""
 
@@ -344,7 +408,7 @@ def recover_orphaned_clip(
   <Period id="0" start="PT0.000S">
     <AdaptationSet id="0" contentType="video" segmentAlignment="true">
       <Representation id="0" bandwidth="{video_bandwidth}" mimeType="video/mp4">
-        <SegmentTemplate timescale="{_VIDEO_TIMESCALE}" startNumber="{v_start}" initialization="{video_init_name}" media="chunk-stream0-$Number%05d$.m4s">{v_timeline}</SegmentTemplate>
+        <SegmentTemplate {v_pto}timescale="{_VIDEO_TIMESCALE}" startNumber="{v_start}" initialization="{video_init_name}" media="chunk-stream0-$Number%05d$.m4s">{v_timeline}</SegmentTemplate>
       </Representation>
     </AdaptationSet>{audio_block}
   </Period>

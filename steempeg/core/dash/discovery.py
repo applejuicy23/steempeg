@@ -59,7 +59,7 @@ def _append_mpd_for_folder(folder: str, mpd_paths: list) -> bool:
         mpd_paths.append(repair.fix_steam_manifest(raw_path))
         return True
     if os.path.isfile(recovered_path):
-        mpd_paths.append(recovered_path)
+        mpd_paths.append(repair.upgrade_recovered_manifest(recovered_path))
         return True
     return False
 
