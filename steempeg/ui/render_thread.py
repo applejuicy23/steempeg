@@ -537,22 +537,38 @@ class RenderThread(QThread):
             self.progress_signal.emit("Retrying with CPU…")
             self._run_export(software_encoder, repair_fallback=repair_fallback)
 
-    def _run_smart_command(self, argv, *, env=None, on_frame=None):
-        if on_frame is not None:
-            argv = [argv[0], "-progress", "pipe:1", "-stats_period", "0.2", "-nostats", *argv[1:]]
+    def _run_smart_command(self, argv, *, env=None, on_frame=None, on_progress=None):
+        want_progress = on_frame is not None or on_progress is not None
+        if want_progress:
+            argv = [argv[0], "-progress", "pipe:1", "-stats_period", "0.1", "-nostats", *argv[1:]]
         process = self._start_ffmpeg(
             argv, cwd=self.save_dir, creation_flags=0x08000000 if sys.platform == "win32" else 0,
-            env=env, has_children=env is not None, can_pause=on_frame is not None,
+            env=env, has_children=env is not None, can_pause=want_progress,
         )
         try:
-            if on_frame is None:
+            if not want_progress:
                 output, _ = process.communicate()
             else:
                 lines = []
+                last_frame = 0
+                last_time_us = 0
                 for line in process.stdout:
+                    if self.is_cancelled:
+                        break
                     key, _, value = line.strip().partition("=")
                     if key == "frame" and value.isdecimal():
-                        on_frame(int(value))
+                        last_frame = int(value)
+                        if on_frame is not None:
+                            on_frame(last_frame)
+                    elif key == "out_time_us":
+                        try:
+                            parsed_us = int(value)
+                            if parsed_us >= 0:
+                                last_time_us = parsed_us
+                        except ValueError:
+                            pass
+                    elif key == "progress" and on_progress is not None:
+                        on_progress(last_frame, last_time_us)
                     lines.append(line)
                 output = "".join(lines)
         finally:
