@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QLabel
 
 from steempeg.core.trim_model import TrimSegment, TrimSnapshot
@@ -434,12 +435,17 @@ class Phase4RealMediaIntegrationTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls._tmp.cleanup()
 
-    def _run_render_thread_full(self, **kwargs) -> tuple[bool, str, str, dict | None]:
+    def _run_render_thread_full(
+        self, *, progress_out: list[str] | None = None, **kwargs
+    ) -> tuple[bool, str, str, dict | None]:
         rt = RenderThread(**kwargs)
         results: list[tuple[bool, str, str]] = []
-        progress_msgs: list[str] = []
-        rt.progress_signal.connect(progress_msgs.append)
-        rt.finished_signal.connect(lambda ok, err, out: results.append((ok, err, out)))
+        progress_msgs = progress_out if progress_out is not None else []
+        rt.progress_signal.connect(progress_msgs.append, Qt.ConnectionType.DirectConnection)
+        rt.finished_signal.connect(
+            lambda ok, err, out: results.append((ok, err, out)),
+            Qt.ConnectionType.DirectConnection,
+        )
         rt.run()
         self.assertEqual(len(results), 1)
         if rt.last_original_stats is not None:
@@ -1074,6 +1080,84 @@ class Phase4RealMediaIntegrationTests(unittest.TestCase):
             self.assertGreater(st_d["repaired_frames"], 0)
             self.assertGreater(st_d["copied_frames"], 200)
             self._assert_clean_video(out_dmg, st_d["packets"], expect_audio=True)
+
+    @unittest.skipUnless(REAL_STEAM_MPD.is_file(), "Real Steam MPD fixture not present")
+    def test_real_steam_mpd_windowed_staging_and_smooth_progress(self) -> None:
+        """Windowed DASH staging (win_lo == 0 and win_lo > 0) emits smooth progress."""
+        with tempfile.TemporaryDirectory() as d:
+            cases = [
+                ("win_start", [(0.5, 2.5)], 2.0),
+                ("win_mid", [(11.0, 13.0)], 2.0),
+                ("multi", [(0.3, 0.9), (2.2, 7.6), (8.4, 13.8)], 11.4),
+            ]
+            for name, ranges, exp_dur in cases:
+                out_p = Path(d) / f"{name}.mp4"
+                msgs: list[str] = []
+                ok, err, _, stats = self._run_render_thread_full(
+                    progress_out=msgs,
+                    mpd_paths=[str(REAL_STEAM_MPD)],
+                    quality_text="Original (Lossless, 1440p)",
+                    output_file=str(out_p),
+                    ffmpeg_exe=self.ff,
+                    save_dir=d,
+                    selected_encoder="hevc_nvenc",
+                    video_bitrate="16500k",
+                    fps_text="60 FPS (Original)",
+                    audio_only=False,
+                    mute_audio=False,
+                    audio_format="Copy",
+                    audio_bitrate_kbps="192k",
+                    trim_ranges=ranges,
+                    smart_renderer=False,
+                    encode_speed="ultrafast",
+                )
+                self.assertTrue(ok, f"{name}: {err}")
+                self.assertIsNotNone(stats)
+                self.assertLess(abs(stats["av_diff_ms"]), 30.0)
+                self.assertLess(abs(stats["v_dur"] - exp_dur), 0.25)
+                self._assert_clean_video(out_p, stats["packets"], expect_audio=True)
+
+                pcts = [float(m.split("(")[1].rstrip("%)")) for m in msgs]
+                self.assertGreaterEqual(len(pcts), 8, f"{name}: {pcts}")
+                self.assertTrue(all(a <= b for a, b in zip(pcts, pcts[1:])), f"{name}: {pcts}")
+                mid_ticks = [p for p in pcts if 22.0 < p < 82.0]
+                self.assertGreaterEqual(len(set(mid_ticks)), 2, f"{name}: {pcts}")
+
+    @unittest.skipUnless(REAL_STEAM_MPD.is_file(), "Real Steam MPD fixture not present")
+    def test_repair_original_export_handles_jump_larger_than_clip(self) -> None:
+        """A DASH timestamp jump > normalized clip duration must not fail export."""
+        from steempeg.render.smart_renderer import repair_original_export
+
+        with tempfile.TemporaryDirectory() as d:
+            out_p = Path(d) / "repaired_large_jump.mp4"
+            msgs: list[str] = []
+
+            def _run(argv, *, env=None, on_frame=None, on_progress=None):
+                res = subprocess.run(argv, capture_output=True, text=True, env=env)
+                if res.returncode != 0:
+                    raise RuntimeError(res.stderr or f"exit {res.returncode}")
+                return (res.stdout or "") + (res.stderr or "")
+
+            repair_original_export(
+                str(REAL_STEAM_MPD),
+                str(out_p),
+                self.ff,
+                51.176,
+                mute_audio=False,
+                run=_run,
+                progress=msgs.append,
+                check_cancelled=lambda: None,
+            )
+            self.assertTrue(out_p.is_file() and out_p.stat().st_size > 0)
+            vp = probe_video_packets(self.fp, str(out_p))
+            self.assertEqual(int(vp["dts_backwards"]), 0)
+            self.assertEqual(int(vp["dts_equal"]), 0)
+            self._assert_clean_video(out_p, int(vp["packets"]), expect_audio=True)
+            self.assertTrue(any(m.startswith("Fixing 0:00–") for m in msgs))
+            for m in msgs:
+                self.assertRegex(
+                    m, r"^(?:Fixing 0:00–\d+:\d{2}|Rendering) \(\d+(?:\.\d+)?%\)$"
+                )
 
     def test_phase4_cancellation_cleans_temp_files(self) -> None:
         with tempfile.TemporaryDirectory() as d:
