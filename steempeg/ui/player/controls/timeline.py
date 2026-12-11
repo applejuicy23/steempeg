@@ -32,6 +32,7 @@ from PySide6.QtGui import (
     QCursor,
     QFont,
     QFontMetrics,
+    QGuiApplication,
     QIcon,
     QImage,
     QKeySequence,
@@ -451,7 +452,7 @@ class TimelineCanvas(QWidget):
 
         self.visual_ms = 0.0  
         self.target_ms = 0.0  
-        self.vlc_last_update_time = time.time()
+        self.vlc_last_update_time = time.perf_counter()
         
         self.is_playing = False
         # Current mpv playback rate. The 60fps interpolation advances the playhead by
@@ -485,13 +486,25 @@ class TimelineCanvas(QWidget):
         # LMB on a custom pin: arm → click (jump) or drag past threshold.
         self._marker_press = None  # {marker, x, y, jump_ok, on_strip}
         self._MARKER_DRAG_THRESHOLD_PX = 6.0
-        self.last_frame_time = time.time()
-        
-        # 60 FPS Engine — PreciseTimer so high-Hz monitors don't cluster ticks.
+        self.last_frame_time = time.perf_counter()
+        self._last_drag_seek_at = 0.0
+        self._drag_seek_timer = QTimer(self)
+        self._drag_seek_timer.setSingleShot(True)
+        self._drag_seek_timer.timeout.connect(self._flush_drag_seek)
+
+        # Match timer cadence to the primary display (up to 144 Hz) to prevent VSync beat.
+        tick_ms = 16
+        try:
+            screen = QGuiApplication.primaryScreen()
+            hz = float(screen.refreshRate()) if screen is not None else 60.0
+            if hz > 0:
+                tick_ms = max(7, int(1000.0 / max(60.0, min(hz, 144.0))))
+        except Exception:
+            tick_ms = 16
         self.fps_timer = QTimer(self)
         self.fps_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.fps_timer.timeout.connect(self.process_60fps_frame)
-        self.fps_timer.start(16)
+        self.fps_timer.start(tick_ms)
         
         # Colors
         self.track_color = QColor(255, 255, 255, 40)
@@ -1740,7 +1753,7 @@ class TimelineCanvas(QWidget):
         if self.duration_ms <= 0:
             self.visual_ms = 0.0
             self.target_ms = 0.0
-            self.vlc_last_update_time = time.time()
+            self.vlc_last_update_time = time.perf_counter()
         self.update()
 
     @property
@@ -1878,7 +1891,6 @@ class TimelineCanvas(QWidget):
                 self.force_jump(vlc_ms, seek=False)
                 return
             vlc_ms = self._clamp_playhead(vlc_ms)
-        speed = max(float(self.playback_speed) or 1.0, 1e-6)
 
         if was_playing and not self.is_playing:
             # Pause: freeze where wall-clock extrapolation left the playhead.
@@ -1889,43 +1901,34 @@ class TimelineCanvas(QWidget):
                 self.visual_ms = vlc_ms
             else:
                 self.target_ms = float(self.visual_ms)
-            self.vlc_last_update_time = time.time()
+            self.vlc_last_update_time = time.perf_counter()
         elif not was_playing and self.is_playing:
-            # Resume: keep continuity by backdating the sample clock by the lead
-            # we had already shown past mpv's last frame PTS.
-            lead_ms = max(0.0, float(self.visual_ms) - vlc_ms)
+            # Resume: anchor the reference clock without jumping visual_ms for tiny diffs.
             self.target_ms = vlc_ms
-            self.vlc_last_update_time = time.time() - (lead_ms / 1000.0) / speed
-        elif self.is_playing and abs(vlc_ms - self.target_ms) > 0.5:
-            # New mpv sample while playing. Never yank the stick *backward* onto a
-            # coarse PTS — at 1 FPS the stick legitimately leads the last frame by
-            # up to ~1s; a hard re-sync looked like stutter every frame boundary.
-            visual = float(self.visual_ms)
-            if vlc_ms - visual > 400.0:
-                # Seek / skip ahead of the stick — snap up.
-                self.target_ms = vlc_ms
+            self.vlc_last_update_time = time.perf_counter()
+            if abs(vlc_ms - float(self.visual_ms)) > 500.0:
                 self.visual_ms = vlc_ms
-                self.vlc_last_update_time = time.time()
-            else:
-                # Preserve wall-clock lead past the last decoded PTS.
-                lead_ms = max(0.0, visual - vlc_ms)
-                self.target_ms = vlc_ms
-                self.vlc_last_update_time = time.time() - (lead_ms / 1000.0) / speed
+        elif self.is_playing and abs(vlc_ms - self.target_ms) > 0.5:
+            # New mpv sample while playing: update reference clock; snap only on real skips.
+            self.target_ms = vlc_ms
+            self.vlc_last_update_time = time.perf_counter()
+            if abs(vlc_ms - float(self.visual_ms)) > 500.0:
+                self.visual_ms = vlc_ms
         elif not self.is_playing:
-            # Paused: ignore only the 1 FPS "PTS behind frozen stick" case.
-            # Always honor clip-switch resets (0) and real seeks / force_jump.
+            # Paused: ignore small frame-rounding PTS diffs (e.g. 10-60ms on drop) and 1 FPS
+            # lagging frames; honor clip-switch resets (0) and real external seeks.
             visual = float(self.visual_ms)
             if vlc_ms <= 1.0:
                 self.target_ms = vlc_ms
                 self.visual_ms = vlc_ms
-                self.vlc_last_update_time = time.time()
+                self.vlc_last_update_time = time.perf_counter()
             elif vlc_ms + 80.0 < visual and (visual - vlc_ms) <= 1500.0:
                 # Lagging frame PTS under a frozen mid-clip stick — keep stick.
                 self.target_ms = visual
-            elif abs(vlc_ms - visual) > 2.0:
+            elif abs(vlc_ms - visual) > 150.0:
                 self.target_ms = vlc_ms
                 self.visual_ms = vlc_ms
-                self.vlc_last_update_time = time.time()
+                self.vlc_last_update_time = time.perf_counter()
             else:
                 self.target_ms = visual
 
@@ -1956,12 +1959,12 @@ class TimelineCanvas(QWidget):
         self.update()
 
     def process_60fps_frame(self):
-        now = time.time()
+        now = time.perf_counter()
         delta_ms = (now - self.last_frame_time) * 1000.0
         self.last_frame_time = now # Update NO MATTER WHAT to avoid any jumps!
         
         if self.drag_state == 'playhead' or self.duration_ms <= 0: return
-        if now < getattr(self, 'user_seek_lock_time', 0): return 
+        if time.time() < getattr(self, 'user_seek_lock_time', 0): return
 
         # Perfect Interpolation During Zoom
         if getattr(self, 'is_zooming', False):
@@ -1976,13 +1979,23 @@ class TimelineCanvas(QWidget):
 
         # --- STANDARD ENGINE LOGIC (When zoom is finished) ---
         if self.is_playing:
-            # Extrapolate from the last authoritative mpv sample with wall clock.
-            # Soft-correcting toward a flat time-pos (1 FPS ≈ 1s steps) pulled the
-            # playhead back every tick, then lunged when the next frame arrived.
-            elapsed_ms = (now - self.vlc_last_update_time) * 1000.0 * self.playback_speed
-            self.visual_ms = self.target_ms + elapsed_ms
+            # Phase-lock smoothly toward the extrapolated MPV clock without discrete jumps.
+            clock_ms = (
+                self.target_ms
+                + (now - self.vlc_last_update_time) * 1000.0 * self.playback_speed
+            )
+            self.visual_ms += delta_ms * self.playback_speed
+            err = clock_ms - self.visual_ms
+            if abs(err) > 500.0:
+                self.visual_ms = clock_ms
+            elif err > 0.0:
+                self.visual_ms += err * min(1.0, delta_ms * 0.012)
+            elif err < -80.0:
+                self.visual_ms += err * min(1.0, delta_ms * 0.008)
         else:
             drift = self.target_ms - self.visual_ms
+            if abs(drift) < 0.01:
+                return
             if abs(drift) < 2.0 or (
                 self.target_ms >= float(self.duration_ms) - 1.0 and abs(drift) < 80.0
             ):
@@ -3140,7 +3153,7 @@ class TimelineCanvas(QWidget):
             return
             
         if self.drag_state == 'playhead':
-            self.update_playhead(x)
+            self.update_playhead(x, immediate_seek=False)
         elif self.drag_state == 'trim_l':
             seg_id = self._drag_trim_segment_id or self.trim_controller.active_segment_id
             if seg_id:
@@ -3283,21 +3296,34 @@ class TimelineCanvas(QWidget):
         except Exception:
             pass
 
-    def update_playhead(self, mouse_x):
+    def _flush_drag_seek(self):
+        """Emit a throttled playhead seek to MPV and timestamp it."""
+        self._last_drag_seek_at = time.perf_counter()
+        self._request_playhead_seek()
+
+    def update_playhead(self, mouse_x, *, immediate_seek: bool = True):
         # Use the SAME padded mapping as x_to_ms/ms_to_x, otherwise the playhead is
         # drawn off from where the cursor clicked (up to ±pad px, worst at the edges).
+        now = time.perf_counter()
         self.visual_ms = self._clamp_playhead(self.x_to_ms(mouse_x))
         self.target_ms = self.visual_ms
-        self.vlc_last_update_time = time.time()
-        self._request_playhead_seek()
+        self.vlc_last_update_time = now
         self.update()
         self._refresh_overview_playhead_marker()
+        if immediate_seek:
+            self._drag_seek_timer.stop()
+            self._flush_drag_seek()
+        elif now - self._last_drag_seek_at >= 0.04:
+            self._drag_seek_timer.stop()
+            self._flush_drag_seek()
+        elif not self._drag_seek_timer.isActive():
+            self._drag_seek_timer.start(40)
         
     def force_jump(self, new_position_ms, *, seek=True):
         if self.duration_ms <= 0: return
         self.visual_ms = self._clamp_playhead(new_position_ms)
         self.target_ms = self.visual_ms
-        self.vlc_last_update_time = time.time()
+        self.vlc_last_update_time = time.perf_counter()
         self.user_seek_lock_time = time.time() + 0.15 
         if seek:
             self._request_playhead_seek()
