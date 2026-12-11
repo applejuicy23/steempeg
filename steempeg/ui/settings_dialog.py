@@ -7,8 +7,8 @@ import sys
 import time
 from copy import deepcopy
 
-from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QSize, QTimer
-from PySide6.QtGui import QColor, QFontInfo, QIcon, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPointF, QSignalBlocker, Qt, QSize, QTimer
+from PySide6.QtGui import QColor, QFontInfo, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -435,6 +435,52 @@ def _scroll_settings_tab(inner: QWidget, bg: str | None = None, *, parent=None) 
     install_library_vertical_scrollbar(scroll)
     scroll.setWidget(inner)
     return scroll
+
+
+def _render_pro_icon(size: int, draw_fn) -> QIcon:
+    """Render a crisp 2x HiDPI white vector icon for PRO banner action buttons."""
+    dpr = 2.0
+    pm = QPixmap(int(size * dpr), int(size * dpr))
+    pm.fill(Qt.GlobalColor.transparent)
+    pm.setDevicePixelRatio(dpr)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor("#ffffff"))
+    pen.setWidthF(2.1 * (size / 16.0))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    draw_fn(painter, size / 16.0)
+    painter.end()
+    return QIcon(pm)
+
+
+def _make_pro_upgrade_icon(size: int = 16) -> QIcon:
+    """Bold circle with an upward arrow for the Get PRO action button."""
+    def _draw(painter: QPainter, k: float) -> None:
+        painter.drawEllipse(QPointF(8.0 * k, 8.0 * k), 6.2 * k, 6.2 * k)
+        painter.drawLine(QPointF(8.0 * k, 11.1 * k), QPointF(8.0 * k, 5.0 * k))
+        painter.drawPolyline([
+            QPointF(5.5 * k, 7.4 * k),
+            QPointF(8.0 * k, 4.9 * k),
+            QPointF(10.5 * k, 7.4 * k),
+        ])
+
+    return _render_pro_icon(size, _draw)
+
+
+def _make_pro_exit_icon(size: int = 16) -> QIcon:
+    """Bold left-pointing arrow centered for the Turn off PRO action button."""
+    def _draw(painter: QPainter, k: float) -> None:
+        painter.drawLine(QPointF(12.8 * k, 8.0 * k), QPointF(3.5 * k, 8.0 * k))
+        painter.drawPolyline([
+            QPointF(7.1 * k, 4.4 * k),
+            QPointF(3.4 * k, 8.0 * k),
+            QPointF(7.1 * k, 11.6 * k),
+        ])
+
+    return _render_pro_icon(size, _draw)
 
 
 def _pro_action_button_stylesheet() -> str:
@@ -2429,12 +2475,14 @@ class SettingsDialog(SteempegDialog):
         btn_row.setSpacing(8)
         btn_get = QPushButton("Get it now for free")
         btn_get.setObjectName("ProPromoGetBtn")
+        btn_get.setIcon(_make_pro_upgrade_icon(16))
+        btn_get.setIconSize(QSize(16, 16))
         btn_get.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_get.setStyleSheet(_pro_action_button_stylesheet())
         btn_get.clicked.connect(self._on_get_steempeg_pro)
         btn_off = QPushButton("Turn off PRO")
         btn_off.setObjectName("ProPromoOffBtn")
-        btn_off.setIcon(load_icon("exit.png", 16))
+        btn_off.setIcon(_make_pro_exit_icon(16))
         btn_off.setIconSize(QSize(16, 16))
         btn_off.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_off.setStyleSheet(_pro_action_button_stylesheet())
@@ -2492,12 +2540,6 @@ class SettingsDialog(SteempegDialog):
             host.setVisible(not self._hide_kofi)
 
     def _on_get_steempeg_pro(self) -> None:
-        from steempeg.ui.pro_unlock_dialog import ask_steempeg_pro_unlock
-
-        choice = ask_steempeg_pro_unlock(self, show_kofi=not self._hide_kofi)
-        if choice == "dismiss":
-            return
-        # Free unlock — Donate opens Ko-fi first; Cancel skips the tip.
         self._apply_steempeg_pro(True)
 
     def _apply_steempeg_pro(self, enabled: bool) -> None:
