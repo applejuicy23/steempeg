@@ -578,6 +578,8 @@ class UpdaterMixin:
         if entry is not None and entry.body.strip():
             dialog.set_notes(entry.body, published_at=entry.published_at)
         else:
+            dialog.set_notes_loading("Loading release notes…", status="Loading…")
+
             def set_release_notes(row):
                 if (not isinstance(row, dict) or row.get("draft")
                         or release_key(row.get("tag_name")) != version):
@@ -591,20 +593,39 @@ class UpdaterMixin:
                 )
                 return True
 
-            def load_github_notes():
+            def load_github_notes(pages_reason: str = ""):
+                dialog.set_notes_loading(
+                    f"Steempeg changelog unavailable ({pages_reason}). Checking GitHub…"
+                    if pages_reason else "Checking GitHub for release notes…",
+                    status="Checking GitHub…",
+                )
+
+                def on_github_payload(row):
+                    if not set_release_notes(row):
+                        dialog.set_notes_error(
+                            f"Release v{APP_VERSION_STR} has no published notes yet"
+                        )
+
+                def on_github_error(gh_reason: str):
+                    detail = (
+                        f"Website: {pages_reason}; GitHub: {gh_reason}"
+                        if pages_reason else gh_reason
+                    )
+                    dialog.set_notes_error(detail)
+
                 request_release_json(
-                    dialog, f"{API_BASE}/tags/v{APP_VERSION_STR}", set_release_notes,
-                    limit=4 * 1024 * 1024,
+                    dialog, f"{API_BASE}/tags/v{APP_VERSION_STR}", on_github_payload,
+                    limit=4 * 1024 * 1024, on_error=on_github_error,
                 )
 
             def find_notes(payload):
                 rows = payload.get("releases") if isinstance(payload, dict) else payload
                 if not isinstance(rows, list) or not any(set_release_notes(row) for row in rows):
-                    load_github_notes()
+                    load_github_notes("not listed on website yet")
 
             request_release_json(
                 dialog, CHANGELOG_RELEASES_URL, find_notes, limit=4 * 1024 * 1024,
-                on_failure=load_github_notes,
+                on_error=load_github_notes,
             )
 
         return dialog

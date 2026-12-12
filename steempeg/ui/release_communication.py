@@ -21,7 +21,7 @@ from steempeg.ui.pro_appearance import accent_qcolor, visible_accent
 from steempeg.ui.widgets.dialog_chrome import SteempegDialog
 
 
-def request_release_json(parent, url: str, callback, *, limit: int, on_failure=None) -> None:
+def request_release_json(parent, url: str, callback, *, limit: int, on_failure=None, on_error=None) -> None:
     """Fetch a bounded JSON document off the UI's critical path using Qt networking."""
     manager = QNetworkAccessManager(parent)
     request = QNetworkRequest(QUrl(url))
@@ -30,13 +30,32 @@ def request_release_json(parent, url: str, callback, *, limit: int, on_failure=N
                          QNetworkRequest.RedirectPolicy.SameOriginRedirectPolicy)
     reply = manager.get(request)
     timeout = QTimer(reply, singleShot=True, interval=8000)
-    timeout.timeout.connect(reply.abort)
+    timed_out = False
+
+    def on_timeout():
+        nonlocal timed_out
+        timed_out = True
+        reply.abort()
+
+    timeout.timeout.connect(on_timeout)
     data = bytearray()
 
     def read_pending():
         data.extend(bytes(reply.read(limit + 1 - len(data))))
         if len(data) > limit:
             reply.abort()
+
+    def _error_reason() -> str:
+        if timed_out:
+            return "Request timed out"
+        if reply.error() != QNetworkReply.NetworkError.NoError:
+            status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+            if isinstance(status, int) and status >= 400:
+                return f"HTTP {status}"
+            return reply.errorString() or "Network error"
+        if len(data) > limit:
+            return "Response too large"
+        return "Invalid JSON response"
 
     def finish():
         timeout.stop()
@@ -51,7 +70,9 @@ def request_release_json(parent, url: str, callback, *, limit: int, on_failure=N
                     else:
                         callback(payload)
                         return
-            if on_failure is not None:
+            if on_error is not None:
+                on_error(_error_reason())
+            elif on_failure is not None:
                 on_failure()
         finally:
             manager.deleteLater()
@@ -216,6 +237,34 @@ class WhatsNewDialog(SteempegDialog):
     def set_slogan(self, slogan: str) -> None:
         self._subtitle.setText(slogan.strip() or "An interesting update!")
 
+    def set_notes_loading(
+        self, message: str = "Loading release notes…", *, status: str = "Loading…"
+    ) -> None:
+        if status:
+            self._release_date.setText(status)
+            self._release_date.show()
+        else:
+            self._release_date.hide()
+        self._cancel_notes_images()
+        self._notes.clear()
+        self._notes.setPlaceholderText(message)
+
+    def set_notes_error(self, detail: str = "") -> None:
+        self._release_date.setText("Unavailable")
+        self._release_date.show()
+        self._cancel_notes_images()
+        self._notes.clear()
+        if detail:
+            self._notes.setPlaceholderText(
+                f"Could not load release notes ({detail}).\n"
+                "Open the full changelog to read them in your browser."
+            )
+        else:
+            self._notes.setPlaceholderText(
+                "Could not load release notes.\n"
+                "Open the full changelog to read them in your browser."
+            )
+
     def set_notes(self, body: str, *, published_at: str = "") -> None:
         from steempeg.ui.update_center import release_date_label, render_release_notes
 
@@ -223,6 +272,8 @@ class WhatsNewDialog(SteempegDialog):
         if date:
             self._release_date.setText(date)
             self._release_date.show()
+        else:
+            self._release_date.hide()
         self._cancel_notes_images()
         self._notes_image_loader = render_release_notes(self._notes, body, self)
 
