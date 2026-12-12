@@ -29,8 +29,10 @@ from steempeg.render.multi_trim import (
 from steempeg.render.original_cut import (
     OriginalExportError,
     SegmentCutResult,
+    _build_codec_ts_args,
     _filter_decode_warnings,
     _make_cmd_progress,
+    _resolve_hardware_encoder,
     cut_original_segment,
     invoke_ffmpeg_run,
 )
@@ -141,7 +143,10 @@ def _probe_mpd_stream_offsets(
     return v_start, a_start
 
 
-def repair_original_export(source, output, ffmpeg_exe, jump, *, mute_audio, run, progress, check_cancelled):
+def repair_original_export(
+    source, output, ffmpeg_exe, jump, *, mute_audio, run, progress, check_cancelled,
+    preferred_encoder: str = "",
+):
     """Encode the damaged opening and copy from the next independently decodable keyframe."""
     source, output = Path(source).resolve(strict=True), Path(output).absolute()
     ffmpeg = _resolve_executable(ffmpeg_exe)
@@ -157,23 +162,20 @@ def repair_original_export(source, output, ffmpeg_exe, jump, *, mute_audio, run,
                                "packet=pts,dts,flags:format=duration", str(staged)]))
         video = info["streams"][0]
         packets = info["packets"]
-        codec = video["codec_name"]
-        if codec == "hevc":
-            encoder = ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "18",
-                       "-x265-params", "bframes=0:log-level=error"]
-        elif codec == "h264" and video["profile"] in {"Constrained Baseline", "Baseline", "Main", "High"}:
-            profile = "baseline" if "Baseline" in video["profile"] else video["profile"].lower()
-            encoder = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
-                       "-profile:v", profile, "-bf", "0"]
-        else:
+        codec = str(video["codec_name"]).lower()
+        if codec != "hevc" and not (
+            codec == "h264"
+            and video.get("profile") in {"Constrained Baseline", "Baseline", "Main", "High"}
+        ):
             raise RuntimeError(f"Partial repair does not support {codec} {video.get('profile', '')}")
+        hw_enc = _resolve_hardware_encoder(codec, preferred_encoder)
 
         base = Fraction(video["time_base"])
         first = min(packet["pts"] for packet in packets)
-        # Keep the entire reported problem range in the encoded prefix and
-        # resume copying at a keyframe beyond it, never in the middle of a GOP.
-        # When the normalized clip is shorter than the raw gap, fall back to an early keyframe.
-        first_safe = first + Fraction(str(jump)) / base
+        # _stage_mp4 already collapsed the initial DTS gap; only re-encode the
+        # damaged opening chunk (capped at 6s) up to the next clean keyframe.
+        repair_span = min(float(jump), 6.0)
+        first_safe = first + Fraction(str(repair_span)) / base
         split = next((packet for packet in packets
                       if packet["pts"] >= first_safe and "K" in packet.get("flags", "")), None)
         if split is None:
@@ -212,19 +214,35 @@ def repair_original_export(source, output, ffmpeg_exe, jump, *, mute_audio, run,
         progress(f"{fixing_label} (0.0%)")
         logging.info("Original repair: encoding %d frames and copying %d frames",
                      head_count, tail_count)
-        for option, key in (("-color_range", "color_range"), ("-colorspace", "color_space"),
-                            ("-color_trc", "color_transfer"), ("-color_primaries", "color_primaries")):
-            if video.get(key) not in (None, "unknown", "reserved"):
-                encoder += [option, video[key]]
 
         head, tail, combined = (work / name for name in ("head.ts", "tail.ts", "combined.ts"))
         # Shift the re-encoded DTS by the copied keyframe's reorder delay.
         delay = float((split_pts - split["dts"]) * base)
-        run([*ff, "-copyts", "-i", str(staged), "-map", "0:v:0",
-             "-vf", f"trim=end_pts={split_pts}", "-pix_fmt", video["pix_fmt"],
-             *encoder, "-fps_mode", "passthrough", "-enc_time_base:v", "demux",
-             "-bsf:v", f"setts=dts=DTS-({delay})/TB", *ts, str(head)],
-            on_frame=lambda frame: report(fixing_label, 0.0, fixing_end, frame, head_count))
+
+        def _head_cmd(use_hw: bool) -> list[str]:
+            encoder = _build_codec_ts_args(
+                video, preferred_encoder=preferred_encoder, use_hw=use_hw
+            )
+            return [
+                *ff, "-copyts", "-i", str(staged), "-map", "0:v:0",
+                "-vf", f"trim=end_pts={split_pts}",
+                *encoder, "-fps_mode", "passthrough", "-enc_time_base:v", "demux",
+                "-bsf:v", f"setts=dts=DTS-({delay})/TB", *ts, str(head),
+            ]
+
+        on_head_frame = lambda frame: report(fixing_label, 0.0, fixing_end, frame, head_count)
+        if hw_enc is not None:
+            try:
+                run(_head_cmd(use_hw=True), on_frame=on_head_frame)
+            except RuntimeError as exc:
+                check_cancelled()
+                logging.warning(
+                    "Original repair: hardware encoder %s failed (%s); falling back to CPU",
+                    hw_enc, exc,
+                )
+                run(_head_cmd(use_hw=False), on_frame=on_head_frame)
+        else:
+            run(_head_cmd(use_hw=False), on_frame=on_head_frame)
         report("Rendering", fixing_end, copying_end, 0, tail_count)
         run([*ff, "-copyts", "-seek_timestamp", "1", "-ss", f"{split_seconds:.6f}",
              "-i", str(staged), "-map", "0:v:0", "-c", "copy", "-copypriorss", "1",
@@ -616,7 +634,7 @@ def hybrid_smart_renderer(
                 return idx, out_p
 
             progress(f"Smart Renderer: encoding {len(short_indices)} short segments…")
-            max_short_workers = max(1, min(4, len(short_indices)))
+            max_short_workers = 1
             if max_short_workers == 1:
                 for idx in short_indices:
                     r_idx, out_p = _run_short(idx)
@@ -1044,7 +1062,11 @@ def export_original_trimmed(
                 check_cancelled=check_cancelled,
             )
 
-        workers = max(1, min(4, len(seg_jobs)))
+        has_hw_enc = (
+            _resolve_hardware_encoder("h264", preferred_encoder) is not None
+            or _resolve_hardware_encoder("hevc", preferred_encoder) is not None
+        )
+        workers = max(1, min(2, len(seg_jobs))) if has_hw_enc else 1
         try:
             if workers == 1:
                 for item in seg_jobs:

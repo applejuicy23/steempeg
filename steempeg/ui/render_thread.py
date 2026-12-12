@@ -465,23 +465,32 @@ class RenderThread(QThread):
             logging.warning("Could not remove partial output %s: %s", self.output_file, exc)
 
     def toggle_pause(self):
-        """Pause or resume the current encode, while it still accepts Pause."""
+        """Pause or resume active FFmpeg encodes, while they still accept Pause."""
         with self._process_lock:
-            process = self.current_process
-            if self.is_cancelled or process is None or process.poll() is not None:
+            live = [
+                p for p in self._active_processes
+                if p is not None and p.poll() is None
+            ]
+            if (
+                self.current_process is not None
+                and self.current_process.poll() is None
+                and self.current_process not in live
+            ):
+                live.append(self.current_process)
+            if self.is_cancelled or not live:
                 return self.is_paused
             if not self.is_paused and not self._can_pause_process:
                 return False
-
             paused = not self.is_paused
-            try:
-                target = psutil.Process(process.pid)
-                if paused:
-                    target.suspend()
-                else:
-                    target.resume()
-            except psutil.Error:
-                return self.is_paused
+            for process in live:
+                try:
+                    target = psutil.Process(process.pid)
+                    if paused:
+                        target.suspend()
+                    else:
+                        target.resume()
+                except psutil.Error:
+                    logging.debug("Could not toggle pause for FFmpeg PID %s", process.pid)
             self.is_paused = paused
             return paused
 
@@ -637,6 +646,7 @@ class RenderThread(QThread):
                     self.mpd_paths[0], self.output_file, self.ffmpeg_exe, jump,
                     mute_audio=self.mute_audio, run=self._run_smart_command,
                     progress=self.progress_signal.emit, check_cancelled=self._check_cancelled,
+                    preferred_encoder=self.selected_encoder,
                 )
             except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as exc:
                 self._check_cancelled()
