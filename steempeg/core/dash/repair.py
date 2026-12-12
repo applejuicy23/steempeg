@@ -25,8 +25,8 @@ _CHUNK_SECONDS = 3.0
 # Steam video packets are demuxed in microsecond ticks. Collapse large decode
 # gaps while preserving the original PTS/DTS difference for reordered frames.
 DASH_COPY_TIMESTAMP_FILTER = (
-    r"setts=dts=PREV_OUTDTS+if(gt(DTS-PREV_INDTS\,30000000)\,16667\,DTS-PREV_INDTS)"
-    r":pts=PTS-DTS+PREV_OUTDTS+if(gt(DTS-PREV_INDTS\,30000000)\,16667\,DTS-PREV_INDTS)"
+    r"setts=dts=if(eq(N\,0)\,DTS\,PREV_OUTDTS+if(gt(DTS-PREV_INDTS\,30000000)\,16667\,DTS-PREV_INDTS))"
+    r":pts=if(eq(N\,0)\,PTS\,PTS-DTS+PREV_OUTDTS+if(gt(DTS-PREV_INDTS\,30000000)\,16667\,DTS-PREV_INDTS))"
 )
 
 
