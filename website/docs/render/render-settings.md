@@ -27,6 +27,9 @@ Default tab** (stock: Video Settings).
   job's** settings. Each job keeps its own settings, trim and output path,
   and the queue runs top to bottom.
 
+See [Render Queue and History](queue-history.md) for adding clips, editing
+jobs, and finding finished exports.
+
 ---
 
 ## ℹ️ Source Info
@@ -43,7 +46,7 @@ Read-only facts about the open clip: **Original resolution**, **Time**,
 | Control | Options |
 |---|---|
 | **Quality Preset** | **Original (Lossless)**, a resolution ladder, your custom presets, **🎯 Target File Size...** |
-| **Framerate (FPS)** | The clip's own FPS (Original) or a lower one |
+| **Framerate (FPS)** | The clip's own FPS (Original), a listed rate, or Custom FPS when available |
 | **Bitrate** | Bitrate tier for the chosen height |
 | **Codec** | H.265 (HEVC), H.264 (AVC), AV1, VP9 |
 | **Hardware Encoder** | Whatever your machine supports, for example **NVENC (NVIDIA GPU)** or **CPU (Software)** |
@@ -59,15 +62,26 @@ selected codec and encoder.
 
 ### Smart Renderer
 
-In v60.3, **Video Settings → Smart Renderer** checks untrimmed **Original**
-MP4 exports with **Original** FPS for recording problems. If it finds a
-timeline jump near the start of the Steam recording, Steempeg can re-encode
-the affected section and copy the rest. If partial repair fails, Steempeg
-can re-encode the recording instead. A healthy recording can still use
-the fast copy path.
+In v61, **Smart Renderer** is on by default. It checks the recording during
+an untrimmed **Original** MP4 export at **Original** FPS.
 
-This check runs during export. To inspect or recover a clip in your library,
-see [Repair & salvage](../library/repair-salvage.md).
+1. Select the Steam clip in **Clips Manager** and open **Render Settings**.
+2. In **Video Settings**, choose **Original (Lossless)** and the **Original**
+   frame rate. Keep **Smart Renderer** on.
+3. Use **MP4** in **Export Settings**, clear any active Trim range, and
+   start the render.
+
+A healthy recording can still use the fast copy path. If Steempeg detects
+a timing jump near the start of a single-part recording, it can re-encode
+the affected section and copy the rest. It can fall back to re-encoding
+when partial repair is unavailable or fails. Open **Logs** if the export
+fails or you want to check why it took longer than a straight copy.
+
+Use [Repair & salvage](../library/repair-salvage.md) when the source needs
+inspection or recovery in Clips Manager. Use [Trim](../player/player.md#trim-a-clip)
+when the goal is to export just a selected range.
+
+<!-- Screenshot: assets/screens/render/smart-renderer.png — Video Settings with Original (Lossless), Original FPS and the enabled Smart Renderer switch. -->
 
 ### The resolution ladder
 
@@ -88,8 +102,20 @@ The list shows only the steps that fit your clip, so a 1440p clip starts at
 | 260p | Worst Quality |
 | 144p | Old VHS tape |
 
-**🎯 Target File Size...** lets you set the size of the output file;
-Steempeg works out the bitrate to hit it.
+### Target File Size
+
+1. Open a clip, or select a job in the Render Queue. Set the Trim range
+   first if you only want part of the recording.
+2. Under **Quality Preset**, choose **🎯 Target File Size...**. Use the
+   slider or select its custom stop and enter a size in MB.
+3. Check **Safe Bitrate** and the planned quality. Open **Export Settings**
+   to review the estimated size before starting the render.
+
+Steempeg plans the bitrate and resolution from the duration, frame rate
+and audio budget. The final file size can vary. For an upload limit, leave
+some room below it.
+
+<!-- Screenshot: assets/screens/render/target-file-size.png — Video Settings with Target File Size selected, the custom MB field visible and Safe Bitrate filled in. -->
 
 ### Encoding on Linux
 
@@ -97,6 +123,12 @@ On supported AMD and Intel systems, including Steam Deck, **Hardware Encoder**
 can offer VAAPI. The encoder list depends on the codecs your system supports.
 Use **CPU (Software)** when a hardware encoder is unavailable. Steempeg can
 also retry a failed VAAPI encode on the CPU.
+
+The **Hardware Encoder** choice applies when Steempeg encodes video. To
+check an export that switched from GPU to CPU, look for **Retrying with
+CPU…** in the status and the original encoder error in **Logs**.
+
+<!-- Screenshot: assets/screens/render/linux-encoders.png — on a supported Linux system, open Hardware Encoder with a VAAPI option and CPU (Software) both visible. -->
 
 ### Encode Speed
 
@@ -121,6 +153,14 @@ With PRO on, an extra block appears:
 | **Encoder Preset** | The encoder's raw preset, overriding Encode Speed |
 | **Tune** | Content tuning (film / animation / grain…), depending on the encoder |
 | **Keyframe Interval** | Distance between keyframes |
+| **Two-pass encode (Target File Size)** | Lets supported encoders analyze the clip before allocating bitrate across it |
+| **10-bit color** | Encodes with 10-bit color when supported by the selected encoder and codec |
+
+Check **Final Render Details** after changing these controls. Presets can
+remember advanced encoding settings, so review them when you apply another
+recipe or switch to an encoder with different options.
+
+<!-- Screenshot: assets/screens/render/advanced-encoding.png — expanded Advanced Encoding section in PRO with Rate Control, Two-pass encode and 10-bit color visible. -->
 
 ---
 
@@ -131,6 +171,19 @@ With PRO on, an extra block appears:
 | **Format** | AAC, MP3, Opus, FLAC, WAV, **Copy** (keeps the original audio untouched) |
 | **Bitrate** | For lossy formats (AAC, MP3, Opus) |
 | **🎞️ Disable Video (Extract Audio Only)** | Exports only the sound |
+
+### Export audio alone or mute a video
+
+To save only the sound, turn on **Disable Video (Extract Audio Only)**,
+choose an audio format, and set a bitrate if the format offers one. Check
+the output filename in **Export Settings** before rendering. Steempeg uses
+the extension for the audio format and keeps your Trim range if one is set.
+The audio controls are unavailable for a recording without an audio track.
+
+To make a silent video, use **Disable Audio (Video Only)** in **Video
+Settings**. The volume and mute controls under the player are for preview.
+
+<!-- Screenshot: assets/screens/render/audio-only.png — Audio Settings with a source that has audio, Extract Audio Only enabled, and a lossy format and bitrate visible. -->
 
 ---
 
@@ -174,6 +227,20 @@ Saves a full set of render settings under a name.
   **🏷️ Rename…**, **📑 Duplicate** and **🗑️ Delete**.
 - To make a new one, type a **Preset name** and press **Save as new**
   (current panel settings), or **Create…** to build it in the editor.
+
+### Reuse a setup on another clip
+
+Select the next clip or queue job first, then open **Presets**, find the
+recipe and click **Apply**. The checkmark stays on the recipe while its
+settings match the panel. If you change a setting and want to restore the
+recipe, click **Apply** again. Choose **Update from panel** when you want
+to save the changed settings back into your own preset.
+
+The preset editor includes the **Smart Renderer** switch. Saved recipes
+with PRO options can also be opened on the standard plan. Steempeg shows
+a warning and applies compatible settings while keeping the saved recipe.
+
+<!-- Screenshot: assets/screens/render/preset-editor.png — a named custom recipe in Edit in editor, with quality, codec and the Smart Renderer toggle visible. -->
 
 ---
 
