@@ -7450,6 +7450,8 @@ class LibraryMixin:
     def _warm_filter_menu(self):
         if getattr(self, "_is_closing", False) or getattr(self, "_clips_scan_active", False):
             return
+        if not self.ui.isVisible():
+            return
         menu = getattr(self, "filter_menu", None)
         if menu is not None and menu.isVisible():
             return
@@ -7495,8 +7497,20 @@ class LibraryMixin:
         menu.show()
         menu.raise_()
         menu.activateWindow()
-        # Geometry settle: move/ceiling only, do not switch column mode.
-        QTimer.singleShot(0, lambda: self._position_filter_menu(relayout=False))
+        menu.setFocus(Qt.FocusReason.PopupFocusReason)
+
+        # Geometry settle: move/ceiling only, then ensure first-show Win32 focus/hover.
+        def _settle_popup():
+            try:
+                self._position_filter_menu(relayout=False)
+                if menu.isVisible():
+                    menu.raise_()
+                    menu.activateWindow()
+                    menu.setFocus(Qt.FocusReason.PopupFocusReason)
+            except RuntimeError:
+                pass
+
+        QTimer.singleShot(0, _settle_popup)
 
     def apply_sorting(self):
         """ FAST INDEPENDENT SORTING ENGINE """

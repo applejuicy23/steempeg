@@ -117,6 +117,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         super().__init__(parent)
         self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         
         # Classic single-column width (~29.1). Wide shells switch to a 3-column
         # arrangement via _relayout_sections — block internals stay unchanged.
@@ -645,10 +646,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         if lay is None:
             return
         while lay.count():
-            item = lay.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.setParent(None)
+            lay.takeAt(0)
 
     def _place_filter_columns(self, *, three_col: bool) -> None:
         """
