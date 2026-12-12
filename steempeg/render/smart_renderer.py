@@ -84,33 +84,24 @@ def _stage_mp4(source, work, ffmpeg, run, *, mute_audio, jump=None, on_progress=
     staged = work / "source.mp4"
     maps = ["-map", "0:v:0"] + ([] if mute_audio else ["-map", "0:a?"])
     input_args = ["-fflags", "+igndts"] if jump is not None else []
-    copy_args = ["-bsf:v", DASH_COPY_TIMESTAMP_FILTER] if jump is not None else []
-    stage_end = 0.55 if jump is not None else 1.0
+    if jump is not None:
+        logging.info("Smart Renderer: normalizing initial DASH timestamp jump of %.3fs", jump)
+    extra_copy = (
+        ["-bsf:v", DASH_COPY_TIMESTAMP_FILTER, "-shortest", "-avoid_negative_ts", "make_zero"]
+        if jump is not None
+        else []
+    )
     invoke_ffmpeg_run(
         run,
         [
             *ffmpeg_prefix, *input_args, "-i", str(source),
-            *maps, "-c", "copy", *copy_args, str(staged),
+            *maps, "-c", "copy", *extra_copy, str(staged),
         ],
-        on_progress=_make_cmd_progress(on_progress, 0.0, stage_end, expected_dur_sec=30.0),
-    )
-    if jump is None:
-        if on_progress is not None:
-            on_progress(1.0)
-        return staged
-    logging.info("Smart Renderer: normalizing initial DASH timestamp jump of %.3fs", jump)
-    normalized = work / "normalized.mp4"
-    invoke_ffmpeg_run(
-        run,
-        [
-            *ffmpeg_prefix, "-i", str(staged), *maps, "-c", "copy", "-shortest",
-            "-avoid_negative_ts", "make_zero", "-fflags", "+genpts", str(normalized),
-        ],
-        on_progress=_make_cmd_progress(on_progress, stage_end, 1.0, expected_dur_sec=30.0),
+        on_progress=_make_cmd_progress(on_progress, 0.0, 1.0, expected_dur_sec=30.0),
     )
     if on_progress is not None:
         on_progress(1.0)
-    return normalized
+    return staged
 
 
 def _probe_mpd_stream_offsets(
@@ -250,18 +241,23 @@ def repair_original_export(
             on_frame=lambda frame: report("Rendering", fixing_end, copying_end, frame, tail_count))
         # Both streams carry their parameter sets in-band and share the same
         # clock. The healthy suffix needs its own codec headers after the seam.
-        total_bytes = head.stat().st_size + tail.stat().st_size
-        report("Rendering", copying_end, merging_start, 0, total_bytes)
-        with combined.open("wb") as dest:
-            for part in (head, tail):
-                with part.open("rb") as data:
-                    while chunk := data.read(4 * 1024 * 1024):
-                        check_cancelled()
-                        dest.write(chunk)
-                    report("Rendering", copying_end, merging_start, dest.tell(), total_bytes)
+        if os.name != "nt" and "|" not in str(head) and "|" not in str(tail):
+            report("Rendering", copying_end, merging_start, 1, 1)
+            concat_input = f"concat:{head}|{tail}"
+        else:
+            total_bytes = head.stat().st_size + tail.stat().st_size
+            report("Rendering", copying_end, merging_start, 0, total_bytes)
+            with combined.open("wb") as dest:
+                for part in (head, tail):
+                    with part.open("rb") as data:
+                        while chunk := data.read(4 * 1024 * 1024):
+                            check_cancelled()
+                            dest.write(chunk)
+                        report("Rendering", copying_end, merging_start, dest.tell(), total_bytes)
+            concat_input = str(combined)
         cut = work / "repaired.mp4"
         tag = "hev1" if codec == "hevc" else "avc3"
-        run([*ff, "-copyts", "-itsoffset", "-10", "-i", str(combined), "-i", str(staged),
+        run([*ff, "-copyts", "-itsoffset", "-10", "-i", concat_input, "-i", str(staged),
              "-map", "0:v:0", "-map", "1:a?", "-c", "copy", "-tag:v", tag,
              "-output_ts_offset", f"{-float(first * base):.6f}", "-movflags", "+faststart", str(cut)],
             on_frame=lambda frame: report("Rendering", merging_start, 99.9, frame, len(packets)))
