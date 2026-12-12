@@ -1,4 +1,8 @@
 {
+  "62": {
+    "label": "Multi-Trim and Smart Renderer v2",
+    "detail": "Multi-Trim editing with the non-modal Trim Advanced window, Original stream-copy Multi-Trim export with GPU-accelerated Smart Renderer repair, Steam game banners and Smart Deletor improvements, and playback & Linux polish."
+  },
   "61": {
     "label": "Smart Renderer and Live Interface Scale",
     "detail": "Smart Renderer for fast stream-copy exports, live interface scaling (with experimental native Qt Live scaling on Windows and Linux), Always Repeat for Trim ranges, and library & UI improvements."
