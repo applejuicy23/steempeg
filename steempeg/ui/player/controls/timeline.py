@@ -459,7 +459,11 @@ class TimelineCanvas(QWidget):
         # wall-clock time, so it must be scaled by this or it races ahead at 1x and gets
         # yanked back (visible jitter when zoomed in, especially at 0.1x).
         self.playback_speed = 1.0
-        self.user_seek_lock_time = 0 
+        self.user_seek_lock_time = 0
+        self._seek_hold_active = False
+        self._seek_hold_until = 0.0
+        self._seek_hold_target_ms = 0.0
+        self._seek_hold_last_vlc_ms: float | None = None
         
         self.trim_controller = TrimStateController(self)
         self.multi_trim_enabled = True
@@ -1754,6 +1758,7 @@ class TimelineCanvas(QWidget):
             self.visual_ms = 0.0
             self.target_ms = 0.0
             self.vlc_last_update_time = time.perf_counter()
+            self._clear_seek_hold()
         self.update()
 
     @property
@@ -1875,6 +1880,30 @@ class TimelineCanvas(QWidget):
         start, end = bounds or (0.0, float(self.duration_ms))
         return max(start, min(float(ms), end))
 
+    def _begin_seek_hold(self, target_ms: float, timeout_s: float = 1.5) -> None:
+        """Hold wall-clock extrapolation until mpv finishes seeking and advances frames."""
+        now = time.perf_counter()
+        self._seek_hold_active = True
+        self._seek_hold_target_ms = float(target_ms)
+        self._seek_hold_until = now + float(timeout_s)
+        self._seek_hold_last_vlc_ms = None
+        self.vlc_last_update_time = now
+
+    def _clear_seek_hold(self) -> None:
+        """Release any pending seek-hold freeze."""
+        self._seek_hold_active = False
+        self._seek_hold_until = 0.0
+        self._seek_hold_last_vlc_ms = None
+
+    def notify_player_seeking(self) -> None:
+        """Extend seek hold while libmpv reports active seeking."""
+        now = time.perf_counter()
+        self._seek_hold_active = True
+        self._seek_hold_target_ms = float(self.visual_ms)
+        self._seek_hold_until = max(self._seek_hold_until, now + 0.5)
+        self._seek_hold_last_vlc_ms = None
+        self.vlc_last_update_time = now
+
     def set_vlc_time(self, vlc_ms, is_playing):
         was_playing = self.is_playing
         self.is_playing = bool(is_playing)
@@ -1891,6 +1920,38 @@ class TimelineCanvas(QWidget):
                 self.force_jump(vlc_ms, seek=False)
                 return
             vlc_ms = self._clamp_playhead(vlc_ms)
+
+        if self._seek_hold_active:
+            if not self.is_playing:
+                self._clear_seek_hold()
+            else:
+                now = time.perf_counter()
+                if (
+                    now < self._seek_hold_until
+                    and abs(vlc_ms - self._seek_hold_target_ms) > 500.0
+                ):
+                    return
+                if self._seek_hold_last_vlc_ms is None and now < self._seek_hold_until:
+                    self._seek_hold_last_vlc_ms = vlc_ms
+                    self.target_ms = vlc_ms
+                    self.vlc_last_update_time = now
+                    return
+                if (
+                    now < self._seek_hold_until
+                    and self._seek_hold_last_vlc_ms is not None
+                    and vlc_ms <= self._seek_hold_last_vlc_ms + 0.5
+                ):
+                    self.vlc_last_update_time = now
+                    return
+                self._clear_seek_hold()
+                self.target_ms = vlc_ms
+                self.vlc_last_update_time = now
+                if (
+                    vlc_ms > float(self.visual_ms)
+                    or abs(vlc_ms - float(self.visual_ms)) > 500.0
+                ):
+                    self.visual_ms = vlc_ms
+                return
 
         if was_playing and not self.is_playing:
             # Pause: freeze where wall-clock extrapolation left the playhead.
@@ -1965,6 +2026,11 @@ class TimelineCanvas(QWidget):
         
         if self.drag_state == 'playhead' or self.duration_ms <= 0: return
         if time.time() < getattr(self, 'user_seek_lock_time', 0): return
+        if self._seek_hold_active:
+            if now < self._seek_hold_until:
+                return
+            self._clear_seek_hold()
+            self.vlc_last_update_time = now
 
         # Perfect Interpolation During Zoom
         if getattr(self, 'is_zooming', False):
@@ -2511,6 +2577,7 @@ class TimelineCanvas(QWidget):
         if clicked_seg is not None:
             self.trim_controller.set_active_segment(clicked_seg.id)
 
+        self._clear_seek_hold()
         self.drag_state = 'playhead'
         self.pause_requested.emit()
         self.update_playhead(x)
@@ -3181,8 +3248,9 @@ class TimelineCanvas(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.LeftButton: return
         if self.drag_state == 'playhead':
-            self.user_seek_lock_time = time.time() + 0.15 
+            self.user_seek_lock_time = time.time() + 0.15
             self.update_playhead(event.position().x())
+            self._begin_seek_hold(self.visual_ms)
             self.resume_requested.emit()
         elif self.drag_state in ['trim_l', 'trim_r']:
             committed = self.trim_controller.commit_edit(emit_legacy=True)
@@ -3324,9 +3392,12 @@ class TimelineCanvas(QWidget):
         self.visual_ms = self._clamp_playhead(new_position_ms)
         self.target_ms = self.visual_ms
         self.vlc_last_update_time = time.perf_counter()
-        self.user_seek_lock_time = time.time() + 0.15 
+        self.user_seek_lock_time = time.time() + 0.15
         if seek:
+            self._begin_seek_hold(self.visual_ms)
             self._request_playhead_seek()
+        else:
+            self._clear_seek_hold()
         self.update()
         self._refresh_overview_playhead_marker()
 

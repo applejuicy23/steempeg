@@ -5453,6 +5453,9 @@ class PlayerMixin(VideoSurfaceInput):
 
         try:
             if self.player.seeking:
+                canvas = getattr(getattr(self, "custom_timeline", None), "canvas", None)
+                if canvas is not None and hasattr(canvas, "notify_player_seeking"):
+                    canvas.notify_player_seeking()
                 return
             at_end = bool(self.player.eof_reached)
             if ignoring_stale and (at_end or getattr(self, "_restart_from_eof", False)):
