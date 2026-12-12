@@ -6123,6 +6123,9 @@ class RenderedLibraryMixin:
             _set(visible, "Clips")
 
     def _apply_rendered_view_mode(self, *, relayout: bool = True):
+        # Portable prewarm can set the mode before Rendered videos is built.
+        if not hasattr(self, "table_rendered"):
+            return
         mode = getattr(self, "_rendered_view_mode", "grid")
         if mode == "list":
             self.grid_rendered.hide()
