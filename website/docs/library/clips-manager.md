@@ -103,6 +103,8 @@ clicking the column headers does not sort.
 
 Multi-selection is what the context menu acts on: add several clips to the
 queue, open their folders, or delete them at once.
+See [Keyboard and mouse shortcuts](../app/shortcuts.md#library-selection)
+for shortcuts across the library and player.
 
 !!! note
     While a library scan is running, the grid, Sorting and Filters are locked
@@ -116,7 +118,7 @@ queue, open their folders, or delete them at once.
 | Item | What it does |
 |---|---|
 | **📋 Add to queue** / **Add to queue (N)** | Adds the clip(s) to the Render Queue. **Dead** clips that are not Cured are skipped — the tooltip warns about it. |
-| **📂 Open in folder** | Opens Explorer with the clip folder selected (one window per parent folder for several clips). |
+| **📂 Open in folder** | Opens the file manager with the clip folder selected (one window per parent folder for several clips). |
 | **🗑️ Delete Clip** / **Delete Clips (N)** | Deletes the clip folder(s) **permanently**, after a confirmation (can be turned off in *Settings → Advanced → Safety*). |
 
 ![Right-click menu on a ClipCard](../assets/screens/clips/context-menu.png)
@@ -164,24 +166,37 @@ All chips start **on**. Hold the left mouse button and drag across chips to
 switch a whole row on or off in one stroke. **Apply Filters (N)** shows how
 many clips match before you apply; **🗑 Clear** resets everything.
 
+After applying filters, newly visible recordings with missing duration
+metadata can fill in their length as Steempeg reads the recording.
+
 ![Filters popup with all sections and the live Apply Filters count](../assets/screens/clips/filters.png){ width="420" }
 
 ---
 
 ## Folders and refresh
 
-### 📂 Choose Folder… and `+`
+### Library Folders
 
-**Choose Folder…** sets your main clips folder — the folder that **contains**
-the `clip_*` folders, not a single clip. The `+` button opens
-**Library folders**:
+Click **+** beside the folder button at the bottom of Clips Manager to
+open **Library folders**. A star (**★**) marks the main folder. Hover a row
+to see its full path and Steam account ID when Steempeg can identify it.
 
-- the main folder is marked **★** and can be replaced without losing the
-  others;
-- every folder has a **remove** button; missing ones say
-  *(Folder not found on disk)*;
-- **🔍 Discover Steam folders…** finds Steam recording folders for you;
-- **➕ Add another folder…** adds more roots; **🧹 Clear list** empties it.
+| Action | What it does |
+|---|---|
+| **Discover Steam folders…** | Searches for Steam Game Recording folders and adds newly found folders to the existing list. |
+| **Choose folder manually…** | Sets the first folder when the list is empty. Choose the parent **clips** folder that contains the individual `clip_*` folders. |
+| **Add another folder…** | Adds a second source, such as a different Steam account or a folder on another drive. |
+| **Replace main folder** | Use the button next to the starred row to point the library at a new main folder. Additional folders stay in the list. |
+| **Remove this folder** | Click the **×** on a row to stop scanning that folder. |
+| **Clear list** | When several folders are configured, remove all their entries from Clips Manager after confirming. |
+
+Removing a folder entry leaves its recordings on disk. If the full path
+says **Folder not found on disk**, reconnect the drive or replace the
+folder entry with its current location. After changing folders, give the
+scan time to finish. Its progress appears at the top of the menu, and the
+folder actions become available again when it completes.
+
+<!-- Screenshot: assets/screens/clips/library-folders.png — Open the + menu with at least two folders listed. Show the starred main folder, its replace button, the remove buttons, Discover Steam folders and Add another folder. -->
 
 ### 🔄 Refresh and `▾`
 
@@ -196,6 +211,19 @@ menu has narrower actions:
 | **🩺 Re-check clip health (ffprobe)…** | Full health pass on every clip, ignoring the cache — see [Clip health](clip-health.md#re-checking-health). |
 
 ---
+
+## New clips while Steempeg is running
+
+When Steam saves a clip in a watched library folder, Steempeg shows a
+**New clip** card and adds the recording to the library as the scan catches up.
+Click **Open** to preview or trim it in [Express Player](../player/player.md#express-player).
+Click **Express** to render it with your Express default. After a successful
+export, **Show** opens the destination and **Copy** copies the video file.
+
+If Steempeg is minimized or running in the tray, you can get an OS notification
+from **Settings → Notifications → Notify when a new clip appears**.
+
+<!-- Screenshot: assets/screens/clips/new-clip.png — Show the New clip card just after saving a Steam clip, with Open and Express visible. -->
 
 ## Startup modes and what cards show
 
