@@ -70,6 +70,12 @@ class AnimatedRenderBar(QWidget):
     def value(self):
         return int(round(self._display * 10))
 
+    def _repaint_bar(self) -> None:
+        self.update()
+        parent = self.parentWidget()
+        if parent is not None:
+            parent.update(self.geometry().adjusted(-2, -2, 2, 2))
+
     # -- API -----------------------------------------------------------------
     def set_state(self, state):
         state = state or "ready"
@@ -83,7 +89,7 @@ class AnimatedRenderBar(QWidget):
             self._indeterminate = None
             self._target = 100.0
         self._ensure_timer()
-        self.update()
+        self._repaint_bar()
 
     def set_scan_bounce(self) -> None:
         """Indeterminate ping-pong segment (library search / clip discovery)."""
@@ -92,7 +98,7 @@ class AnimatedRenderBar(QWidget):
         self._target = 0.0
         self._display = 0.0
         self._ensure_timer()
-        self.update()
+        self._repaint_bar()
 
     def set_loading_progress(self, percent: float) -> None:
         """Determinate left-to-right fill while library rows load (eased).
@@ -107,7 +113,7 @@ class AnimatedRenderBar(QWidget):
         if clamped < self._display:
             self._display = clamped
         self._ensure_timer()
-        self.update()
+        self._repaint_bar()
 
     def set_progress(self, percent, *, animate=True):
         self._indeterminate = None
@@ -115,7 +121,7 @@ class AnimatedRenderBar(QWidget):
         if not animate:
             self._display = self._target
         self._ensure_timer()
-        self.update()
+        self._repaint_bar()
 
     def setStyleSheet(self, _stylesheet):
         """Ignored — styling is painted in code."""
@@ -148,7 +154,7 @@ class AnimatedRenderBar(QWidget):
             moved = True
 
         if moved:
-            self.update()
+            self._repaint_bar()
         else:
             self._ensure_timer()
 

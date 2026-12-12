@@ -261,6 +261,7 @@ class PortableRenderControlStrip(QFrame):
             pass
         self.sync_game_header()
         self.sync_from_app()
+        self.update()
 
     def _dash_fmt(self, template: str) -> str:
         # Same geometry as desktop ``_fmt_dash_btn`` + density radius.
@@ -400,6 +401,9 @@ class PortableRenderControlStrip(QFrame):
         self.status_dot.setStyleSheet(
             f"background-color: {color}; border-radius: {r}px;"
         )
+        parent = self.status_dot.parentWidget()
+        if parent is not None:
+            parent.update(self.status_dot.geometry().adjusted(-2, -2, 2, 2))
 
     def apply_status(
         self, text: str, state: str = "ready", percent: float | None = None, *, color: str | None = None
@@ -470,6 +474,7 @@ class PortableRenderControlStrip(QFrame):
                 self.pct_label.setText(f"{int(round(pct))}%" if pct < 100 else "100%")
         self.sync_game_header()
         self.sync_from_app()
+        self.update()
 
     def sync_from_app(self) -> None:
         app = self._app
@@ -545,6 +550,7 @@ class PortableRenderControlStrip(QFrame):
             has_jobs=has_jobs,
             busy=busy,
         )
+        self.update()
 
     def set_queue_resume_visible(self, visible: bool) -> None:
         """Compat shim — prefer ``sync_queue_leave_resume``."""
@@ -628,6 +634,7 @@ class PortableRenderControlStrip(QFrame):
             sidebar.refresh()
         self.sync_game_header()
         self.sync_from_app()
+        self.update()
 
     def _on_pause(self) -> None:
         if hasattr(self._app, "toggle_pause"):

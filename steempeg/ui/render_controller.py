@@ -1285,6 +1285,16 @@ class RenderMixin:
         if timer is not None and timer.isActive():
             timer.stop()
 
+    def _repaint_status_dot_margin(self, dot) -> None:
+        parent = dot.parentWidget()
+        if parent is not None:
+            parent.update(dot.geometry().adjusted(-2, -2, 2, 2))
+
+    def _repaint_render_status_frame(self) -> None:
+        frame = getattr(self.ui, "frame_status", None)
+        if frame is not None:
+            frame.update()
+
     def _refresh_status_render_pulse(self) -> None:
         dot = self._status_dot_widget()
         if dot is None or getattr(self, "_status_indicator_state", None) != "rendering":
@@ -1296,6 +1306,7 @@ class RenderMixin:
             self._status_indicator_color, dot.width(), "rendering",
             scale=scale, dpr=dot.devicePixelRatioF(),
         ))
+        self._repaint_status_dot_margin(dot)
 
     def _paint_status_circle(self, color: str, *, index: int | None = None) -> None:
         state = getattr(self, "_status_indicator_state", "ready")
@@ -1340,11 +1351,13 @@ class RenderMixin:
                 f"background-color: {color}; color: {ink}; border-radius: {sz // 2}px; "
                 f"font-size: {font}px; font-weight: 800; font-family: {tok.FONT_APP};"
             )
+            self._repaint_status_dot_margin(dot)
             return
 
         dot.setStyleSheet("background: transparent; border: none;")
         if not pulse:
             dot.setPixmap(render_status_circle_frame(color, sz, state, dpr=dot.devicePixelRatioF()))
+            self._repaint_status_dot_margin(dot)
             return
 
         timer = getattr(self, "_status_render_pulse_timer", None)
@@ -7915,6 +7928,7 @@ class RenderMixin:
             self.ui.btn_cancel.setEnabled(True)
         if hasattr(self.ui, 'btn_pause'):
             self.ui.btn_pause.setEnabled(True)
+        self._repaint_render_status_frame()
         self.process_next_in_queue()
 
     def process_next_in_queue(self) -> None:
@@ -8051,6 +8065,7 @@ class RenderMixin:
                 self.ui.btn_cancel.setEnabled(True)
             if hasattr(self.ui, 'btn_pause'):
                 self.ui.btn_pause.setEnabled(True)
+            self._repaint_render_status_frame()
 
         if batch_mode:
             label = f"Rendering ({self._batch_current}/{self._batch_total})"
@@ -8147,6 +8162,7 @@ class RenderMixin:
                 self.ui.btn_cancel.setEnabled(False)
             if hasattr(self.ui, 'btn_pause'):
                 self.ui.btn_pause.setEnabled(False)
+            self._repaint_render_status_frame()
             if batch_mode:
                 self._stop_queue_batch()
             else:
@@ -8220,6 +8236,7 @@ class RenderMixin:
         if hasattr(self.ui, 'btn_pause'):
             self.ui.btn_pause.setEnabled(False)
             self._set_desktop_pause_label("Pause")
+        self._repaint_render_status_frame()
         self._update_start_button_label()
         self._release_idle_queue_preview_stamp()
         self.refresh_render_queue_panel()
@@ -8274,6 +8291,7 @@ class RenderMixin:
         if hasattr(self.ui, 'btn_pause'):
             self.ui.btn_pause.setEnabled(False)
             self._set_desktop_pause_label("Pause")
+        self._repaint_render_status_frame()
         self._update_start_button_label()
         self._release_idle_queue_preview_stamp()
         self.refresh_render_queue_panel()
@@ -8513,6 +8531,7 @@ class RenderMixin:
             self.update_status_indicator("Cancelling... Please wait", "cancelling")
             if hasattr(self.ui, 'btn_cancel'): self.ui.btn_cancel.setEnabled(False)
             if hasattr(self.ui, 'btn_pause'): self.ui.btn_pause.setEnabled(False)
+            self._repaint_render_status_frame()
             self.render_thread.cancel()
             if getattr(self, '_queue_batch_active', False):
                 self._batch_cancel_requested = True
@@ -8616,6 +8635,7 @@ class RenderMixin:
         if hasattr(self.ui, 'btn_pause'):
             self.ui.btn_pause.setEnabled(False)
             self._set_desktop_pause_label("Pause")
+        self._repaint_render_status_frame()
 
         if success:
             logging.info("=== RENDER SUCCESS ===")
