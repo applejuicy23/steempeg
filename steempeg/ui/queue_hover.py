@@ -397,6 +397,7 @@ class QueueHoverOverlay(QWidget):
         self._mask_key: tuple | None = None
         self.setObjectName("queueHoverOverlay")
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
+        self.setAttribute(Qt.WidgetAttribute.WA_StaticContents, False)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setAutoFillBackground(False)
         self.setMouseTracking(True)
@@ -987,6 +988,8 @@ class QueueHoverController(QObject):
         self._raise_overlay()
 
     def _run_slide(self, target: float, *, animated: bool) -> None:
+        if sys.platform.startswith("linux"):
+            animated = False
         anim = self._overlay._anim
         # stop() emits finished(); don't let that unmap the window mid-slide.
         anim.blockSignals(True)
@@ -1001,6 +1004,11 @@ class QueueHoverController(QObject):
                     self._overlay._grip.hide()
                 except RuntimeError:
                     pass
+                if self._host is not None:
+                    try:
+                        self._host.update()
+                    except RuntimeError:
+                        pass
             return
         # OutCubic both ways — InCubic hide starts slow then snaps, which reads
         # as "no animation" when the cursor is already far away.

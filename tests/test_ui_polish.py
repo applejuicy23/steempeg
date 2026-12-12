@@ -139,6 +139,11 @@ class UiPolishTests(unittest.TestCase):
         )
         ctrl = QueueHoverController(fake_app)
         try:
+            self.assertFalse(
+                ctrl._overlay.testAttribute(
+                    __import__("PySide6.QtCore", fromlist=["Qt"]).Qt.WidgetAttribute.WA_StaticContents
+                )
+            )
             ctrl._enabled = True
             ctrl._place_hotspot()
             ctrl._edge_contains_cursor = lambda: False
