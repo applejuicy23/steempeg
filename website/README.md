@@ -5,7 +5,7 @@
 | `landing/` | Product HTML site | `https://applejuicy23.github.io/steempeg/` |
 | `landing/donate.html` | Donate Me (Ko-fi) | `…/steempeg/donate.html` |
 | `landing/steempeg-meta.json` | App-readable tip URL | `…/steempeg/steempeg-meta.json` |
-| `docs/` + `mkdocs.yml` | MkDocs Material | `https://applejuicy23.github.io/steempeg/docs/` |
+| `docs/` + `mkdocs.yml` | Documentation built by Zensical | `https://applejuicy23.github.io/steempeg/docs/` |
 
 Repo-root `docs/` (release notes, ROADMAP, readme screenshots) is **unchanged** — different folder.
 
@@ -19,8 +19,11 @@ python -m http.server 8080 --directory landing
 
 # Docs
 pip install -r requirements.txt
-mkdocs serve -f mkdocs.yml
+zensical serve -f mkdocs.yml
 ```
+
+Run `zensical build -f mkdocs.yml --strict` from `website/` to build the
+documentation and validate its links. The output goes to `website/build/docs`.
 
 ## Deploy
 

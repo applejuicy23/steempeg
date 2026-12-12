@@ -6,10 +6,11 @@ repo_name: applejuicy23/steempeg
 edit_uri: edit/main/website/docs/
 
 docs_dir: docs
-# site_dir overridden in CI to public/docs
+site_dir: build/docs
 
 theme:
   name: material
+  variant: classic
   language: en
   favicon: assets/logo.png
   logo: assets/logo.png
@@ -59,11 +60,18 @@ nav:
   - Library:
       - Clips Manager: library/clips-manager.md
       - Rendered videos: library/rendered-videos.md
+      - Screenshots: library/screenshots.md
       - Clip health: library/clip-health.md
       - Repair & salvage: library/repair-salvage.md
       - Launch modes: library/launch-modes.md
-  - Player: player/player.md
-  - Render settings: render/render-settings.md
+  - Player:
+      - Playback and Trim: player/player.md
+      - Timeline markers: player/markers.md
+  - Rendering:
+      - Render settings: render/render-settings.md
+      - Render Queue and History: render/queue-history.md
   - Settings: app/settings.md
+  - Keyboard and mouse shortcuts: app/shortcuts.md
+  - Portable and Steam Deck: app/portable.md
   - Updates & backups: app/updates.md
   - More docs: more/index.md

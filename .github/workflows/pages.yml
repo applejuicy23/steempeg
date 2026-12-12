@@ -1,4 +1,4 @@
-# Deploy GitHub Pages (landing + MkDocs)
+# Deploy GitHub Pages (landing + Zensical docs)
 
 name: Pages
 
@@ -36,7 +36,7 @@ jobs:
           cache: pip
           cache-dependency-path: website/requirements.txt
 
-      - name: Install MkDocs
+      - name: Install Zensical
         run: pip install -r website/requirements.txt
 
       - name: Assemble public site
@@ -51,8 +51,9 @@ jobs:
           cp assets/logo.png public/assets/logo.png
           # Product screenshots (README gallery)
           cp docs/readme/steempeg60_{1,2,3,4}.png public/media/
-          # MkDocs → /docs/
-          mkdocs build -f website/mkdocs.yml -d "$PWD/public/docs" --clean
+          # Publish the generated docs at /docs/.
+          zensical build -f website/mkdocs.yml --clean --strict
+          mv website/build/docs public/docs
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
