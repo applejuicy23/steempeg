@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -34,6 +35,17 @@ from steempeg.render.original_cut import (
     invoke_ffmpeg_run,
 )
 from steempeg.render.output_formats import build_audio_args
+
+
+def _resolve_executable(exe: str) -> str:
+    """Resolve an executable path or PATH command (Linux/Steam Deck system binaries)."""
+    raw = str(exe or "").strip()
+    if not raw:
+        raise FileNotFoundError("Executable path is empty")
+    found = shutil.which(raw)
+    if found:
+        return str(Path(found).resolve(strict=True))
+    return str(Path(raw).resolve(strict=True))
 
 
 class _SmoothProgress:
@@ -132,8 +144,8 @@ def _probe_mpd_stream_offsets(
 def repair_original_export(source, output, ffmpeg_exe, jump, *, mute_audio, run, progress, check_cancelled):
     """Encode the damaged opening and copy from the next independently decodable keyframe."""
     source, output = Path(source).resolve(strict=True), Path(output).absolute()
-    ffmpeg = str(Path(ffmpeg_exe).resolve(strict=True))
-    ffprobe = str(Path(ffprobe_beside(ffmpeg)).resolve(strict=True))
+    ffmpeg = _resolve_executable(ffmpeg_exe)
+    ffprobe = _resolve_executable(ffprobe_beside(ffmpeg))
     ff = [ffmpeg, "-nostdin", "-v", "error", "-y"]
     probe = [ffprobe, "-v", "error", "-select_streams", "v:0", "-of", "json"]
     ts = ["-output_ts_offset", "10", "-mpegts_copyts", "1", "-muxdelay", "0", "-f", "mpegts"]
@@ -264,8 +276,8 @@ def smart_renderer(
     if output == source or (output.exists() and output.samefile(source)):
         raise RuntimeError("Smart Renderer output refers to the source")
 
-    ffmpeg = str(Path(ffmpeg_exe).resolve(strict=True))
-    ffprobe = str(Path(ffprobe_beside(ffmpeg)).resolve(strict=True))
+    ffmpeg = _resolve_executable(ffmpeg_exe)
+    ffprobe = _resolve_executable(ffprobe_beside(ffmpeg))
     ffmpeg_prefix = [ffmpeg, "-nostdin", "-v", "error", "-y"]
     with TemporaryDirectory(prefix="steempeg-smart-renderer-", dir=output.parent) as directory:
         work = Path(directory)
@@ -450,8 +462,8 @@ def hybrid_smart_renderer(
     if len(norm_ranges) < 2:
         raise RuntimeError("Hybrid Smart Renderer requires 2 or more trim ranges")
 
-    ffmpeg = str(Path(ffmpeg_exe).resolve(strict=True))
-    ffprobe = str(Path(ffprobe_beside(ffmpeg)).resolve(strict=True))
+    ffmpeg = _resolve_executable(ffmpeg_exe)
+    ffprobe = _resolve_executable(ffprobe_beside(ffmpeg))
     ff = [ffmpeg, "-nostdin", "-v", "error", "-y"]
 
     with TemporaryDirectory(prefix="steempeg-smart-multi-", dir=output_path.parent) as directory:
@@ -829,8 +841,8 @@ def export_original_trimmed(
     if not norm_ranges:
         raise OriginalExportError("Original trimmed export requires at least one valid trim range.")
 
-    ffmpeg = str(Path(ffmpeg_exe).resolve(strict=True))
-    ffprobe = str(Path(ffprobe_beside(ffmpeg)).resolve(strict=True))
+    ffmpeg = _resolve_executable(ffmpeg_exe)
+    ffprobe = _resolve_executable(ffprobe_beside(ffmpeg))
     ff = [ffmpeg, "-nostdin", "-v", "error", "-y"]
 
     sliced = slice_ranges_for_mpds([str(s) for s in sources], norm_ranges, ffprobe_exe=ffprobe)
