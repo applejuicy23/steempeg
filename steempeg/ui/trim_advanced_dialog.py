@@ -40,7 +40,7 @@ _COL_START = 1
 _COL_END = 2
 _COL_DUR = 3
 
-_TABLE_ROW_H = 34
+_TABLE_ROW_H = 36
 _SWATCH_LIST_PX = 12
 _SWATCH_HEAD_PX = 16
 
@@ -127,8 +127,8 @@ class TrimAdvancedDialog(SteempegDialog):
 
         self.setModal(False)
         self.setWindowModality(Qt.WindowModality.NonModal)
-        self.setMinimumSize(640, 400)
-        self.resize(740, 480)
+        self.setMinimumSize(740, 420)
+        self.resize(880, 500)
 
         root = self.content_layout
         root.setSpacing(10)
@@ -187,22 +187,24 @@ class TrimAdvancedDialog(SteempegDialog):
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._table.setAlternatingRowColors(False)
         self._table.setShowGrid(False)
+        self._table.setWordWrap(False)
         self._table.verticalHeader().setVisible(False)
         self._table.verticalHeader().setDefaultSectionSize(_TABLE_ROW_H)
         self._table.setIconSize(QSize(_SWATCH_LIST_PX, _SWATCH_LIST_PX))
-        self._table.setMinimumWidth(290)
+        self._table.setMinimumWidth(420)
         self._table.setMinimumHeight(220)
 
         hdr = self._table.horizontalHeader()
         hdr.setSectionsClickable(False)
         hdr.setStretchLastSection(False)
         hdr.setSectionResizeMode(_COL_SEG, QHeaderView.ResizeMode.Fixed)
-        self._table.setColumnWidth(_COL_SEG, 64)
+        self._table.setColumnWidth(_COL_SEG, 72)
         hdr.setSectionResizeMode(_COL_START, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(_COL_END, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(_COL_DUR, QHeaderView.ResizeMode.Fixed)
-        self._table.setColumnWidth(_COL_DUR, 84)
+        self._table.setColumnWidth(_COL_DUR, 104)
 
         self._table.itemSelectionChanged.connect(self._on_table_selection_changed)
         self._table.itemDoubleClicked.connect(self._on_table_double_clicked)
@@ -230,7 +232,7 @@ class TrimAdvancedDialog(SteempegDialog):
         left_btns.addWidget(self._btn_redo)
         left.addLayout(left_btns)
 
-        columns.addLayout(left, 5)
+        columns.addLayout(left, 7)
 
         right = QVBoxLayout()
         right.setSpacing(8)
@@ -364,7 +366,7 @@ class TrimAdvancedDialog(SteempegDialog):
         self._right_stack.addWidget(editor_page)
         right.addWidget(self._right_stack, 1)
 
-        columns.addLayout(right, 6)
+        columns.addLayout(right, 5)
         root.addLayout(columns, 1)
 
     def _build_footer(self, root: QVBoxLayout) -> None:

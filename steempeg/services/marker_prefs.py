@@ -582,14 +582,14 @@ def time_column_width_for_duration_ms(duration_ms: int | None) -> int:
     total_s = max(0, int(duration_ms or 0) // 1000)
     # Buckets match Emily: grow with m:ss → h:mm:ss → day-scale hours.
     if total_s < 10 * 60:  # ≤ 9:59
-        return 56
+        return 68
     if total_s < 60 * 60:  # ≤ 59:59
-        return 64
+        return 76
     if total_s < 10 * 3600:  # ≤ 9:59:59
-        return 78
-    if total_s < 24 * 3600:  # ≤ 23:59:59
         return 90
-    return 108  # ≥ 1 day
+    if total_s < 24 * 3600:  # ≤ 23:59:59
+        return 102
+    return 118  # ≥ 1 day
 
 
 def next_free_marker_time_ms(

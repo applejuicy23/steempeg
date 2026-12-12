@@ -1100,7 +1100,7 @@ def marker_settings_list_host_stylesheet() -> str:
     QWidget#markerListInner {{
         background-color: {bg}; border: none; border-radius: 8px;
     }}
-    QTableWidget#markerOnClipTable {{
+    QTableWidget#markerOnClipTable, QTableWidget#trimSegmentTable {{
         background-color: {bg};
         border: 1px solid {border};
         border-radius: 8px;
@@ -1110,17 +1110,17 @@ def marker_settings_list_host_stylesheet() -> str:
         font-family: {tok.FONT_APP};
         font-size: 13px;
     }}
-    QTableWidget#markerOnClipTable::item {{
-        padding: 4px 12px;
+    QTableWidget#markerOnClipTable::item, QTableWidget#trimSegmentTable::item {{
+        padding: 4px 8px;
         border-bottom: 1px solid {row_border};
         color: #d1d1d1;
         font-size: 13px;
         font-family: {tok.FONT_APP};
     }}
-    QTableWidget#markerOnClipTable::item:hover {{
+    QTableWidget#markerOnClipTable::item:hover, QTableWidget#trimSegmentTable::item:hover {{
         background-color: {row_hover};
     }}
-    QTableWidget#markerOnClipTable::item:selected {{
+    QTableWidget#markerOnClipTable::item:selected, QTableWidget#trimSegmentTable::item:selected {{
         background-color: #3a2e54;
         color: #ffffff;
     }}
@@ -1131,7 +1131,7 @@ def marker_settings_list_host_stylesheet() -> str:
     QHeaderView::section {{
         background-color: transparent;
         color: #d1d1d1;
-        padding: 6px 12px;
+        padding: 6px 8px;
         border: none;
         border-bottom: 1px solid {tok.BORDER_DEFAULT};
         font-family: {tok.FONT_APP};

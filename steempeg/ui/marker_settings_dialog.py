@@ -75,8 +75,8 @@ _COL_TIME = 2
 _COL_KIND = 3
 _TABLE_ICON = 22
 _TABLE_ROW_H = 36
-_KIND_COL_W = 78
-_TIME_COL_W = 56  # default ≤ 9:59; see mprefs.time_column_width_for_duration_ms
+_KIND_COL_W = 96
+_TIME_COL_W = 68  # default ≤ 9:59; see mprefs.time_column_width_for_duration_ms
 
 
 def _kind_label(kind: str) -> str:
