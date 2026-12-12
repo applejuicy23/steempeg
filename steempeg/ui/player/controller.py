@@ -1245,37 +1245,40 @@ class PlayerMixin(VideoSurfaceInput):
                 multi_restarted = False
                 if canvas is not None and canvas.trim_controller.is_multi_trim:
                     preview = self._get_trim_preview_controller()
-                    segs = canvas.trim_controller.segments
-                    if segs and (
-                        preview.is_finished
-                        or (at_end and not preview.in_manual_gap_mode)
-                    ):
-                        start_ms = float(segs[0].start_ms)
-                        start_sec = start_ms / 1000.0
-                        if (
-                            at_end
-                            and str(path).lower().rsplit(",", 2)[0].endswith(".mpd")
-                            and not getattr(self, "_is_switching", False)
-                            and not getattr(self, "_awaiting_first_frame", False)
+                    if not canvas.repeat_enabled:
+                        preview.reset()
+                    else:
+                        segs = canvas.trim_controller.segments
+                        if segs and (
+                            preview.is_finished
+                            or (at_end and not preview.in_manual_gap_mode)
                         ):
-                            logging.debug("Restarting DASH Multi-Trim preview after EOF")
-                            self.player.play(path)
-                            self._ignore_vlc_until = time.time() + 0.75
-                            if sys.platform.startswith("linux"):
-                                self._kick_linux_embed_surface()
-                            if start_sec > 0.05:
-                                self._safe_mpv_seek(start_sec)
-                        elif not self._safe_mpv_seek(start_sec):
-                            return
-                        if at_end:
-                            self._restart_from_eof = True
-                        self._ignore_playback_stall(0.5)
-                        preview.notify_restart_preview(start_ms, 0)
-                        self.custom_timeline.force_jump(start_ms, seek=False)
-                        canvas.is_playing = True
-                        canvas.vlc_last_update_time = time.perf_counter()
-                        canvas.user_seek_lock_time = 0.0
-                        multi_restarted = True
+                            start_ms = float(segs[0].start_ms)
+                            start_sec = start_ms / 1000.0
+                            if (
+                                at_end
+                                and str(path).lower().rsplit(",", 2)[0].endswith(".mpd")
+                                and not getattr(self, "_is_switching", False)
+                                and not getattr(self, "_awaiting_first_frame", False)
+                            ):
+                                logging.debug("Restarting DASH Multi-Trim preview after EOF")
+                                self.player.play(path)
+                                self._ignore_vlc_until = time.time() + 0.75
+                                if sys.platform.startswith("linux"):
+                                    self._kick_linux_embed_surface()
+                                if start_sec > 0.05:
+                                    self._safe_mpv_seek(start_sec)
+                            elif not self._safe_mpv_seek(start_sec):
+                                return
+                            if at_end:
+                                self._restart_from_eof = True
+                            self._ignore_playback_stall(0.5)
+                            preview.notify_restart_preview(start_ms, 0)
+                            self.custom_timeline.force_jump(start_ms, seek=False)
+                            canvas.is_playing = True
+                            canvas.vlc_last_update_time = time.perf_counter()
+                            canvas.user_seek_lock_time = 0.0
+                            multi_restarted = True
 
                 if at_end and not multi_restarted:
                     if (
@@ -5546,36 +5549,39 @@ class PlayerMixin(VideoSurfaceInput):
                     current_ms = float(getattr(canvas, "visual_ms", current_ms) or current_ms)
                 is_playing = False
             elif canvas is not None and canvas.trim_controller.is_multi_trim:
-                action = preview_ctrl.evaluate(
-                    pos_ms=current_ms,
-                    segments=canvas.trim_controller.segments,
-                    is_playing=is_playing,
-                    at_eof=at_end,
-                    repeat_enabled=bool(canvas.repeat_enabled),
-                    user_scrubbing=user_scrubbing,
-                )
-                if action.kind == "seek" and action.target_ms is not None:
-                    self._safe_mpv_seek(action.target_ms / 1000.0)
-                    if at_end:
-                        if self.player.pause:
-                            self.player.pause = False
-                        self._restart_from_eof = True
-                        self._sync_play_button_icon(paused=False)
-                    self._ignore_playback_stall(0.6)
-                    canvas.set_duration(duration_ms)
-                    canvas.force_jump(action.target_ms, seek=False)
-                    return
-                if action.kind == "finish" and action.target_ms is not None:
-                    if not self.player.pause:
-                        self.player.pause = True
-                    if abs(current_ms - action.target_ms) > 120.0:
+                if not canvas.repeat_enabled:
+                    preview_ctrl.reset()
+                else:
+                    action = preview_ctrl.evaluate(
+                        pos_ms=current_ms,
+                        segments=canvas.trim_controller.segments,
+                        is_playing=is_playing,
+                        at_eof=at_end,
+                        repeat_enabled=True,
+                        user_scrubbing=user_scrubbing,
+                    )
+                    if action.kind == "seek" and action.target_ms is not None:
                         self._safe_mpv_seek(action.target_ms / 1000.0)
-                    canvas.set_duration(duration_ms)
-                    canvas.force_jump(action.target_ms, seek=False)
-                    canvas.is_playing = False
-                    self._sync_play_button_icon(paused=True)
-                    current_ms = float(action.target_ms)
-                    is_playing = False
+                        if at_end:
+                            if self.player.pause:
+                                self.player.pause = False
+                            self._restart_from_eof = True
+                            self._sync_play_button_icon(paused=False)
+                        self._ignore_playback_stall(0.6)
+                        canvas.set_duration(duration_ms)
+                        canvas.force_jump(action.target_ms, seek=False)
+                        return
+                    if action.kind == "finish" and action.target_ms is not None:
+                        if not self.player.pause:
+                            self.player.pause = True
+                        if abs(current_ms - action.target_ms) > 120.0:
+                            self._safe_mpv_seek(action.target_ms / 1000.0)
+                        canvas.set_duration(duration_ms)
+                        canvas.force_jump(action.target_ms, seek=False)
+                        canvas.is_playing = False
+                        self._sync_play_button_icon(paused=True)
+                        current_ms = float(action.target_ms)
+                        is_playing = False
 
             # Send the data to our smooth custom timeline (even during seek grace —
             # freezing here left the stick at 0 until grace ended, then teleported).

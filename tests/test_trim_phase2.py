@@ -614,6 +614,43 @@ class QtTimelinePhase2Tests(unittest.TestCase):
         finally:
             self._cleanup_timeline(widget)
 
+    def test_toggle_play_without_always_repeat_does_not_teleport_from_third_trim(self) -> None:
+        from types import SimpleNamespace
+        from steempeg.ui.player.controller import PlayerMixin
+
+        widget = self._make_timeline(60_000)
+        canvas = widget.canvas
+        try:
+            s1 = canvas.trim_controller.add_segment(1_000, 4_000)
+            s2 = canvas.trim_controller.add_segment(10_000, 14_000)
+            s3 = canvas.trim_controller.add_segment(25_000, 30_000)
+            assert s1 and s2 and s3
+            canvas.set_repeat_enabled(False)
+
+            preview = MultiTrimPreviewController()
+            preview._finished = True  # Simulate stale finished flag from earlier playback
+
+            seeks: list[float] = []
+            host = PlayerMixin.__new__(PlayerMixin)
+            host.custom_timeline = widget
+            host._trim_preview_controller = preview
+            host.player = SimpleNamespace(
+                path="clip.mp4",
+                eof_reached=False,
+                pause=True,
+            )
+            host._safe_mpv_seek = lambda sec: seeks.append(sec) or True
+            host._ignore_playback_stall = lambda _sec: None
+            host._sync_play_button_icon = lambda *, paused: None
+
+            host.toggle_play()
+
+            self.assertEqual(seeks, [])
+            self.assertFalse(preview.is_finished)
+            self.assertFalse(host.player.pause)
+        finally:
+            self._cleanup_timeline(widget)
+
 
 if __name__ == "__main__":
     unittest.main()
