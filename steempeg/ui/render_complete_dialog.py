@@ -5,13 +5,13 @@ import os
 from enum import Enum
 
 from PySide6.QtCore import Qt, QPoint, Signal
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton
+from PySide6.QtWidgets import QHBoxLayout, QPushButton
 
 from steempeg.render.queue import JobStatus, RenderJob
 from steempeg.render.queue_display import format_job_output
 from steempeg.ui import ui_theme as ut
-from steempeg.ui.icon_utils import app_logo_pixmap, app_window_icon
+from steempeg.ui.asset_menu import AssetMenu
+from steempeg.ui.icon_utils import app_window_icon
 from steempeg.ui.widgets.dialog_chrome import SteempegDialog
 from steempeg.ui.widgets.play_video_button import PlayVideoSplitButton
 from steempeg.ui.render_result_widgets import ExportResultCard, ResultHeader
@@ -107,6 +107,8 @@ class RenderCompleteDialog(SteempegDialog):
         for button in self._footer_buttons:
             button.setStyleSheet(ut.about_secondary_button_stylesheet())
         self._play_split.apply_ui_theme_chrome()
+        if getattr(self, "_play_menu", None) is not None:
+            self._play_menu.setStyleSheet(ut.menu_stylesheet())
 
     def _setup_play_menu(self, play_split: PlayVideoSplitButton) -> None:
         # Rendered videos can register an existing export on demand, including
@@ -116,11 +118,10 @@ class RenderCompleteDialog(SteempegDialog):
         if not available:
             play_split.menu_btn.setToolTip("The exported file is unavailable.")
 
-        menu = QMenu(self)
-        menu.setStyleSheet(ut.library_menu_stylesheet())
-        logo = app_logo_pixmap(18, dpr=1.0)
-        action_steempeg = menu.addAction(QIcon(logo) if logo is not None else app_window_icon(),
-                                         "Open in Steempeg")
+        menu = AssetMenu(self)
+        menu.setStyleSheet(ut.menu_stylesheet())
+        self._play_menu = menu
+        action_steempeg = menu.addAction(app_window_icon(), "Open in Steempeg")
         action_steempeg.setIconVisibleInMenu(True)
         action_steempeg.setToolTip(
             "Open the Rendered videos tab and preview this export in Steempeg."
