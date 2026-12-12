@@ -26,7 +26,8 @@ To check right away, use the **Check for updates** button in the title bar.
 
 ## Update Center
 
-Opens from the badge or the button. It lists every public release.
+Open it from the update badge or the **Check for updates** button. Test
+releases are hidden from the normal list in v61.
 
 ![Update Center: release list, What's new, Backup, Keep when updating and the buttons](../assets/screens/app/update-center.png)
 
@@ -89,14 +90,32 @@ Older `old_version_vXX` backups stay too, side by side.
 
 ---
 
-## Release notes and announcements
+## What's New
 
 The update confirmation can show what changed in the version you installed.
 You can also read a release's notes by selecting it in **Update Center**.
+In v61, click **What's New** in the title bar to reopen the notes for the
+running version. Click **Help** to open this documentation.
 
-The bell in the title bar opens **Announcements**. These messages can be
-targeted to the version you are running. To hide the bell, turn off
-**Settings → Notifications → Show announcements bell in title bar**.
+<!-- Screenshot: assets/screens/app/whats-new-v61.png — Show the What's New window with v61 in the header, a few lines of release notes, and the links at the bottom. -->
+
+## Announcements
+
+The bell in the title bar opens **Announcements**. Steempeg fetches the
+inbox after startup and shows messages addressed to the version you're
+running. A welcome for an older version can disappear after an update.
+
+- A **New** label marks an unread message. Opening the inbox marks the
+  messages it displays as read. You can reopen the inbox to read them again
+  while they are still available for your version.
+- Click a message with details to read the full text. If it has an update
+  action, **Open Update Center** opens the version list. Select the version
+  you want and choose **Update & keep backup** in the confirmation window
+  to keep a copy of the previous installation.
+- To hide the bell, turn off **Settings → Notifications → Show
+  announcements bell in title bar**.
+
+<!-- Screenshot: assets/screens/app/announcements-inbox.png — Show the open bell with a welcome message. A second capture can show an update announcement's details and Open Update Center button on a matching v60.x build. -->
 
 ## Going back
 
