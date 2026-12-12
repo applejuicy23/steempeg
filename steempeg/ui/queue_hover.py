@@ -249,7 +249,8 @@ class _Hotspot(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def enterEvent(self, event):  # noqa: N802
-        self._controller._on_hot_enter()
+        if self._controller.is_revealed():
+            self._controller._on_hot_enter()
         super().enterEvent(event)
 
     def leaveEvent(self, event):  # noqa: N802
@@ -328,7 +329,8 @@ class _Grip(QWidget):
     def enterEvent(self, event):  # noqa: N802
         self._hovered = True
         self.update()
-        self._overlay._controller._on_hot_enter()
+        if self._overlay._controller.is_revealed():
+            self._overlay._controller._on_hot_enter()
         super().enterEvent(event)
 
     def leaveEvent(self, event):  # noqa: N802
@@ -491,7 +493,8 @@ class QueueHoverOverlay(QWidget):
         panel.show()
 
     def enterEvent(self, event):  # noqa: N802
-        self._controller._on_hot_enter()
+        if self._controller.is_revealed():
+            self._controller._on_hot_enter()
         super().enterEvent(event)
 
     def leaveEvent(self, event):  # noqa: N802
@@ -855,7 +858,16 @@ class QueueHoverController(QObject):
         self._show_overlay()
         self._revealed = True
         self._watch.start()
-        self._run_slide(1.0, animated=animated)
+        anim = self._overlay._anim
+        already_open = float(self._overlay._slide) >= 0.999
+        targeting_open = (
+            anim.state() == QPropertyAnimation.State.Running
+            and float(anim.endValue() or 0.0) >= 0.999
+        )
+        if not animated and not already_open:
+            self._run_slide(1.0, animated=False)
+        elif not already_open and not targeting_open:
+            self._run_slide(1.0, animated=True)
         QTimer.singleShot(0, self.sync_geometry)
 
     def conceal(self, *, animated: bool = True) -> None:
@@ -941,10 +953,18 @@ class QueueHoverController(QObject):
             QEvent.Type.HoverLeave,
         ):
             return False
-        if self._should_stay_open():
-            self._on_hot_enter()
-        elif self._revealed:
-            self._on_hot_leave()
+        if self._revealed:
+            if self._should_stay_open():
+                self._hide_timer.stop()
+            else:
+                self._on_hot_leave()
+        elif et in (
+            QEvent.Type.MouseMove,
+            QEvent.Type.HoverMove,
+            QEvent.Type.HoverEnter,
+        ):
+            if self._should_trigger_open():
+                self._on_hot_enter()
         return False
 
     def _adopt_host(self) -> None:
@@ -1018,6 +1038,18 @@ class QueueHoverController(QObject):
         if not self._hide_timer.isActive():
             self._hide_timer.start()
 
+    def _should_trigger_open(self) -> bool:
+        """True only on real open triggers (edge hotspot, add-peek, pinned).
+
+        Excludes the sliding overlay/grip chrome so a concealing drawer sweeping
+        underneath a stationary cursor cannot re-trigger reveal().
+        """
+        if self._add_peek:
+            return True
+        if self._pinned and self._app_is_foreground():
+            return True
+        return self._edge_contains_cursor()
+
     def _should_stay_open(self) -> bool:
         if self._resizing:
             return True
@@ -1046,7 +1078,28 @@ class QueueHoverController(QObject):
                 self._place_hotspot()
         except RuntimeError:
             return False
-        return _contains_global(self._hotspot, QCursor.pos())
+        pos = QCursor.pos()
+        if _contains_global(self._hotspot, pos):
+            return True
+        host = self._host
+        if host is None or not self._app_is_foreground():
+            return False
+        try:
+            if not host.isVisible():
+                return False
+            span = self._span_rect()
+            if span.width() <= 0 or span.height() <= 0:
+                return False
+            local = host.mapFromGlobal(pos)
+        except RuntimeError:
+            return False
+        if local.y() < span.top() or local.y() > span.bottom():
+            return False
+        band = max(_hotspot_width(self._app), _SHEET_INSET_OUTER + 4)
+        if _queue_on_left(self._app):
+            return (span.left() - 2) <= local.x() <= (span.left() + band)
+        right = span.left() + span.width()
+        return (right - band) <= local.x() <= (right + 2)
 
     def _pointer_over_chrome(self) -> bool:
         overlay = self._overlay
