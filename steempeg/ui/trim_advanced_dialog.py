@@ -184,6 +184,15 @@ class TrimAdvancedDialog(SteempegDialog):
         self._table = QTableWidget(0, 4)
         self._table.setObjectName("trimSegmentTable")
         self._table.setHorizontalHeaderLabels(["#", "Start", "End", "Duration"])
+        for col, align in (
+            (_COL_SEG, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            (_COL_START, Qt.AlignmentFlag.AlignCenter),
+            (_COL_END, Qt.AlignmentFlag.AlignCenter),
+            (_COL_DUR, Qt.AlignmentFlag.AlignCenter),
+        ):
+            hdr_item = self._table.horizontalHeaderItem(col)
+            if hdr_item is not None:
+                hdr_item.setTextAlignment(align)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -613,6 +622,7 @@ class TrimAdvancedDialog(SteempegDialog):
         item_num = self._table.item(row_idx, _COL_SEG)
         if item_num is None:
             item_num = QTableWidgetItem()
+            item_num.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             self._table.setItem(row_idx, _COL_SEG, item_num)
         item_num.setText(idx_text)
         item_num.setIcon(self._swatch_icon(seg.color))
@@ -626,7 +636,7 @@ class TrimAdvancedDialog(SteempegDialog):
             item = self._table.item(row_idx, col)
             if item is None:
                 item = QTableWidgetItem()
-                item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 self._table.setItem(row_idx, col, item)
             if item.text() != text:
                 item.setText(text)

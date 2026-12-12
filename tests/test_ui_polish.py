@@ -83,6 +83,28 @@ class UiPolishTests(unittest.TestCase):
             self.assertEqual(dlg._table.verticalHeader().defaultSectionSize(), 36)
             self.assertFalse(dlg._table.alternatingRowColors())
             self.assertFalse(dlg._table.wordWrap())
+
+            from PySide6.QtCore import Qt
+
+            canvas.trim_controller.add_segment(1_000, 4_000)
+            self.assertEqual(
+                dlg._table.horizontalHeaderItem(0).textAlignment(),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            )
+            for col in (1, 2, 3):
+                self.assertEqual(
+                    dlg._table.horizontalHeaderItem(col).textAlignment(),
+                    Qt.AlignmentFlag.AlignCenter,
+                )
+            self.assertEqual(
+                dlg._table.item(0, 0).textAlignment(),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            )
+            for col in (1, 2, 3):
+                self.assertEqual(
+                    dlg._table.item(0, col).textAlignment(),
+                    Qt.AlignmentFlag.AlignCenter,
+                )
         finally:
             dlg.close()
             canvas.close()
