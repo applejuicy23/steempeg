@@ -310,11 +310,13 @@ class TrimStateController(QObject):
         pos_ms: float,
         *,
         uno_reverse: bool = True,
+        allow_teleport: bool = False,
         record_undo: bool = True,
     ) -> TrimSegment | None:
         return self._model.set_active_start_to(
             pos_ms,
             uno_reverse=uno_reverse,
+            allow_teleport=allow_teleport,
             record_undo=record_undo,
         )
 

@@ -1474,6 +1474,7 @@ class TrimModel:
         pos_ms: float,
         *,
         uno_reverse: bool = True,
+        allow_teleport: bool = False,
         record_undo: bool = True,
     ) -> TrimSegment | None:
         """Snap the active segment's start handle to *pos_ms* (✂1 behavior).
@@ -1481,6 +1482,9 @@ class TrimModel:
         When *uno_reverse* is True and *pos_ms* is past the active segment's
         current end, shifts the entire segment forward (preserving duration)
         within the available neighbor bounds ``[left_limit, right_limit]``.
+        When *allow_teleport* is True and *pos_ms* lies outside neighbor bounds,
+        moves the active segment into the free gap containing *pos_ms* without
+        shrinking it against an obstacle.
         """
         active = self.active_segment
         if active is None:
@@ -1493,6 +1497,55 @@ class TrimModel:
             return None
         left_limit, right_limit = bounds
         min_len = self.effective_min_segment_ms
+
+        if allow_teleport and (pos < left_limit or pos > right_limit):
+            others = [s for s in self._snapshot.segments if s.id != active.id]
+            cursor = 0
+            target_gap: tuple[int, int] | None = None
+            for seg in others:
+                if cursor < seg.start_ms and cursor <= pos <= seg.start_ms:
+                    target_gap = (cursor, seg.start_ms)
+                    break
+                cursor = max(cursor, seg.end_ms)
+            if (
+                target_gap is None
+                and cursor < self._duration_ms
+                and cursor <= pos <= self._duration_ms
+            ):
+                target_gap = (cursor, self._duration_ms)
+            if target_gap is None:
+                return None
+            g_start, g_end = target_gap
+            if g_end - g_start < min_len:
+                return None
+            span = max(min_len, active.duration_ms)
+            new_start = max(g_start, min(pos, g_end - min_len))
+            new_end = min(new_start + span, g_end)
+            if new_end - new_start < min_len:
+                new_start = max(g_start, g_end - min_len)
+                new_end = g_end
+            moved = TrimSegment(
+                id=active.id,
+                start_ms=new_start,
+                end_ms=new_end,
+                color=active.color,
+                label=active.label,
+            )
+            merged = sorted(
+                [*others, moved],
+                key=lambda s: (s.start_ms, s.end_ms, s.id),
+            )
+            new_snap = TrimSnapshot(
+                enabled=self._snapshot.enabled,
+                segments=tuple(merged),
+                active_segment_id=active.id,
+                sequence=self._snapshot.sequence,
+            )
+            self._apply_new_snapshot(
+                new_snap, record_undo=record_undo, source="set_active_start_to"
+            )
+            return self.get_segment(active.id)
+
         pos = max(left_limit, min(pos, right_limit))
 
         if uno_reverse and pos >= active.end_ms:
