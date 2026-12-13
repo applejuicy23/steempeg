@@ -3871,15 +3871,13 @@ class SettingsDialog(SteempegDialog):
             ("player_boost", self._restore_player_boost_on_cancel),
         )
         slow_parts: list[str] = []
+        thresh_ms = 0.5 if tel else 5.0
         for label, step_fn in restore_steps:
-            if tel:
-                t0 = time.perf_counter()
-                step_fn()
-                dt = (time.perf_counter() - t0) * 1000
-                if dt >= 0.5:
-                    slow_parts.append(f"{label}={dt:.1f}ms")
-            else:
-                step_fn()
+            t0 = time.perf_counter()
+            step_fn()
+            dt = (time.perf_counter() - t0) * 1000
+            if dt >= thresh_ms:
+                slow_parts.append(f"{label}={dt:.1f}ms")
         restore_ms = (time.perf_counter() - restore_at) * 1000
 
         super_at = time.perf_counter()
@@ -3893,7 +3891,7 @@ class SettingsDialog(SteempegDialog):
 
         total_ms = (time.perf_counter() - closing_at) * 1000
         logging.info("Settings cancel: %.1f ms", total_ms)
-        if tel:
+        if tel or total_ms >= 100.0:
             logging.info(
                 "[settings-tel] cancel total=%.1fms timers=%.1fms restore=%.1fms "
                 "super_reject=%.1fms discard=%.1fms slow=[%s]",
@@ -4709,7 +4707,7 @@ def show_settings_dialog(app, *, settings_layout: str | None = None) -> None:
             map_ms,
             first_turn_ms,
         )
-        if SettingsDialog._settings_telemetry_enabled(app):
+        if SettingsDialog._settings_telemetry_enabled(app) or first_turn_ms >= 100.0:
             try:
                 dpr = float(dlg.devicePixelRatioF() or 1.0)
             except Exception:

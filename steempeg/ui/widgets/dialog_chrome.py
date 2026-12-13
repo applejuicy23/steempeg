@@ -576,8 +576,13 @@ class SteempegDialog(QDialog):
         # light theme cannot force black list text onto our dark popup chrome.
         from PySide6.QtWidgets import QComboBox
 
-        for combo in self.findChildren(QComboBox):
+        combos = self.findChildren(QComboBox)
+        polished_count = getattr(self, "_combo_popups_polished_count", None)
+        if polished_count == len(combos):
+            return
+        for combo in combos:
             apply_dark_combo_popup(combo)
+        self._combo_popups_polished_count = len(combos)
 
     def _center_on_parent(self) -> None:
         """Place the dialog on the parent (or available screen) so HD/Deck windows stay in view."""
