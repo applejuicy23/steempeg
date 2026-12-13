@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sys
 import webbrowser
 
 from PySide6.QtCore import Qt, QThread, Signal, QSize, QUrl, QObject, QTimer
@@ -1056,6 +1057,8 @@ class UpdateCenterDialog(SteempegDialog):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         self._notes.setPlaceholderText("Select a version.")
+        if sys.platform.startswith("linux"):
+            install_library_vertical_scrollbar(self._notes)
         right.addWidget(self._notes, 1)
 
         self._notice_label = QLabel()
@@ -1641,6 +1644,10 @@ class UpdateCenterDialog(SteempegDialog):
         scroll = getattr(self, "_release_scroll", None)
         if scroll is not None:
             scroll.setStyleSheet(_scroll_style() + LIBRARY_SCROLLBAR_VERTICAL)
+        if sys.platform.startswith("linux"):
+            notes = getattr(self, "_notes", None)
+            if notes is not None:
+                notes.setStyleSheet(_notes_style() + LIBRARY_SCROLLBAR_VERTICAL)
 
     def _refresh_theme_surfaces(self) -> None:
         """Re-tint lists, backup, buttons, and version rows from active tokens."""

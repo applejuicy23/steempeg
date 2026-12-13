@@ -631,6 +631,133 @@ class UiPolishTests(unittest.TestCase):
                 loaded = rc.load_site_majors_cache()
                 self.assertEqual(loaded, sample)
 
+    def test_linux_queue_hover_uses_fixed_tool_canvas_and_runs_slide_anim(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtCore import QPropertyAnimation, Qt
+        from PySide6.QtWidgets import QWidget
+        from steempeg.ui.queue_hover import QueueHoverController
+
+        win = QWidget()
+        win.resize(960, 600)
+        win.move(100, 80)
+        win.show()
+        fake_app = SimpleNamespace(
+            ui=win,
+            _portable_shell=False,
+            is_fullscreen=False,
+            is_theater=False,
+            render_queue_panel=None,
+            _queue_on_left=lambda: False,
+        )
+        ctrl = None
+        try:
+            with patch("steempeg.ui.queue_hover._use_linux_tool_overlay", return_value=True):
+                ctrl = QueueHoverController(fake_app)
+                self.assertTrue(bool(ctrl._overlay.windowFlags() & Qt.WindowType.Tool))
+                self.assertTrue(
+                    ctrl._overlay.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+                )
+                ctrl._enabled = True
+                ctrl._overlay._from_left = False
+                ctrl._overlay._panel_w = 360
+
+                ctrl._overlay.set_slide(0.3)
+                geom_mid = ctrl._overlay.geometry()
+                card_mid_x = ctrl._overlay._card.x()
+
+                ctrl._overlay.set_slide(1.0)
+                geom_open = ctrl._overlay.geometry()
+                card_open_x = ctrl._overlay._card.x()
+
+                self.assertEqual(geom_mid, geom_open)
+                self.assertGreater(card_mid_x, card_open_x)
+
+                ctrl._overlay.set_slide(0.0)
+                ctrl._show_overlay()
+                ctrl._run_slide(1.0, animated=True)
+                self.assertEqual(
+                    ctrl._overlay._anim.state(),
+                    QPropertyAnimation.State.Running,
+                )
+        finally:
+            if ctrl is not None:
+                from PySide6.QtWidgets import QApplication
+
+                qapp = QApplication.instance()
+                if qapp is not None:
+                    qapp.removeEventFilter(ctrl)
+                ctrl._overlay._anim.stop()
+                ctrl._watch.stop()
+                ctrl._hide_timer.stop()
+                ctrl._overlay._grip.close()
+                ctrl._overlay.close()
+            win.close()
+
+    def test_press_feedback_invalidates_parent_margin_on_enable_toggle(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
+        from steempeg.ui.widgets.press_feedback import install_press_feedback_chip
+
+        container = QWidget()
+        container.resize(260, 80)
+        lay = QVBoxLayout(container)
+        lay.setContentsMargins(10, 10, 10, 10)
+        btn = QPushButton("Start", container)
+        lay.addWidget(btn)
+        container.show()
+        install_press_feedback_chip(btn)
+        try:
+            calls = []
+            orig_update = container.update
+
+            def _capture_update(*args):
+                if len(args) == 1:
+                    calls.append(args[0])
+                return orig_update(*args)
+
+            with patch.object(container, "update", side_effect=_capture_update):
+                btn.setEnabled(False)
+                btn.setEnabled(True)
+
+            expected = btn.geometry().adjusted(-2, -2, 2, 2)
+            expanded_calls = [
+                r for r in calls if hasattr(r, "width") and r.width() > btn.geometry().width()
+                and r.height() > btn.geometry().height()
+            ]
+            self.assertGreaterEqual(len(expanded_calls), 2)
+            self.assertIn(expected, expanded_calls)
+        finally:
+            container.close()
+
+    def test_update_center_notes_custom_scrollbar_linux_only(self) -> None:
+        from unittest.mock import patch
+
+        from steempeg.ui import update_center as uc
+        from steempeg.ui.widgets.vertical_scrollbar import SteempegVerticalScrollBar
+
+        with patch.object(uc.sys, "platform", "linux"):
+            dlg_linux = uc.UpdateCenterDialog(local_backups=[], defer_fetch=True)
+            try:
+                self.assertIsInstance(
+                    dlg_linux._notes.verticalScrollBar(),
+                    SteempegVerticalScrollBar,
+                )
+                self.assertIn("QScrollBar:vertical", dlg_linux._notes.styleSheet())
+            finally:
+                dlg_linux.close()
+
+        with patch.object(uc.sys, "platform", "win32"):
+            dlg_win = uc.UpdateCenterDialog(local_backups=[], defer_fetch=True)
+            try:
+                self.assertNotIsInstance(
+                    dlg_win._notes.verticalScrollBar(),
+                    SteempegVerticalScrollBar,
+                )
+            finally:
+                dlg_win.close()
+
 
 if __name__ == "__main__":
     unittest.main()
