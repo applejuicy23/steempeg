@@ -182,11 +182,9 @@ class WindowsNativeScale(InterfaceScaleController):
         return windows, visible
 
     def _apply_native_factor(self, previous, target, windows, visible, *, verify=True):
-        main_window_type = ()
-        if sys.platform == "linux":
-            from steempeg.ui.main_window import MainWindow
+        from steempeg.ui.main_window import MainWindow
 
-            main_window_type = MainWindow
+        main_window_type = MainWindow
 
         factor = target / previous
         self._set_global_factor(self._baseline * target / 100)
@@ -205,13 +203,20 @@ class WindowsNativeScale(InterfaceScaleController):
                 widget.refresh_live_scale_minimum(window.screen() or screen)
             if frame is not None and window.screen() == screen:
                 origin = screen.geometry().topLeft()
+                avail = screen.availableGeometry()
                 host = widget if widget is not None else window
-                geometry = screen.availableGeometry() if fills_work_area else QRect(
-                    origin.x() + round(frame.x() / factor),
-                    origin.y() + round(frame.y() / factor),
-                    round(frame.width() / factor),
-                    round(frame.height() / factor),
-                )
+                if fills_work_area:
+                    geometry = avail
+                else:
+                    min_w = max(0, host.minimumWidth())
+                    min_h = max(0, host.minimumHeight())
+                    w = min(avail.width(), max(min_w, round(frame.width() / factor)))
+                    h = min(avail.height(), max(min_h, round(frame.height() / factor)))
+                    gx = origin.x() + round(frame.x() / factor)
+                    gy = origin.y() + round(frame.y() / factor)
+                    gx = max(avail.left(), min(gx, avail.right() - w + 1))
+                    gy = max(avail.top(), min(gy, avail.bottom() - h + 1))
+                    geometry = QRect(gx, gy, w, h)
                 host.setGeometry(geometry)
             elif widget is not None and window.windowState() in (
                 Qt.WindowState.WindowMaximized, Qt.WindowState.WindowFullScreen

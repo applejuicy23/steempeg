@@ -424,7 +424,8 @@ def player_video_wrapper_stylesheet(
     return (
         f"background-color: {background}; "
         f"border-left: 1px solid {edge}; border-right: 1px solid {edge}; "
-        f"border-top: none; border-bottom: none;"
+        f"border-top: none; border-bottom: none; "
+        f"padding-left: 1px; padding-right: 1px;"
     )
 
 
