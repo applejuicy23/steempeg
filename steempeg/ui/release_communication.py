@@ -5,7 +5,7 @@ import json
 import webbrowser
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea, QSizePolicy, QTextEdit,
@@ -16,6 +16,7 @@ from steempeg.ui import design_tokens as tok
 from steempeg.ui import ui_theme as ut
 from steempeg.services.release_catalog import HEADERS, REPO
 from steempeg.infra.paths import get_resource_path
+from steempeg.ui.icon_assets import load_icon
 from steempeg.ui.icon_utils import app_logo_pixmap
 from steempeg.ui.pro_appearance import accent_qcolor, visible_accent
 from steempeg.ui.widgets.dialog_chrome import SteempegDialog
@@ -82,8 +83,63 @@ def request_release_json(parent, url: str, callback, *, limit: int, on_failure=N
     timeout.start()
 
 
+class _ClickableArtworkLabel(QLabel):
+    """Mascot image slot that supports HiDPI artwork and optional click-to-toggle."""
+
+    def __init__(
+        self,
+        parent=None,
+        *,
+        height_px: int = 124,
+        artworks: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(parent)
+        self._height_px = int(height_px)
+        self._artworks = [a for a in artworks if a]
+        self._index = 0
+        self.current_artwork = self._artworks[0] if self._artworks else ""
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if len(self._artworks) > 1:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(self._height_px, self._height_px)
+        self._render_current()
+
+    def _render_current(self) -> None:
+        if not self.current_artwork:
+            return
+        raw = QPixmap(get_resource_path(self.current_artwork))
+        if raw.isNull():
+            return
+        dpr = max(2.0, float(self.devicePixelRatioF() or 1.0))
+        scaled = raw.scaledToHeight(
+            int(round(self._height_px * dpr)),
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(dpr)
+        self.setPixmap(scaled)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if (
+            event is not None
+            and event.button() == Qt.MouseButton.LeftButton
+            and len(self._artworks) > 1
+        ):
+            self._index = (self._index + 1) % len(self._artworks)
+            self.current_artwork = self._artworks[self._index]
+            self._render_current()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
 def add_release_card(
-    dialog, title: str, description: str, *, artwork: str = "", heading_detail: QLabel | None = None
+    dialog,
+    title: str,
+    description: str,
+    *,
+    artwork: str = "",
+    artwork_cycle: tuple[str, ...] = (),
+    heading_detail: QLabel | None = None,
 ) -> QVBoxLayout:
     colors = ut._frameless_card_dialog_colors()
     frame = QFrame()
@@ -95,21 +151,21 @@ def add_release_card(
     outer = QHBoxLayout(frame)
     outer.setContentsMargins(16, 14, 16, 14)
     outer.setSpacing(16)
-    if artwork:
-        mascot = QLabel(frame)
-        mascot.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        artwork_pixmap = QPixmap(get_resource_path(artwork))
-        if not artwork_pixmap.isNull():
-            artwork_pixmap = artwork_pixmap.scaledToHeight(
-                124, Qt.TransformationMode.SmoothTransformation
+    cycle = tuple(artwork_cycle) if artwork_cycle else ((artwork,) if artwork else ())
+    mascot_widget = None
+    if cycle:
+        mascot = _ClickableArtworkLabel(frame, height_px=124, artworks=cycle)
+        if mascot.pixmap() is not None and not mascot.pixmap().isNull():
+            frame.setMinimumHeight(
+                mascot.height()
+                + outer.contentsMargins().top()
+                + outer.contentsMargins().bottom()
+                + frame.lineWidth() * 2
             )
-            mascot.setPixmap(artwork_pixmap)
-            mascot.setFixedSize(artwork_pixmap.size())
-            frame.setMinimumHeight(mascot.height() + outer.contentsMargins().top()
-                                   + outer.contentsMargins().bottom() + frame.lineWidth() * 2)
             outer.addWidget(mascot, 0, Qt.AlignmentFlag.AlignBottom)
+            mascot_widget = mascot
     layout = QVBoxLayout()
-    layout.setSpacing(3 if artwork else 8)
+    layout.setSpacing(3 if cycle else 8)
     outer.addLayout(layout, 1)
     heading = QLabel(title)
     heading.setTextFormat(Qt.TextFormat.PlainText)
@@ -129,11 +185,24 @@ def add_release_card(
         caption.setStyleSheet("font-size: 13px; color: #cccccc;")
         layout.addWidget(caption)
     dialog.content_layout.addWidget(frame)
+    dialog._last_release_card_artwork = mascot_widget
     return layout
 
 
-def release_button(layout, label, callback, *, primary=False):
-    button = QPushButton(label)
+def release_button(
+    layout,
+    label,
+    callback,
+    *,
+    primary=False,
+    icon: QIcon | None = None,
+    icon_size: QSize | None = None,
+):
+    if icon is not None and not icon.isNull():
+        button = QPushButton(icon, f"\u2002{label}")
+        button.setIconSize(icon_size or QSize(16, 16))
+    else:
+        button = QPushButton(label)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     style = ut.about_accent_button_stylesheet if primary else ut.about_secondary_button_stylesheet
     ut.set_stylesheet_if_changed(button, style())
@@ -203,19 +272,28 @@ class WhatsNewDialog(SteempegDialog):
         self._notes.setPlaceholderText("Open the full changelog to read the release notes.")
         card.addWidget(self._notes, 1)
 
+        artwork_order = (
+            ("bullhorn_chupi.png", "bughunter_chupi.png")
+            if manual
+            else ("bughunter_chupi.png", "bullhorn_chupi.png")
+        )
         support = add_release_card(
             self,
             "Found a bug?",
             "I usually build and test Steempeg on my own. If something breaks, "
             "let me know on GitHub so I can look into it.",
-            artwork="chupiwarn.png",
+            artwork_cycle=artwork_order,
         )
+        self._support_artwork = getattr(self, "_last_release_card_artwork", None)
         support.parentWidget().setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         support.addStretch(1)
         report_actions = QHBoxLayout()
         release_button(
-            report_actions, "Open GitHub Issues",
+            report_actions,
+            "Open GitHub Issues",
             lambda: webbrowser.open(f"https://github.com/{REPO}/issues"),
+            icon=load_icon("github.jpg", 16),
+            icon_size=QSize(16, 16),
         )
         report_actions.addStretch()
         support.addLayout(report_actions)
