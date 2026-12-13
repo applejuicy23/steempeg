@@ -79,7 +79,12 @@ class ResultHeader(QWidget):
         self.mascot = QLabel()
         self.mascot.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.mascot.setFixedSize(100, 104)
-        pixmap = QPixmap(get_resource_path("chupisuccess.png" if success else "saderror.png"))
+        err_name = (
+            "saderror2.png"
+            if os.path.isfile(get_resource_path("saderror2.png"))
+            else "saderror.png"
+        )
+        pixmap = QPixmap(get_resource_path("chupisuccess.png" if success else err_name))
         if not pixmap.isNull():
             self.mascot.setPixmap(pixmap.scaled(100, 104, Qt.AspectRatioMode.KeepAspectRatio,
                                               Qt.TransformationMode.SmoothTransformation))
