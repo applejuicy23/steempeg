@@ -61,6 +61,10 @@ _WATCH_MS = 50
 _BRACE_GRIP_W = 5.0
 
 
+def _use_linux_tool_overlay() -> bool:
+    return sys.platform.startswith("linux")
+
+
 def _host_clip_rect(widget: QWidget, host: QWidget) -> QRect:
     """Host client bounds in tool-local coordinates, including during a slide."""
     return QRect(widget.mapFromGlobal(host.mapToGlobal(host.rect().topLeft())), host.size())
@@ -265,7 +269,19 @@ class _Grip(QWidget):
         super().__init__(overlay.parentWidget())
         self._overlay = overlay
         self.setObjectName("queueHoverGrip")
-        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
+        if _use_linux_tool_overlay():
+            self.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            self.setWindowFlags(
+                Qt.WindowType.Tool
+                | Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.NoDropShadowWindowHint
+                | Qt.WindowType.WindowDoesNotAcceptFocus
+            )
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        else:
+            self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setAutoFillBackground(False)
         self.setCursor(Qt.CursorShape.SizeHorCursor)
@@ -277,13 +293,15 @@ class _Grip(QWidget):
         self.hide()
 
     def place(self, rect: QRect) -> None:
-        """Place the grip in host coordinates."""
+        """Place the grip in host coordinates (or global tool coords on Linux)."""
         if self._overlay._controller.resize_grip_hidden():
             self.hide()
             return
         if rect.width() < 2 or rect.height() < 2:
             self.hide()
             return
+        if _use_linux_tool_overlay():
+            self.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, False)
         self.setGeometry(rect)
         open_left = not bool(getattr(self._overlay, "_from_left", False))
         body = _brace_body_path(QRectF(self.rect()), open_left=open_left)
@@ -396,7 +414,18 @@ class QueueHoverOverlay(QWidget):
         self._slide_pix: QPixmap | None = None
         self._mask_key: tuple | None = None
         self.setObjectName("queueHoverOverlay")
-        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
+        if _use_linux_tool_overlay():
+            self.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            self.setWindowFlags(
+                Qt.WindowType.Tool
+                | Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.NoDropShadowWindowHint
+                | Qt.WindowType.WindowDoesNotAcceptFocus
+            )
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        else:
+            self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_StaticContents, False)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setAutoFillBackground(False)
@@ -523,16 +552,30 @@ class QueueHoverOverlay(QWidget):
         card_h = max(180, int(span.height()) - inset_y * 2)
         shown = int(round(card_w * self._slide))
         outer = _SHEET_INSET_OUTER
-        ox, oy = span.x(), span.y()
-        if self._from_left:
-            card_x = ox + shown - card_w + outer
+        if _use_linux_tool_overlay():
+            origin = host.mapToGlobal(span.topLeft())
+            ox, oy = origin.x(), origin.y()
+            if self._from_left:
+                card_x = ox + shown - card_w + outer
+                canvas_x = ox + outer
+            else:
+                card_x = ox + int(span.width()) - shown - outer
+                canvas_x = ox + int(span.width()) - card_w - outer
+            overlay_y = oy + inset_y
+            offset = card_x - canvas_x
+            self.setGeometry(canvas_x, overlay_y, card_w, card_h)
+            self._card = QRect(offset, 0, card_w, card_h)
         else:
-            card_x = ox + int(span.width()) - shown - outer
-        overlay_y = oy + inset_y
-        panel_rect = QRect(card_x, overlay_y, card_w, card_h)
-        canvas = panel_rect.intersected(host.rect()).intersected(span)
-        self.setGeometry(canvas)
-        self._card = panel_rect.translated(-canvas.topLeft())
+            ox, oy = span.x(), span.y()
+            if self._from_left:
+                card_x = ox + shown - card_w + outer
+            else:
+                card_x = ox + int(span.width()) - shown - outer
+            overlay_y = oy + inset_y
+            panel_rect = QRect(card_x, overlay_y, card_w, card_h)
+            canvas = panel_rect.intersected(host.rect()).intersected(span)
+            self.setGeometry(canvas)
+            self._card = panel_rect.translated(-canvas.topLeft())
         self._body.setGeometry(self._card)
         grip_h = min(_BULGE_H, max(64, card_h - 48))
         grip_y = max(8, (card_h - grip_h) // 2)
@@ -978,18 +1021,22 @@ class QueueHoverController(QObject):
             except RuntimeError:
                 pass
         self._host = host
-        self._overlay.setParent(host)
-        self._overlay._grip.setParent(host)
+        if _use_linux_tool_overlay():
+            self._overlay.setParent(host, self._overlay.windowFlags())
+            self._overlay._grip.setParent(host, self._overlay._grip.windowFlags())
+        else:
+            self._overlay.setParent(host)
+            self._overlay._grip.setParent(host)
         self._hotspot.setParent(host)
         host.installEventFilter(self)
 
     def _show_overlay(self) -> None:
+        if _use_linux_tool_overlay():
+            self._overlay.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, False)
         self._overlay.show()
         self._raise_overlay()
 
     def _run_slide(self, target: float, *, animated: bool) -> None:
-        if sys.platform.startswith("linux"):
-            animated = False
         anim = self._overlay._anim
         # stop() emits finished(); don't let that unmap the window mid-slide.
         anim.blockSignals(True)
