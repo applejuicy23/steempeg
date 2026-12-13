@@ -359,44 +359,50 @@ class QtTimelinePhase2Tests(unittest.TestCase):
         widget = self._make_timeline(60_000)
         canvas = widget.canvas
         try:
-            # 1) Empty track offers "+ New Trim" enabled -> creates centered segment #1.
+            # 1) Empty track offers "Start new trim" enabled -> starts at clicked ms (Exact).
             menu1, actions1 = canvas.build_track_context_menu(20_000)
             self.assertIn("new_trim", actions1)
             self.assertTrue(actions1["new_trim"].isEnabled())
-            self.assertEqual(actions1["new_trim"].text(), "+ New Trim")
+            self.assertEqual(actions1["new_trim"].text(), "Start new trim")
             menu1.close()
 
             s1 = canvas.add_trim_at(20_000)
             assert s1 is not None
-            self.assertEqual(s1.start_ms, 15_000)
-            self.assertEqual(s1.end_ms, 25_000)
+            self.assertEqual(s1.start_ms, 20_000)
+            self.assertEqual(s1.end_ms, 30_000)
             self.assertEqual(s1.color, PRIMARY_SEGMENT_COLOR)
 
+            # With an existing trim, empty track label becomes "New trim".
+            menu_next, actions_next = canvas.build_track_context_menu(5_000)
+            self.assertEqual(actions_next["new_trim"].text(), "New trim")
+            menu_next.close()
+
             # 2) Inside segment offers "Split here" (valid vs edge) and "Remove Trim".
-            menu_edge, act_edge = canvas.build_track_context_menu(15_200)
+            menu_edge, act_edge = canvas.build_track_context_menu(20_200)
             self.assertIn("split_trim", act_edge)
             self.assertFalse(act_edge["split_trim"][0].isEnabled())
             self.assertIn("remove_trim", act_edge)
             menu_edge.close()
 
-            menu_mid, act_mid = canvas.build_track_context_menu(20_000)
+            menu_mid, act_mid = canvas.build_track_context_menu(25_000)
             self.assertTrue(act_mid["split_trim"][0].isEnabled())
             menu_mid.close()
 
             # Split leaves neighbors unaffected and creates two valid segments.
-            parts = canvas.split_trim_at(s1.id, 20_000)
+            parts = canvas.split_trim_at(s1.id, 25_000)
             self.assertIsNotNone(parts)
             assert parts is not None
             left, right = parts
-            self.assertEqual((left.start_ms, left.end_ms), (15_000, 20_000))
-            self.assertEqual((right.start_ms, right.end_ms), (20_000, 25_000))
+            self.assertEqual((left.start_ms, left.end_ms), (20_000, 25_000))
+            self.assertEqual((right.start_ms, right.end_ms), (25_000, 30_000))
             self.assertTrue(canvas.trim_controller.is_multi_trim)
 
-            # 3) Tiny gap (<500ms) disables "+ New Trim".
-            canvas.trim_controller.add_segment(0, 14_700, clamp=False)
-            menu_tiny, act_tiny = canvas.build_track_context_menu(14_850)
+            # 3) Tiny gap (<500ms) disables "New trim".
+            canvas.trim_controller.add_segment(0, 19_700, clamp=False)
+            menu_tiny, act_tiny = canvas.build_track_context_menu(19_850)
             self.assertIn("new_trim", act_tiny)
             self.assertFalse(act_tiny["new_trim"].isEnabled())
+            self.assertEqual(act_tiny["new_trim"].text(), "New trim (Not enough space)")
             menu_tiny.close()
 
             # 4) Remove all segments cleanly disables Trim Mode.
