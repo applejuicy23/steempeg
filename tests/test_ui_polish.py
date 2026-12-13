@@ -367,6 +367,270 @@ class UiPolishTests(unittest.TestCase):
         finally:
             widget.close()
 
+    def test_square_fit_pixmap_exact_logical_size_at_fractional_dpr(self) -> None:
+        from PySide6.QtGui import QPixmap
+
+        from steempeg.ui.icon_utils import app_logo_pixmap, square_fit_pixmap
+
+        src = QPixmap(200, 200)
+        for dpr in (1.0, 1.1, 1.2, 1.25, 1.5):
+            fitted = square_fit_pixmap(src, 16, dpr=dpr)
+            logical = fitted.width() / max(1.0, float(fitted.devicePixelRatio()))
+            self.assertEqual(logical, 16.0)
+            self.assertGreaterEqual(fitted.devicePixelRatio(), 2.0)
+
+        logo = app_logo_pixmap(16, dpr=1.1)
+        self.assertIsNotNone(logo)
+        self.assertFalse(logo.isNull())
+        self.assertEqual(logo.width() / float(logo.devicePixelRatio()), 16.0)
+
+    def test_pro_badge_and_chrome_buttons_paint_cleanly(self) -> None:
+        from PySide6.QtGui import QIcon, QPixmap
+        from PySide6.QtCore import QSize
+
+        from steempeg.infra.paths import get_resource_path
+        from steempeg.ui.interface_scale import InterfaceScale
+        from steempeg.ui.widgets.chrome_buttons import (
+            CenteredIconChipButton,
+            SmoothTrimButton,
+        )
+        from steempeg.ui.widgets.pro_badge import ProBadge
+
+        for badge_size in ("title", "splash"):
+            badge = ProBadge(size=badge_size)
+            try:
+                pix = badge.grab()
+                self.assertFalse(pix.isNull())
+            finally:
+                badge.close()
+
+        trim_btn = SmoothTrimButton(" Trim")
+        trim_btn.setIcon(QIcon(get_resource_path("trim_icon.png")))
+        trim_btn.setIconSize(QSize(16, 16))
+        trim_btn.setFixedHeight(30)
+        try:
+            scale = InterfaceScale(1.2)
+            for active in (False, True):
+                trim_btn.apply_trim_scale(active, scale)
+                self.assertFalse(trim_btn.grab().isNull())
+            trim_btn.setEnabled(False)
+            self.assertFalse(trim_btn.grab().isNull())
+        finally:
+            trim_btn.close()
+
+        chip = CenteredIconChipButton("#4a9fd8", corner_radius=8.0, border_px=2.0)
+        chip.setFixedSize(28, 28)
+        chip.setIcon(QIcon(get_resource_path("settings.png")))
+        chip.setIconSize(QSize(16, 16))
+        try:
+            pix = QPixmap(chip.size())
+            chip.render(pix)
+            self.assertFalse(pix.isNull())
+        finally:
+            chip.close()
+
+    def test_whats_new_artwork_selection_and_click_toggle(self) -> None:
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+
+        from steempeg.ui.release_communication import WhatsNewDialog
+
+        auto_dlg = WhatsNewDialog("62", "61", "https://example.com/changelog")
+        try:
+            self.assertIsNotNone(auto_dlg._support_artwork)
+            self.assertEqual(auto_dlg._support_artwork.current_artwork, "bughunter_chupi.png")
+        finally:
+            auto_dlg.close()
+
+        manual_dlg = WhatsNewDialog("62", None, "https://example.com/changelog")
+        try:
+            lbl = manual_dlg._support_artwork
+            self.assertIsNotNone(lbl)
+            self.assertEqual(lbl.current_artwork, "bullhorn_chupi.png")
+            pt = QPointF(10.0, 10.0)
+            click = QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                pt,
+                pt,
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            lbl.mousePressEvent(click)
+            self.assertEqual(lbl.current_artwork, "bughunter_chupi.png")
+            lbl.mousePressEvent(click)
+            self.assertEqual(lbl.current_artwork, "bullhorn_chupi.png")
+        finally:
+            manual_dlg.close()
+
+    def test_timeline_clears_ghost_hover_on_window_deactivate(self) -> None:
+        from PySide6.QtCore import QEvent
+
+        from steempeg.ui.player.controls.timeline import TimelineCanvas
+
+        canvas = TimelineCanvas()
+        try:
+            canvas.set_duration(60_000)
+            canvas.is_hovering = True
+            canvas.hover_x = 125.0
+            canvas.eventFilter(canvas, QEvent(QEvent.Type.WindowDeactivate))
+            self.assertFalse(canvas.is_hovering)
+            self.assertEqual(canvas.hover_x, -1.0)
+        finally:
+            canvas.close()
+
+    def test_update_center_major_tag_badge_splits_star_and_title(self) -> None:
+        from steempeg.ui.update_center import _MajorTagBadge
+
+        badge = _MajorTagBadge()
+        try:
+            badge.set_marker_text("★ Multi-Trim and Smart Renderer v2")
+            self.assertFalse(badge.isHidden())
+            self.assertEqual(badge._star_label.text(), "★")
+            self.assertEqual(badge._text_label.text(), "Multi-Trim and Smart Renderer v2")
+
+            badge.set_marker_text(None)
+            self.assertTrue(badge.isHidden())
+        finally:
+            badge.close()
+
+    def test_tinted_pixmap_preserves_supersampled_dpr_and_circle_rim(self) -> None:
+        from PySide6.QtGui import QColor, QPixmap
+
+        from steempeg.ui.icon_assets import tinted_pixmap
+        from steempeg.ui.icon_shape import ICON_SHAPE_CIRCLE, shaped_game_icon_pixmap
+
+        pix = tinted_pixmap("trim_icon.png", "#bda4f0", 14)
+        self.assertFalse(pix.isNull())
+        self.assertEqual(pix.width() / max(1.0, float(pix.devicePixelRatio())), 14.0)
+
+        src = QPixmap(64, 64)
+        src.fill(QColor("#a88bdb"))
+        for dpr in (0.9, 1.2, 1.4):
+            circle = shaped_game_icon_pixmap(src, 22, ICON_SHAPE_CIRCLE, dpr=dpr)
+            self.assertEqual(circle.width() / float(circle.devicePixelRatio()), 22.0)
+            img = circle.toImage()
+            # Outer corner / edge rim must remain transparent (not hard-clipped).
+            self.assertEqual(img.pixelColor(0, 0).alpha(), 0)
+            self.assertEqual(img.pixelColor(img.width() // 2, 0).alpha(), 0)
+            self.assertEqual(img.pixelColor(img.width() // 2, img.height() - 1).alpha(), 0)
+
+    def test_toolbar_buttons_render_history_queue_and_filter_alignment(self) -> None:
+        from PySide6.QtCore import QSize
+        from PySide6.QtGui import QPixmap
+
+        from steempeg.ui.icon_utils import app_logo_pixmap
+        from steempeg.ui.render_queue_history import RenderQueueHistoryDialog
+        from steempeg.ui.render_queue_panel import RenderQueuePanel
+        from steempeg.ui.ui_density import COMFORT
+        from steempeg.ui.widgets.chrome_buttons import (
+            AlignedIconTextButton,
+            CenteredToolbarIconButton,
+        )
+        from steempeg.ui.widgets.filter_pill_button import FilterPillButton
+
+        hist_dlg = RenderQueueHistoryDialog([])
+        try:
+            self.assertGreaterEqual(hist_dlg._btn_clear.height(), 32)
+            self.assertIsInstance(hist_dlg._btn_clear, AlignedIconTextButton)
+            self.assertFalse(hist_dlg._btn_clear.grab().isNull())
+        finally:
+            hist_dlg.close()
+
+        panel = RenderQueuePanel()
+        try:
+            panel.apply_density(COMFORT)
+            self.assertIsInstance(panel._btn_history, CenteredToolbarIconButton)
+            self.assertIsInstance(panel._btn_clear, AlignedIconTextButton)
+            self.assertLessEqual(panel._btn_history.iconSize().width(), 16)
+            self.assertEqual(panel._btn_clear.iconSize(), QSize(14, 14))
+            pix = QPixmap(panel._btn_history.size())
+            panel._btn_history.render(pix)
+            self.assertFalse(pix.isNull())
+        finally:
+            panel.close()
+
+        fpill = FilterPillButton()
+        try:
+            self.assertIsInstance(fpill._btn, CenteredToolbarIconButton)
+            self.assertFalse(fpill._btn.grab().isNull())
+        finally:
+            fpill.close()
+
+        p1 = app_logo_pixmap(16, dpr=1.0)
+        p2 = app_logo_pixmap(16, dpr=1.0)
+        self.assertIsNotNone(p1)
+        self.assertIsNotNone(p2)
+        self.assertEqual(p1.cacheKey(), p2.cacheKey())
+
+    def test_whats_new_github_button_has_aligned_icon_and_video_outline_padding(self) -> None:
+        from PySide6.QtCore import QSize
+        from PySide6.QtWidgets import QPushButton, QSizePolicy
+
+        from steempeg.ui import ui_theme as ut
+        from steempeg.ui.release_communication import WhatsNewDialog
+        from steempeg.ui.update_center import _MajorTagBadge
+
+        dlg = WhatsNewDialog("62", None, "https://example.com/changelog")
+        try:
+            btns = [
+                b for b in dlg.findChildren(QPushButton)
+                if "GitHub Issues" in b.text()
+            ]
+            self.assertEqual(len(btns), 1)
+            self.assertFalse(btns[0].icon().isNull())
+            self.assertEqual(btns[0].iconSize(), QSize(16, 16))
+        finally:
+            dlg.close()
+
+        badge = _MajorTagBadge()
+        try:
+            self.assertEqual(badge.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Expanding)
+        finally:
+            badge.close()
+
+        css = ut.player_video_wrapper_stylesheet(chrome_outline=True)
+        self.assertIn("border-right: 1px solid", css)
+        self.assertIn("padding-right: 1px", css)
+
+    def test_render_history_lazy_scroll_paging_and_site_majors_cache(self) -> None:
+        import tempfile
+        from unittest.mock import patch
+
+        from steempeg.render.queue_history import RenderBatchRecord
+        from steempeg.services import release_catalog as rc
+        from steempeg.ui.render_queue_history import RenderQueueHistoryDialog
+
+        batches = [
+            RenderBatchRecord(
+                id=f"b{i}",
+                started_at="2026-12-13T00:00:00Z",
+                finished_at="2026-12-13T00:01:00Z",
+                cancelled=False,
+                jobs=[],
+            )
+            for i in range(15)
+        ]
+        dlg = RenderQueueHistoryDialog(batches)
+        try:
+            self.assertEqual(dlg._loaded_batch_count, 6)
+            self.assertFalse(dlg._more_label.isHidden())
+            dlg._on_history_scroll(1000)
+            self.assertEqual(dlg._loaded_batch_count, 12)
+            dlg._on_history_scroll(1000)
+            self.assertEqual(dlg._loaded_batch_count, 15)
+            self.assertTrue(dlg._more_label.isHidden())
+        finally:
+            dlg.close()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_file = os.path.join(tmpdir, "site_majors.json")
+            with patch.object(rc, "_site_majors_cache_path", return_value=cache_file):
+                sample = {"62.0": ("Multi-Trim and Smart Renderer v2", "Details")}
+                rc.save_site_majors_cache(sample)
+                loaded = rc.load_site_majors_cache()
+                self.assertEqual(loaded, sample)
+
 
 if __name__ == "__main__":
     unittest.main()
