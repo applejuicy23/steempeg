@@ -487,7 +487,9 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         divider.setFixedSize(1, 16)
         divider.setStyleSheet("background: rgba(255, 255, 255, 55); border: none;")
         actions.addWidget(divider, 0, Qt.AlignmentFlag.AlignVCenter)
-        gear = QPushButton()
+        from steempeg.ui.widgets.chrome_buttons import CenteredIconChipButton
+
+        gear = CenteredIconChipButton("#4a9fd8", corner_radius=7.0, border_px=2.0)
         chip = int(COMFORT.header_chip)
         glyph = int(COMFORT.header_chip_icon)
         gear.setFixedSize(chip, chip)
@@ -496,11 +498,6 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         gear.setToolTip("Preview quality · Does not affect export")
         gear.setAccessibleName("Preview quality")
         gear.setCursor(Qt.CursorShape.PointingHandCursor)
-        gear.setStyleSheet(
-            "QPushButton { background: rgba(74, 159, 216, 46); border: 2px solid #4a9fd8;"
-            " border-radius: 7px; padding: 0; }"
-            "QPushButton:hover { background: rgba(74, 159, 216, 82); }"
-        )
         gear.clicked.connect(self._show_preview_quality_menu)
         self.btn_preview_settings = gear
         actions.addWidget(gear)
@@ -671,12 +668,14 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_delete.clicked.connect(self.delete_clip)
         right_lay.addWidget(btn_delete)
-        self._btn_trim = QPushButton(" Trim")
+        from steempeg.ui.widgets.chrome_buttons import SmoothTrimButton
+
+        self._btn_trim = SmoothTrimButton(" Trim")
         self._btn_trim.setIcon(QIcon(get_resource_path("trim_icon.png")))
         self._btn_trim.setFixedHeight(30)
         self._btn_trim.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_trim.setToolTip("Pick the part to export")
-        self._btn_trim.setStyleSheet(tok.STYLE_TRIM_BUTTON)
+        self._btn_trim.set_trim_active(False)
         self._btn_trim.clicked.connect(self.toggle_trim)
         right_lay.addWidget(self._btn_trim)
         split = QHBoxLayout()
@@ -736,7 +735,12 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         self._btn_trim.setFixedHeight(scale.pixels(30))
         icon = scale.pixels(16)
         self._btn_trim.setIconSize(QSize(icon, icon))
-        self._btn_trim.setStyleSheet(tok.scaled_trim_button_style(active, scale, QApplication.font()))
+        if hasattr(self._btn_trim, "apply_trim_scale"):
+            self._btn_trim.apply_trim_scale(active, scale, QApplication.font())
+        else:
+            self._btn_trim.setStyleSheet(
+                tok.scaled_trim_button_style(active, scale, QApplication.font())
+            )
 
     def _build_result_strip(self) -> QFrame:
         """Hidden strip that appears after an Express render finishes."""

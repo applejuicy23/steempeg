@@ -1315,6 +1315,7 @@ def apply_player_header_density(app, dense: UiDensity | None = None) -> None:
             )
         )
 
+    from steempeg.ui.design_tokens import with_tooltip_style
     from steempeg.ui.icon_assets import close_clip_icon, preview_settings_icon
 
     chip_qss_tail = (
@@ -1325,29 +1326,51 @@ def apply_player_header_density(app, dense: UiDensity | None = None) -> None:
         preview.setFixedSize(px(chip), px(chip))
         preview.setIcon(preview_settings_icon(px(chip_icon)))
         preview.setIconSize(QSize(px(chip_icon), px(chip_icon)))
-        preview.setStyleSheet(
-            "QPushButton {"
-            "background-color: rgba(74, 159, 216, 0.18); color: #4a9fd8;"
-            "border: 2px solid #4a9fd8;"
-            + chip_qss_tail
-            + "}"
-            "QPushButton:hover { background-color: rgba(74, 159, 216, 0.32); }"
-            "QPushButton:pressed { background-color: rgba(74, 159, 216, 0.45); }"
-        )
+        if hasattr(preview, "set_chip_metrics"):
+            preview.set_chip_metrics(
+                corner_radius=float(px(8)),
+                border_px=float(max(1, px(2))),
+            )
+            preview.setStyleSheet(
+                with_tooltip_style(
+                    "QPushButton { background: transparent; border: none; padding: 0px; }"
+                )
+            )
+        else:
+            preview.setStyleSheet(
+                "QPushButton {"
+                "background-color: rgba(74, 159, 216, 0.18); color: #4a9fd8;"
+                "border: 2px solid #4a9fd8;"
+                + chip_qss_tail
+                + "}"
+                "QPushButton:hover { background-color: rgba(74, 159, 216, 0.32); }"
+                "QPushButton:pressed { background-color: rgba(74, 159, 216, 0.45); }"
+            )
     close_btn = getattr(app, "btn_close_clip", None)
     if _widget_alive(close_btn):
         close_btn.setFixedSize(px(chip), px(chip))
         close_btn.setIcon(close_clip_icon(px(chip_icon)))
         close_btn.setIconSize(QSize(px(chip_icon), px(chip_icon)))
-        close_btn.setStyleSheet(
-            "QPushButton {"
-            "background-color: rgba(224, 85, 85, 0.18); color: #e05555;"
-            "border: 2px solid #e05555;"
-            + chip_qss_tail
-            + "}"
-            "QPushButton:hover { background-color: rgba(224, 85, 85, 0.32); }"
-            "QPushButton:pressed { background-color: rgba(224, 85, 85, 0.45); }"
-        )
+        if hasattr(close_btn, "set_chip_metrics"):
+            close_btn.set_chip_metrics(
+                corner_radius=float(px(8)),
+                border_px=float(max(1, px(2))),
+            )
+            close_btn.setStyleSheet(
+                with_tooltip_style(
+                    "QPushButton { background: transparent; border: none; padding: 0px; }"
+                )
+            )
+        else:
+            close_btn.setStyleSheet(
+                "QPushButton {"
+                "background-color: rgba(224, 85, 85, 0.18); color: #e05555;"
+                "border: 2px solid #e05555;"
+                + chip_qss_tail
+                + "}"
+                "QPushButton:hover { background-color: rgba(224, 85, 85, 0.32); }"
+                "QPushButton:pressed { background-color: rgba(224, 85, 85, 0.45); }"
+            )
 
     divider = getattr(app, "player_header_divider", None)
     if _widget_alive(divider):

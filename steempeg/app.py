@@ -2294,41 +2294,27 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             "font-family: " + tok.FONT_APP + ";"
         )
 
-        self.btn_preview_settings = QPushButton()
+        from steempeg.ui.widgets.chrome_buttons import CenteredIconChipButton
+
+        self.btn_preview_settings = CenteredIconChipButton(
+            "#4a9fd8", corner_radius=8.0, border_px=2.0
+        )
         self.btn_preview_settings.setFixedSize(_HEADER_ACTION_CHIP, _HEADER_ACTION_CHIP)
         self.btn_preview_settings.setIcon(preview_settings_icon(_HEADER_ACTION_ICON))
         self.btn_preview_settings.setIconSize(QSize(_HEADER_ACTION_ICON, _HEADER_ACTION_ICON))
         self.btn_preview_settings.setCursor(Qt.PointingHandCursor)
         self.btn_preview_settings.setToolTip("Preview quality")
-        self.btn_preview_settings.setStyleSheet(
-            "QPushButton {"
-            "background-color: rgba(74, 159, 216, 0.18);"
-            "color: #4a9fd8;"
-            "border: 2px solid #4a9fd8;"
-            + _HEADER_CHIP +
-            "}"
-            "QPushButton:hover { background-color: rgba(74, 159, 216, 0.32); }"
-            "QPushButton:pressed { background-color: rgba(74, 159, 216, 0.45); }"
-        )
         self.btn_preview_settings.clicked.connect(self.show_preview_quality_menu)
         actions_row.addWidget(self.btn_preview_settings)
 
-        self.btn_close_clip = QPushButton()
+        self.btn_close_clip = CenteredIconChipButton(
+            "#e05555", corner_radius=8.0, border_px=2.0
+        )
         self.btn_close_clip.setFixedSize(_HEADER_ACTION_CHIP, _HEADER_ACTION_CHIP)
         self.btn_close_clip.setIcon(close_clip_icon(_HEADER_ACTION_ICON))
         self.btn_close_clip.setIconSize(QSize(_HEADER_ACTION_ICON, _HEADER_ACTION_ICON))
         self.btn_close_clip.setCursor(Qt.PointingHandCursor)
         self.btn_close_clip.setToolTip("Close clip")
-        self.btn_close_clip.setStyleSheet(
-            "QPushButton {"
-            "background-color: rgba(224, 85, 85, 0.18);"
-            "color: #e05555;"
-            "border: 2px solid #e05555;"
-            + _HEADER_CHIP +
-            "}"
-            "QPushButton:hover { background-color: rgba(224, 85, 85, 0.32); }"
-            "QPushButton:pressed { background-color: rgba(224, 85, 85, 0.45); }"
-        )
         self.btn_close_clip.clicked.connect(self.close_current_clip)
         actions_row.addWidget(self.btn_close_clip)
         self.player_header_actions.hide()
@@ -2493,15 +2479,14 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
                 from PySide6.QtWidgets import QPushButton
 
+                from steempeg.ui.widgets.chrome_buttons import SmoothTrimButton
+
                 # --- TRIM BUTTON (DUAL PURPOSE) ---
-                self.btn_trim = QPushButton()
+                self.btn_trim = SmoothTrimButton()
                 self.btn_trim.setParent(self.player_footer_frame)
                 self.btn_trim.setFixedHeight(30)
                 self.btn_trim.setCursor(Qt.PointingHandCursor)
-                
-                # Dark fill + bright gold border (same language as portable Render).
-                from steempeg.ui.design_tokens import STYLE_TRIM_BUTTON
-                self.btn_trim.setStyleSheet(STYLE_TRIM_BUTTON)
+                self.btn_trim.set_trim_active(False)
                 
                 # Try to load custom scissors icon
                 trim_icon_path = get_resource_path("trim_icon.png")
@@ -4638,9 +4623,13 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 cancel = bool(tl is not None and getattr(tl, "is_trim_mode", False))
                 if not cancel:
                     cancel = "cancel" in (btn_trim.text() or "").strip().lower()
-                btn_trim.setStyleSheet(
-                    STYLE_TRIM_CANCEL_BUTTON if cancel else STYLE_TRIM_BUTTON
-                )
+                if hasattr(btn_trim, "set_trim_active"):
+                    btn_trim.set_trim_active(cancel)
+                    reattach_tooltip_style(btn_trim)
+                else:
+                    btn_trim.setStyleSheet(
+                        STYLE_TRIM_CANCEL_BUTTON if cancel else STYLE_TRIM_BUTTON
+                    )
             except RuntimeError:
                 pass
 
@@ -4662,7 +4651,12 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         if not self.btn_trim.icon().isNull():
             icon = scale.pixels(16)
             self.btn_trim.setIconSize(QSize(icon, icon))
-        self.btn_trim.setStyleSheet(tok.scaled_trim_button_style(active, scale, QApplication.font()))
+        if hasattr(self.btn_trim, "apply_trim_scale"):
+            self.btn_trim.apply_trim_scale(active, scale, QApplication.font())
+        else:
+            self.btn_trim.setStyleSheet(
+                tok.scaled_trim_button_style(active, scale, QApplication.font())
+            )
         feedback = getattr(self.btn_trim, "_press_feedback_filter", None)
         if feedback is not None:
             feedback.sync_rest()
