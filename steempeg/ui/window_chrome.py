@@ -659,7 +659,11 @@ class _ReleaseNoticeBell(QPushButton):
         painter.translate(center)
         painter.rotate(float(self._tilt.currentValue()))
         side = self._icon_px
-        self._bell_icon.paint(painter, QRect(-side // 2, -side // 2, side, side))
+        sample_dpr = max(2.0, float(self.devicePixelRatioF() or 1.0))
+        pixmap = self._bell_icon.pixmap(QSize(side, side), sample_dpr)
+        if not pixmap.isNull():
+            target = QRectF(-side / 2.0, -side / 2.0, float(side), float(side))
+            painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
         painter.restore()
         if self._unread:
             background = QColor(self.parentWidget()._bar_bg)

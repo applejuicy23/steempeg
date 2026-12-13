@@ -154,7 +154,7 @@ def stroke_svg_icon(filename: str, color: str, size: int = _RAIL_ICON_PX) -> QIc
         return icon
     # Paint into physical pixels, then mark the ratio. Setting the ratio
     # first makes the renderer draw past the logical box and clip the glyph.
-    dpr = 2
+    dpr = 3
     pix = QPixmap(size * dpr, size * dpr)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)

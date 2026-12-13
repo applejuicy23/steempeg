@@ -1,8 +1,8 @@
 """Steempeg PRO brand chip for the title bar, splash and dialogs."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, QSize
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRectF, Qt, QSize
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from steempeg.ui.pro_appearance import (
@@ -77,4 +77,8 @@ class ProBadge(QWidget):
         is_red = fill.hsvSaturationF() >= 0.35 and (0 <= hue <= 15 or hue >= 345)
         p.setPen(QColor(Qt.GlobalColor.white) if is_red else contrast_ink(fill))
         p.setFont(self._font)
-        p.drawText(self.rect(), int(Qt.AlignmentFlag.AlignCenter), "PRO")
+        fm = QFontMetricsF(self._font)
+        tb = fm.tightBoundingRect("PRO")
+        text_x = r.center().x() - tb.center().x()
+        baseline_y = r.center().y() - (tb.top() + tb.bottom()) / 2.0
+        p.drawText(QPointF(text_x, baseline_y), "PRO")
