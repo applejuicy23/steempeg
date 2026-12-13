@@ -16,6 +16,7 @@ import time
 import PySide6.QtWidgets as qtw
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QPoint,
     QPointF,
     QPropertyAnimation,
@@ -599,6 +600,7 @@ class TimelineCanvas(QWidget):
 
         # Strip + ruler from Settings S/M/L (Large = class defaults above; track stays).
         self.apply_strip_metrics(metrics_for_current())
+        self._install_hover_deactivate_guard()
         
         # We use your get_resource_path function so that the icons are always found!
         self.icon_paths = {
@@ -1341,6 +1343,51 @@ class TimelineCanvas(QWidget):
             self.sniper_timer.stop()
         if hasattr(self, "preview_widget"):
             self.preview_widget.hide()
+
+    def _install_hover_deactivate_guard(self) -> None:
+        """Clear frozen hover ghost playhead if focus leaves to Start menu / another app."""
+        app = QGuiApplication.instance()
+        if app is None:
+            return
+        app.installEventFilter(self)
+
+        def _on_state(state) -> None:
+            if state != Qt.ApplicationState.ApplicationActive:
+                self._clear_hover_on_deactivate()
+
+        app.applicationStateChanged.connect(_on_state)
+
+        def _disconnect() -> None:
+            try:
+                app.applicationStateChanged.disconnect(_on_state)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                app.removeEventFilter(self)
+            except (RuntimeError, TypeError):
+                pass
+
+        self.destroyed.connect(_disconnect)
+
+    def _clear_hover_on_deactivate(self) -> None:
+        try:
+            if getattr(self, "_context_menu_open", False):
+                return
+            if (
+                getattr(self, "is_hovering", False)
+                or float(getattr(self, "hover_x", -1.0)) >= 0.0
+                or getattr(self, "hovered_marker", None) is not None
+            ):
+                self.dismiss_hover_tools()
+        except RuntimeError:
+            pass
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        if event is not None and event.type() == QEvent.Type.WindowDeactivate:
+            win = self.window()
+            if obj is win or obj is self:
+                self._clear_hover_on_deactivate()
+        return super().eventFilter(obj, event)
 
     def dismiss_hover_tools(self) -> None:
         """Hide timeline Tool tips (preview + marker chip).
@@ -2424,9 +2471,7 @@ class TimelineCanvas(QWidget):
                     )
                 else:
                     painter.setPen(conn_pen)
-                painter.drawLine(
-                    int(m_x), int(base_bottom), int(m_x), int(track_y)
-                )
+                painter.drawLine(QPointF(m_x, base_bottom), QPointF(m_x, track_y))
 
             _paint_timeline_marker_pixmap(
                 painter,
@@ -3506,9 +3551,15 @@ class TimelineCanvas(QWidget):
         if hasattr(self, "text_tooltip"):
             self.text_tooltip.hide()
         # Native mpv / floating Tool chrome can synthesize Leave while the cursor
-        # is still on the strip (common in Portable theatre). Keep hover state;
-        # the next mouseMove restores the preview if needed.
-        if self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+        # is still on the strip (common in Portable theatre). Only keep hover if
+        # our own window is still active and topmost at the cursor (Start menu /
+        # another window overlapping the strip must dismiss the ghost playhead).
+        global_pos = QCursor.pos()
+        win = self.window()
+        win_active = win is not None and win.isActiveWindow()
+        top = QApplication.topLevelAt(global_pos)
+        same_top = top is None or top is win or (win is not None and win.isAncestorOf(top))
+        if win_active and same_top and self.rect().contains(self.mapFromGlobal(global_pos)):
             super().leaveEvent(event)
             return
         self.is_hovering = False
