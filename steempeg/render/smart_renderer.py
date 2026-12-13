@@ -1058,23 +1058,11 @@ def export_original_trimmed(
                 check_cancelled=check_cancelled,
             )
 
-        has_hw_enc = (
-            _resolve_hardware_encoder("h264", preferred_encoder) is not None
-            or _resolve_hardware_encoder("hevc", preferred_encoder) is not None
-        )
-        workers = max(1, min(2, len(seg_jobs))) if has_hw_enc else 1
         try:
-            if workers == 1:
-                for item in seg_jobs:
-                    res = _do_cut(item)
-                    seg_results[res.index] = res
-            else:
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    futures = [pool.submit(_do_cut, item) for item in seg_jobs]
-                    for fut in as_completed(futures):
-                        check_cancelled()
-                        res = fut.result()
-                        seg_results[res.index] = res
+            for item in seg_jobs:
+                check_cancelled()
+                res = _do_cut(item)
+                seg_results[res.index] = res
         except OriginalExportError:
             raise
         except Exception as exc:

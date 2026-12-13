@@ -159,6 +159,83 @@ class SmartRendererPerfTest(unittest.TestCase):
             [(101, "resume"), (101, "suspend"), (102, "resume"), (102, "suspend")],
         )
 
+    def test_export_original_trimmed_runs_sequentially_on_caller_thread(self) -> None:
+        import threading
+        from unittest.mock import patch
+
+        from steempeg.render import smart_renderer as sr
+        from steempeg.render.original_cut import SegmentCutResult
+
+        caller_tid = threading.get_ident()
+        seen_cut_tids: list[int] = []
+        seen_progress_tids: list[int] = []
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            ffmpeg_bin = root / "ffmpeg"
+            ffprobe_bin = root / "ffprobe"
+            ffmpeg_bin.write_text("", encoding="utf-8")
+            ffprobe_bin.write_text("", encoding="utf-8")
+            src = root / "clip.mp4"
+            src.write_bytes(b"mp4")
+            out = root / "out.mp4"
+
+            def fake_cut(**kwargs):
+                seen_cut_tids.append(threading.get_ident())
+                idx = int(kwargs["index"])
+                part = Path(kwargs["work"]) / f"part_{idx}.ts"
+                part.write_bytes(b"ts")
+                cb = kwargs.get("on_progress")
+                if cb is not None:
+                    cb(0.5)
+                    cb(1.0)
+                return SegmentCutResult(
+                    index=idx,
+                    part_path=part,
+                    mode="copied",
+                    copied_frames=60,
+                    edge_frames=0,
+                    repaired_frames=0,
+                    damaged_gops=0,
+                    repaired_intervals=[],
+                    part_probe={"packets": 60, "v_dur": 1.0, "codec_tag": "hev1"},
+                )
+
+            def fake_run(argv, *, env=None, on_frame=None, on_progress=None):
+                cmd = [str(x) for x in argv]
+                Path(cmd[-1]).write_bytes(b"joined")
+                return ""
+
+            def record_progress(_msg: str) -> None:
+                seen_progress_tids.append(threading.get_ident())
+
+            with (
+                patch.object(sr, "_resolve_executable", side_effect=lambda p: str(p)),
+                patch.object(sr, "slice_ranges_for_mpds", return_value=[(str(src), [(0.0, 1.0), (2.0, 3.0), (4.0, 5.0)])]),
+                patch.object(sr, "_probe_original_source", return_value=({"codec_name": "hevc", "start_time": "0", "_format_start_time": "0"}, None, 10.0)),
+                patch.object(sr, "cut_original_segment", side_effect=fake_cut),
+                patch.object(sr, "validate_parts_for_stream_copy", return_value=(True, "", "hev1")),
+                patch.object(sr, "verify_multi_trim_output", return_value={"packets": 180, "v_dur": 3.0, "av_diff_ms": 0.0, "seams_checked": 2}),
+            ):
+                sr.export_original_trimmed(
+                    [str(src)],
+                    str(out),
+                    str(ffmpeg_bin),
+                    [(0.0, 1.0), (2.0, 3.0), (4.0, 5.0)],
+                    repair_damage=True,
+                    mute_audio=True,
+                    audio_format="AAC",
+                    audio_bitrate="192k",
+                    preferred_encoder="hevc_nvenc",
+                    run=fake_run,
+                    progress=record_progress,
+                    check_cancelled=lambda: None,
+                )
+
+        self.assertEqual(seen_cut_tids, [caller_tid, caller_tid, caller_tid])
+        self.assertTrue(seen_progress_tids)
+        self.assertEqual(set(seen_progress_tids), {caller_tid})
+
 
 if __name__ == "__main__":
     unittest.main()
