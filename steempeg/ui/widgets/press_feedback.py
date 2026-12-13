@@ -288,8 +288,12 @@ class PressFeedbackFilter(QObject):
             return self._paint_icon() if self.mode == "icon" else self._paint_chip()
         if et == QEvent.Type.Leave and (self._pressed or self._scale < 0.99):
             self._on_released()
-        elif et == QEvent.Type.Hide or (et == QEvent.Type.EnabledChange and not self._btn.isEnabled()):
-            self._anim.stop()
-            self._pressed = False
-            self._apply_scale(1.0)
+        elif et in (QEvent.Type.Hide, QEvent.Type.EnabledChange):
+            if et == QEvent.Type.Hide or not self._btn.isEnabled():
+                self._anim.stop()
+                self._pressed = False
+                self._apply_scale(1.0)
+            parent = self._btn.parentWidget()
+            if parent is not None:
+                parent.update(self._btn.geometry().adjusted(-2, -2, 2, 2))
         return False

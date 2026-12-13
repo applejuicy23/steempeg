@@ -1294,6 +1294,9 @@ class RenderMixin:
         frame = getattr(self.ui, "frame_status", None)
         if frame is not None:
             frame.update()
+        dash = getattr(self, "render_dashboard", None)
+        if dash is not None:
+            dash.update()
 
     def _refresh_status_render_pulse(self) -> None:
         dot = self._status_dot_widget()
@@ -3456,6 +3459,7 @@ class RenderMixin:
                 enabled = bool(self._resolve_export_clip_path())
             self.ui.btn_start.setEnabled(enabled)
         self._update_start_button_label()
+        self._repaint_render_status_frame()
         if getattr(self, "_portable_shell", False):
             from steempeg.ui.portable import sync_portable_render_button
 
