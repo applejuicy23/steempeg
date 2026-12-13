@@ -593,6 +593,7 @@ def tinted_pixmap(name: str, color: str | QColor, size: int = 16, *, dpr: float 
     if src.isNull():
         return QPixmap()
     scaled = square_fit_pixmap(src, size, dpr=dpr)
+    out_dpr = max(float(scaled.devicePixelRatio()), 1.0)
     scaled.setDevicePixelRatio(1.0)
     if isinstance(color, str):
         color = QColor(color)
@@ -605,12 +606,12 @@ def tinted_pixmap(name: str, color: str | QColor, size: int = 16, *, dpr: float 
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
     painter.fillRect(out.rect(), color)
     painter.end()
-    out.setDevicePixelRatio(dpr)
+    out.setDevicePixelRatio(out_dpr)
     return out
 
 
 def tinted_icon(name: str, color: str | QColor, size: int = 16) -> QIcon:
-    return _icon_from_pixmap(tinted_pixmap(name, color, size))
+    return _multires_icon(lambda dpr: tinted_pixmap(name, color, size, dpr=dpr))
 
 
 def close_clip_icon(size: int = 16) -> QIcon:

@@ -1,6 +1,7 @@
 """HiDPI-aware pixmaps/icons from bundled Steempeg logo assets."""
 from __future__ import annotations
 
+import math
 import os
 import sys
 
@@ -9,6 +10,10 @@ from PySide6.QtGui import QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy
 
 from steempeg.ui.pro_appearance import themed_asset_path
+
+_LOGO_MASTER_MAX_PX = 256
+_LOGO_MASTER_CACHE: dict[str, QPixmap] = {}
+_LOGO_SCALED_CACHE: dict[tuple[str, int, int], QPixmap] = {}
 
 
 def app_window_icon() -> QIcon:
@@ -87,13 +92,17 @@ def square_fit_pixmap(
     size = max(1, int(logical_size))
     if dpr is None:
         dpr = _primary_device_pixel_ratio()
-    dpr = float(dpr) if dpr and dpr > 0 else 1.0
-    phys = max(1, int(round(size * dpr)))
+    eff_dpr = float(dpr) if dpr and dpr > 0 else 1.0
+    # Use an integer supersampling ratio >= 2x so `phys / buf_dpr == size`
+    # exactly even at fractional scales (e.g. 110% / 120% Qt Live), preventing
+    # 16.36px rounding overflow that clipped 1px inside a 16x16 QLabel.
+    buf_dpr = max(2, int(math.ceil(eff_dpr)))
+    phys = size * buf_dpr
 
     out = QPixmap(phys, phys)
     out.fill(Qt.GlobalColor.transparent)
     if source is None or source.isNull():
-        out.setDevicePixelRatio(dpr)
+        out.setDevicePixelRatio(float(buf_dpr))
         return out
 
     # Treat the buffer as raw device pixels regardless of source DPR metadata.
@@ -106,7 +115,7 @@ def square_fit_pixmap(
         Qt.TransformationMode.SmoothTransformation,
     )
     if scaled.isNull():
-        out.setDevicePixelRatio(dpr)
+        out.setDevicePixelRatio(float(buf_dpr))
         return out
 
     painter = QPainter(out)
@@ -115,7 +124,7 @@ def square_fit_pixmap(
     y = (phys - scaled.height()) // 2
     painter.drawPixmap(x, y, scaled)
     painter.end()
-    out.setDevicePixelRatio(dpr)
+    out.setDevicePixelRatio(float(buf_dpr))
     return out
 
 
@@ -149,24 +158,44 @@ def app_logo_pixmap(size_px: int, *, dpr: float | None = None) -> QPixmap | None
         return None
     if dpr is None:
         dpr = _primary_device_pixel_ratio()
-    dpr = float(dpr) if dpr and dpr > 0 else 1.0
-    phys = max(1, int(round(size_px * dpr)))
+    eff_dpr = float(dpr) if dpr and dpr > 0 else 1.0
+    buf_dpr = max(2, int(math.ceil(eff_dpr)))
+    phys = max(1, int(round(size_px * max(2.0, eff_dpr))))
 
-    source = QPixmap()
-    icon = app_window_icon()
-    if not icon.isNull():
-        # Request device pixels; square_fit_pixmap owns the final DPR metadata.
-        candidate = icon.pixmap(phys, phys)
-        if not candidate.isNull():
-            candidate.setDevicePixelRatio(1.0)
-            source = candidate
+    # Prefer the high-res PNG master so small 16x16 windows .ico frames cannot clip or blur.
+    png_path = themed_asset_path("logo.png")
+    cache_key = (png_path, int(size_px), buf_dpr)
+    cached_scaled = _LOGO_SCALED_CACHE.get(cache_key)
+    if cached_scaled is not None:
+        return QPixmap(cached_scaled)
 
-    if source.isNull():
-        png_path = themed_asset_path("logo.png")
-        if not os.path.isfile(png_path):
-            return None
-        source = QPixmap(png_path)
-        if source.isNull():
-            return None
+    source = _LOGO_MASTER_CACHE.get(png_path)
+    if source is None and os.path.isfile(png_path):
+        raw = QPixmap(png_path)
+        if not raw.isNull():
+            if max(raw.width(), raw.height()) > _LOGO_MASTER_MAX_PX:
+                raw = raw.scaled(
+                    _LOGO_MASTER_MAX_PX,
+                    _LOGO_MASTER_MAX_PX,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            _LOGO_MASTER_CACHE[png_path] = raw
+            source = raw
 
-    return square_fit_pixmap(source, size_px, dpr=dpr)
+    if source is None or source.isNull():
+        icon = app_window_icon()
+        if not icon.isNull():
+            candidate = icon.pixmap(phys, phys)
+            if not candidate.isNull():
+                candidate.setDevicePixelRatio(1.0)
+                source = candidate
+
+    if source is None or source.isNull():
+        return None
+
+    fitted = square_fit_pixmap(source, size_px, dpr=eff_dpr)
+    if png_path and not fitted.isNull():
+        _LOGO_SCALED_CACHE[cache_key] = fitted
+        return QPixmap(fitted)
+    return fitted

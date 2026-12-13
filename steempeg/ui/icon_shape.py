@@ -8,7 +8,9 @@ Three modes from the v42 Settings Visual tab:
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+import math
+
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPixmap
 from steempeg.ui.icon_utils import primary_device_pixel_ratio
 
@@ -76,12 +78,14 @@ def shaped_game_icon_pixmap(
     Always square — callers must place it in a square ``QLabel`` (see
     ``icon_utils.apply_square_icon``). Cover-crop keeps aspect; never stretch.
     """
-    dpr = max(2.0, primary_device_pixel_ratio()) if dpr is None else dpr
-    edge = max(1, round(size * dpr))
+    raw_dpr = max(2.0, primary_device_pixel_ratio()) if dpr is None else float(dpr)
+    eff_dpr = raw_dpr if raw_dpr > 0 else 2.0
+    buf_dpr = max(2, int(math.ceil(eff_dpr)))
+    edge = max(1, int(size) * buf_dpr)
     if source is None or source.isNull() or size <= 0:
         out = QPixmap(edge, edge)
         out.fill(Qt.GlobalColor.transparent)
-        out.setDevicePixelRatio(dpr)
+        out.setDevicePixelRatio(float(buf_dpr))
         return out
 
     mode = normalize_icon_shape(shape if shape is not None else _current_shape)
@@ -100,7 +104,7 @@ def shaped_game_icon_pixmap(
 
     if mode == ICON_SHAPE_SQUARE:
         if cropped.width() == edge and cropped.height() == edge:
-            cropped.setDevicePixelRatio(dpr)
+            cropped.setDevicePixelRatio(float(buf_dpr))
             return cropped
         square = QPixmap(edge, edge)
         square.fill(Qt.GlobalColor.transparent)
@@ -108,7 +112,7 @@ def shaped_game_icon_pixmap(
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         p.drawPixmap(0, 0, cropped)
         p.end()
-        square.setDevicePixelRatio(dpr)
+        square.setDevicePixelRatio(float(buf_dpr))
         return square
 
     result = QPixmap(edge, edge)
@@ -118,14 +122,19 @@ def shaped_game_icon_pixmap(
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     clip = QPainterPath()
     if mode == ICON_SHAPE_CIRCLE:
-        clip.addEllipse(0, 0, float(edge), float(edge))
+        inset = 0.5 * float(buf_dpr)
+        inner = max(1.0, float(edge) - 2.0 * inset)
+        target = QRectF(inset, inset, inner, inner)
+        clip.addEllipse(target)
+        painter.setClipPath(clip)
+        painter.drawPixmap(target, cropped, QRectF(cropped.rect()))
     else:
         r = soft_corner_radius(edge)
         clip.addRoundedRect(0, 0, float(edge), float(edge), r, r)
-    painter.setClipPath(clip)
-    painter.drawPixmap(0, 0, cropped)
+        painter.setClipPath(clip)
+        painter.drawPixmap(0, 0, cropped)
     painter.end()
-    result.setDevicePixelRatio(dpr)
+    result.setDevicePixelRatio(float(buf_dpr))
     return result
 
 
