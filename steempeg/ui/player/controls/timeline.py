@@ -1877,8 +1877,24 @@ class TimelineCanvas(QWidget):
 
     def _clamp_playhead(self, ms):
         bounds = self.repeat_bounds
-        start, end = bounds or (0.0, float(self.duration_ms))
-        return max(start, min(float(ms), end))
+        if bounds:
+            start, end = bounds
+            return max(start, min(float(ms), end))
+        val = max(0.0, min(float(ms), float(self.duration_ms)))
+        if self.repeat_enabled and self.is_trim_mode and self.trim_controller.segments:
+            segs = self.trim_controller.segments
+            if val <= segs[0].start_ms:
+                return float(segs[0].start_ms)
+            if val >= segs[-1].end_ms:
+                return float(segs[-1].end_ms)
+            for i, seg in enumerate(segs):
+                if seg.start_ms <= val <= seg.end_ms:
+                    return val
+                if i + 1 < len(segs) and seg.end_ms < val < segs[i + 1].start_ms:
+                    if val >= float(self.visual_ms):
+                        return float(segs[i + 1].start_ms)
+                    return float(seg.end_ms)
+        return val
 
     def _begin_seek_hold(self, target_ms: float, timeout_s: float = 1.5) -> None:
         """Hold wall-clock extrapolation until mpv finishes seeking and advances frames."""
@@ -1993,11 +2009,44 @@ class TimelineCanvas(QWidget):
             else:
                 self.target_ms = visual
 
+    @staticmethod
+    def _marker_jump_offset_ms() -> int:
+        try:
+            from steempeg.ui.settings_prefs import current_marker_jump_offset_ms
+
+            return max(0, int(current_marker_jump_offset_ms()))
+        except Exception:
+            return 2000
+
+    @staticmethod
+    def _trim_lead_in_ms() -> int:
+        try:
+            from steempeg.ui.settings_prefs import current_trim_start_offset_ms
+
+            return max(0, int(current_trim_start_offset_ms()))
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _trim_button_lead_in_ms() -> int:
+        try:
+            from steempeg.ui.settings_prefs import current_trim_button_offset_ms
+
+            return max(0, int(current_trim_button_offset_ms()))
+        except Exception:
+            return 0
+
+    def _new_trim_menu_label(self, *, can_add: bool) -> str:
+        has_trims = bool(self.is_trim_mode and self.trim_controller.segments)
+        base = "New trim" if has_trims else "Start new trim"
+        return base if can_add else f"{base} (Not enough space)"
+
     def enable_trim_mode(self):
         if self.duration_ms <= 0:
             return
         self._clear_legacy_trim_staging()
-        self.trim_controller.enable_default(self.visual_ms)
+        anchor = max(0.0, float(self.visual_ms) - self._trim_button_lead_in_ms())
+        self.trim_controller.enable_default(anchor)
         self.update()
 
     def disable_trim_mode(
@@ -2549,7 +2598,9 @@ class TimelineCanvas(QWidget):
                     self.update()
                     return
                 if jump_ok:
-                    jump_time = max(0, int(marker.get("time_ms") or 0) - 2000)
+                    jump_time = max(
+                        0, int(marker.get("time_ms") or 0) - self._marker_jump_offset_ms()
+                    )
                     self.force_jump(jump_time)
                     return
 
@@ -2688,6 +2739,20 @@ class TimelineCanvas(QWidget):
             menu.addSeparator()
             
         action_trim = menu.addAction("✂️ Set Trim Start Here")
+        action_new_trim = None
+        if self.multi_trim_enabled and not getattr(self, "light_screenshot_marks", False):
+            from steempeg.ui.icon_assets import tinted_pixmap
+
+            marker_ms = float(marker.get("time_ms") or 0)
+            can_add = self.trim_controller.can_add_segment_at(marker_ms)
+            action_new_trim = menu.addAction(self._new_trim_menu_label(can_add=can_add))
+            icon_pm = tinted_pixmap(
+                "trim_icon.png", self.trim_controller.next_segment_color(), 16
+            )
+            if not icon_pm.isNull():
+                action_new_trim.setIcon(QIcon(icon_pm))
+                action_new_trim.setIconVisibleInMenu(True)
+            action_new_trim.setEnabled(can_add)
         
         # NEW SCREENSHOT BUTTON
         action_screenshot = menu.addAction("📸 Take Screenshot Here")
@@ -2724,18 +2789,24 @@ class TimelineCanvas(QWidget):
             self.open_marker_settings_requested.emit(marker)
         elif action == action_trim:
             self.set_trim_start_from_marker(marker)
+        elif action_new_trim and action == action_new_trim:
+            self.add_trim_at(float(marker.get("time_ms") or 0))
         elif action == action_screenshot: # Sending the order to take a screenshot
             self.screenshot_requested.emit(float(marker.get('time_ms', 0)))
 
     def add_trim_at(self, time_ms: float):
-        """Insert a centered Multi-Trim segment at *time_ms* using TrimModel rules."""
+        """Insert a Multi-Trim segment starting at *time_ms* minus configured lead-in."""
         if not self.multi_trim_enabled or self.duration_ms <= 0:
             return None
         self._clear_legacy_trim_staging()
+        gap = self.trim_controller.model.free_gap_at(time_ms)
+        if gap is None:
+            return None
+        start_ms = max(float(gap[0]), float(time_ms) - self._trim_lead_in_ms())
         return self.trim_controller.add_segment(
-            time_ms,
+            start_ms,
             None,
-            centered=True,
+            centered=False,
             activate=True,
             record_undo=True,
         )
@@ -2791,7 +2862,7 @@ class TimelineCanvas(QWidget):
             )
             if hit_seg is None:
                 can_add = self.trim_controller.can_add_segment_at(time_ms)
-                label = "+ New Trim" if can_add else "+ New Trim (Not enough space)"
+                label = self._new_trim_menu_label(can_add=can_add)
                 action_new_trim = menu.addAction(label)
                 icon_pm = tinted_pixmap(
                     "trim_icon.png", self.trim_controller.next_segment_color(), 16
@@ -2908,9 +2979,11 @@ class TimelineCanvas(QWidget):
                     btn.click() 
                     break
                     
-        # 2. UNO Reverse Magic: Move the active trim bar to the marker
+        # 2. UNO Reverse Magic: Move the active trim bar to the marker (teleport across gaps)
         self._clear_legacy_trim_staging()
-        self.trim_controller.set_active_start_to(marker_ms, uno_reverse=True)
+        self.trim_controller.set_active_start_to(
+            marker_ms, uno_reverse=True, allow_teleport=True
+        )
         self.update()
 
     def edit_user_marker(self, marker):
@@ -3270,7 +3343,9 @@ class TimelineCanvas(QWidget):
             press = self._marker_press or {}
             marker = press.get("marker")
             if marker is not None and press.get("jump_ok"):
-                jump_time = max(0, int(marker.get("time_ms") or 0) - 2000)
+                jump_time = max(
+                    0, int(marker.get("time_ms") or 0) - self._marker_jump_offset_ms()
+                )
                 self.force_jump(jump_time)
             elif press.get("on_strip"):
                 self.pause_requested.emit()
@@ -3408,6 +3483,15 @@ class TimelineCanvas(QWidget):
             start, end = bounds
             # B itself is the loop trigger. Seeking there can hit EOF directly.
             target = min(target, max(start, end - 1.0))
+        elif (
+            self.repeat_enabled
+            and self.is_trim_mode
+            and self.trim_controller.is_multi_trim
+            and self.trim_controller.segments
+        ):
+            last_seg = self.trim_controller.segments[-1]
+            if target >= last_seg.end_ms:
+                target = max(float(last_seg.start_ms), float(last_seg.end_ms) - 1.0)
         self.seek_requested.emit(int(target))
     def leaveEvent(self, event):
         # Popup grab (context menu) synthesizes Leave even while the cursor is
@@ -3480,9 +3564,69 @@ class TimelineOverviewScrollBar(QScrollBar):
         super().__init__(orientation, parent)
         self._canvas = None
         self._menu_open = False
+        self._dragging = False
+        self._drag_offset_x = 0.0
         self.setMouseTracking(True)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
+
+    def _value_for_thumb_left(self, thumb_left: float, groove: QRect, thumb_w: int) -> int:
+        gmin, gmax = int(self.minimum()), int(self.maximum())
+        span = gmax - gmin
+        if span <= 0:
+            return gmin
+        usable = max(1, int(groove.width()) - int(thumb_w))
+        clamped = max(0.0, min(float(usable), float(thumb_left) - float(groove.left())))
+        return gmin + int(round((clamped / float(usable)) * float(span)))
+
+    def mousePressEvent(self, event):  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            return super().mousePressEvent(event)
+        if self._canvas is None or int(self.maximum()) <= int(self.minimum()):
+            return super().mousePressEvent(event)
+        groove = self._groove_rect()
+        thumb = self._thumb_rect(groove)
+        scale = float(self._canvas.interface_scale.factor)
+        pad = max(6.0, 6.0 * scale)
+        px = float(event.position().x())
+        if thumb.left() - pad <= px <= thumb.right() + pad:
+            self._drag_offset_x = px - float(thumb.left())
+        else:
+            self._drag_offset_x = float(thumb.width()) * 0.5
+            self.setValue(
+                self._value_for_thumb_left(
+                    px - self._drag_offset_x, groove, thumb.width()
+                )
+            )
+        self._dragging = True
+        self.setSliderDown(True)
+        self.update()
+        event.accept()
+
+    def mouseMoveEvent(self, event):  # noqa: N802
+        if self._dragging and self._canvas is not None:
+            groove = self._groove_rect()
+            thumb = self._thumb_rect(groove)
+            self.setValue(
+                self._value_for_thumb_left(
+                    float(event.position().x()) - self._drag_offset_x,
+                    groove,
+                    thumb.width(),
+                )
+            )
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            self.setSliderDown(False)
+            self.update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def set_canvas(self, canvas) -> None:
         self._canvas = canvas
