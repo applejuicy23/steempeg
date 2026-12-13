@@ -987,35 +987,73 @@ def load_display_timezone(settings: dict | None) -> str:
 # ----- Marker trim offset -----
 
 KEY_MARKER_TRIM_OFFSET_MS = "marker_trim_offset_ms"
+KEY_MARKER_JUMP_OFFSET_MS = "marker_jump_offset_ms"
+KEY_TRIM_BUTTON_OFFSET_MS = "trim_button_offset_ms"
 
 MARKER_TRIM_EXACT = 0
 MARKER_TRIM_1S = 1000
 MARKER_TRIM_2S = 2000
 DEFAULT_MARKER_TRIM_OFFSET_MS = MARKER_TRIM_EXACT
+DEFAULT_MARKER_JUMP_OFFSET_MS = MARKER_TRIM_2S
+DEFAULT_TRIM_BUTTON_OFFSET_MS = MARKER_TRIM_EXACT
 
 MARKER_TRIM_LABELS: tuple[tuple[int, str], ...] = (
+    (MARKER_TRIM_EXACT, "Exact (at point)"),
+    (MARKER_TRIM_1S, "Lead-in 1 second"),
+    (MARKER_TRIM_2S, "Lead-in 2 seconds"),
+)
+MARKER_JUMP_LABELS: tuple[tuple[int, str], ...] = (
     (MARKER_TRIM_EXACT, "Exact (at marker)"),
+    (MARKER_TRIM_1S, "Lead-in 1 second"),
+    (MARKER_TRIM_2S, "Lead-in 2 seconds"),
+)
+TRIM_BUTTON_LABELS: tuple[tuple[int, str], ...] = (
+    (MARKER_TRIM_EXACT, "Exact (at playhead)"),
     (MARKER_TRIM_1S, "Lead-in 1 second"),
     (MARKER_TRIM_2S, "Lead-in 2 seconds"),
 )
 
 
-def normalize_marker_trim_offset_ms(value: object | None) -> int:
+def _normalize_marker_offset_ms(value: object | None, default_ms: int) -> int:
     try:
         ms = int(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
-        return DEFAULT_MARKER_TRIM_OFFSET_MS
+        return default_ms
     if ms in (MARKER_TRIM_EXACT, MARKER_TRIM_1S, MARKER_TRIM_2S):
         return ms
     # Tolerate seconds typed as 1 / 2.
     if ms in (1, 2):
         return ms * 1000
-    return DEFAULT_MARKER_TRIM_OFFSET_MS
+    return default_ms
+
+
+def normalize_marker_trim_offset_ms(value: object | None) -> int:
+    return _normalize_marker_offset_ms(value, DEFAULT_MARKER_TRIM_OFFSET_MS)
+
+
+def normalize_marker_jump_offset_ms(value: object | None) -> int:
+    return _normalize_marker_offset_ms(value, DEFAULT_MARKER_JUMP_OFFSET_MS)
+
+
+def normalize_trim_button_offset_ms(value: object | None) -> int:
+    return _normalize_marker_offset_ms(value, DEFAULT_TRIM_BUTTON_OFFSET_MS)
 
 
 def load_marker_trim_offset_ms(settings: dict | None) -> int:
     return normalize_marker_trim_offset_ms(
         (settings or {}).get(KEY_MARKER_TRIM_OFFSET_MS, DEFAULT_MARKER_TRIM_OFFSET_MS)
+    )
+
+
+def load_marker_jump_offset_ms(settings: dict | None) -> int:
+    return normalize_marker_jump_offset_ms(
+        (settings or {}).get(KEY_MARKER_JUMP_OFFSET_MS, DEFAULT_MARKER_JUMP_OFFSET_MS)
+    )
+
+
+def load_trim_button_offset_ms(settings: dict | None) -> int:
+    return normalize_trim_button_offset_ms(
+        (settings or {}).get(KEY_TRIM_BUTTON_OFFSET_MS, DEFAULT_TRIM_BUTTON_OFFSET_MS)
     )
 
 
@@ -1581,6 +1619,8 @@ _runtime_ffmpeg_loglevel = "error"
 _runtime_mpv_loglevel = DEFAULT_MPV_LOG_LEVEL
 _runtime_hwdec = DEFAULT_HWDEC_PREVIEW
 _runtime_marker_trim_ms = DEFAULT_MARKER_TRIM_OFFSET_MS
+_runtime_marker_jump_ms = DEFAULT_MARKER_JUMP_OFFSET_MS
+_runtime_trim_button_ms = DEFAULT_TRIM_BUTTON_OFFSET_MS
 _runtime_markers_on_strip = DEFAULT_MARKERS_ON_STRIP
 _runtime_test_new_fullscreen = DEFAULT_TEST_NEW_FULLSCREEN
 
@@ -1589,6 +1629,7 @@ def configure_runtime_prefs(settings: dict | None = None) -> None:
     """Apply log / hwdec / marker-trim / date prefs for the live process."""
     global _runtime_ffmpeg_loglevel, _runtime_mpv_loglevel
     global _runtime_hwdec, _runtime_marker_trim_ms
+    global _runtime_marker_jump_ms, _runtime_trim_button_ms
     global _runtime_markers_on_strip
     global _runtime_test_new_fullscreen
     settings = settings or {}
@@ -1603,6 +1644,8 @@ def configure_runtime_prefs(settings: dict | None = None) -> None:
     _runtime_mpv_loglevel = load_mpv_log_level(settings)
     _runtime_hwdec = load_hwdec_preview(settings)
     _runtime_marker_trim_ms = load_marker_trim_offset_ms(settings)
+    _runtime_marker_jump_ms = load_marker_jump_offset_ms(settings)
+    _runtime_trim_button_ms = load_trim_button_offset_ms(settings)
     _runtime_markers_on_strip = load_markers_on_strip(settings)
     _runtime_test_new_fullscreen = load_test_new_fullscreen(settings)
     try:
@@ -1636,6 +1679,21 @@ def current_hwdec_preview() -> str:
 
 def current_marker_trim_offset_ms() -> int:
     return int(_runtime_marker_trim_ms or 0)
+
+
+def current_trim_start_offset_ms() -> int:
+    """Return configured lead-in (ms) applied when creating a new Trim."""
+    return current_marker_trim_offset_ms()
+
+
+def current_marker_jump_offset_ms() -> int:
+    """Return configured lead-in (ms) applied when clicking a timeline marker."""
+    return int(_runtime_marker_jump_ms)
+
+
+def current_trim_button_offset_ms() -> int:
+    """Return configured lead-in (ms) applied when clicking the Trim button."""
+    return int(_runtime_trim_button_ms)
 
 
 def current_markers_on_strip() -> bool:

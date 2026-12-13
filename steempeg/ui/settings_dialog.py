@@ -180,6 +180,7 @@ from steempeg.ui.settings_prefs import (
     KEY_HWDEC_PREVIEW,
     KEY_INTERFACE_SCALE,
     KEY_LIVE_INTERFACE_SCALE,
+    KEY_MARKER_JUMP_OFFSET_MS,
     KEY_MARKER_TRIM_OFFSET_MS,
     KEY_MARKERS_ON_STRIP,
     KEY_MEDIA_CACHE_LIMIT_GB,
@@ -195,6 +196,7 @@ from steempeg.ui.settings_prefs import (
     KEY_SHELL_SIDE_LAYOUT,
     KEY_STARTUP_LIBRARY_SCAN,
     KEY_TEST_NEW_FULLSCREEN,
+    KEY_TRIM_BUTTON_OFFSET_MS,
     KEY_HIDE_UPDATE_AVAILABLE_BADGE,
     KEY_HIDE_SETTINGS_HINTS,
     KEY_HIDE_SPLITTER_HANDLES,
@@ -202,6 +204,7 @@ from steempeg.ui.settings_prefs import (
     KEY_SHELL_PANE_PERCENTS,
     KEY_UPDATE_CHECK_INTERVAL,
     LOG_LEVEL_LABELS,
+    MARKER_JUMP_LABELS,
     MARKER_TRIM_LABELS,
     MEDIA_CACHE_LIMIT_LABELS,
     DESKTOP_RENDER_LAYOUT_LABELS,
@@ -209,6 +212,7 @@ from steempeg.ui.settings_prefs import (
     SHELL_SIDE_LAYOUT_LABELS,
     SCREENSHOTS_SHELF_LOAD_LABELS,
     STARTUP_SCAN_LABELS,
+    TRIM_BUTTON_LABELS,
     TZ_SYSTEM,
     UPDATE_INTERVAL_LABELS,
     apply_default_render_tab,
@@ -239,6 +243,7 @@ from steempeg.ui.settings_prefs import (
     DEFAULT_SHELL_PANE_PERCENTS,
     load_shell_pane_percents,
     read_shell_pane_percents,
+    load_marker_jump_offset_ms,
     load_marker_trim_offset_ms,
     load_markers_on_strip,
     load_media_cache_limit_gb,
@@ -251,6 +256,7 @@ from steempeg.ui.settings_prefs import (
     load_shell_side_layout,
     load_startup_library_scan,
     load_test_new_fullscreen,
+    load_trim_button_offset_ms,
     normalize_clock_format,
     normalize_interface_scale,
     normalize_date_format,
@@ -265,6 +271,7 @@ from steempeg.ui.settings_prefs import (
     normalize_hide_update_available_badge,
     normalize_hwdec_preview,
     normalize_log_level,
+    normalize_marker_jump_offset_ms,
     normalize_marker_trim_offset_ms,
     normalize_markers_on_strip,
     normalize_media_cache_limit_gb,
@@ -274,6 +281,7 @@ from steempeg.ui.settings_prefs import (
     normalize_queue_hover,
     normalize_shell_side_layout,
     normalize_startup_library_scan,
+    normalize_trim_button_offset_ms,
     normalize_update_check_interval,
     notify_export_folder_fallback,
     resolve_permanent_export_folder,
@@ -1547,11 +1555,31 @@ class SettingsDialog(SteempegDialog):
                 lambda: "on" if self._chk_markers_on_strip.isChecked() else "off",
             )
             self._markers_on_strip_hint = markers_hint
+        jump_row = QHBoxLayout()
+        jump_row.setSpacing(8)
+        jump_lbl = QLabel("Click marker jump")
+        jump_lbl.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
+        self._combo_marker_jump = QComboBox()
+        self._combo_marker_jump.setToolTip(
+            "Where the playhead lands when you click a timeline marker."
+        )
+        for value, label in MARKER_JUMP_LABELS:
+            self._combo_marker_jump.addItem(label, value)
+        cur_jump = load_marker_jump_offset_ms(settings)
+        jidx = self._combo_marker_jump.findData(cur_jump)
+        self._combo_marker_jump.setCurrentIndex(max(0, jidx))
+        jump_row.addWidget(jump_lbl)
+        jump_row.addWidget(self._combo_marker_jump, 1)
+        v.addLayout(jump_row)
+
         trim_row = QHBoxLayout()
         trim_row.setSpacing(8)
-        trim_lbl = QLabel("Trim from marker")
+        trim_lbl = QLabel("New trim lead-in")
         trim_lbl.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
         self._combo_marker_trim = QComboBox()
+        self._combo_marker_trim.setToolTip(
+            "Applies to right-click New trim and marker trim actions."
+        )
         for value, label in MARKER_TRIM_LABELS:
             self._combo_marker_trim.addItem(label, value)
         cur_trim = load_marker_trim_offset_ms(settings)
@@ -1560,6 +1588,23 @@ class SettingsDialog(SteempegDialog):
         trim_row.addWidget(trim_lbl)
         trim_row.addWidget(self._combo_marker_trim, 1)
         v.addLayout(trim_row)
+
+        btn_trim_row = QHBoxLayout()
+        btn_trim_row.setSpacing(8)
+        btn_trim_lbl = QLabel("Trim button lead-in")
+        btn_trim_lbl.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
+        self._combo_trim_button = QComboBox()
+        self._combo_trim_button.setToolTip(
+            "Where a new Trim starts when you click the Trim button in the player bar."
+        )
+        for value, label in TRIM_BUTTON_LABELS:
+            self._combo_trim_button.addItem(label, value)
+        cur_btn_trim = load_trim_button_offset_ms(settings)
+        btidx = self._combo_trim_button.findData(cur_btn_trim)
+        self._combo_trim_button.setCurrentIndex(max(0, btidx))
+        btn_trim_row.addWidget(btn_trim_lbl)
+        btn_trim_row.addWidget(self._combo_trim_button, 1)
+        v.addLayout(btn_trim_row)
 
         v.addStretch(1)
         self._settings_pages.append(("Visual", visual, v))
@@ -4158,8 +4203,14 @@ class SettingsDialog(SteempegDialog):
         pending[KEY_CLOCK_FORMAT] = clock_fmt
         pending[KEY_DISPLAY_TIMEZONE] = tz
 
+        pending[KEY_MARKER_JUMP_OFFSET_MS] = normalize_marker_jump_offset_ms(
+            self._combo_marker_jump.currentData()
+        )
         pending[KEY_MARKER_TRIM_OFFSET_MS] = normalize_marker_trim_offset_ms(
             self._combo_marker_trim.currentData()
+        )
+        pending[KEY_TRIM_BUTTON_OFFSET_MS] = normalize_trim_button_offset_ms(
+            self._combo_trim_button.currentData()
         )
         on_strip = normalize_markers_on_strip(self._chk_markers_on_strip.isChecked())
         pending[KEY_MARKERS_ON_STRIP] = on_strip
