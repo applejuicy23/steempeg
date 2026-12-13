@@ -122,10 +122,13 @@ class RenderQueueHistoryDialog(SteempegDialog):
         title_row.addWidget(title, 0, Qt.AlignmentFlag.AlignVCenter)
         header.addLayout(title_row)
         header.addStretch()
-        btn_clear = QPushButton("  Clear all")
+        from steempeg.ui.widgets.chrome_buttons import AlignedIconTextButton
+
+        btn_clear = AlignedIconTextButton("Clear all")
         btn_clear.setCursor(Qt.PointingHandCursor)
-        btn_clear.setIcon(load_icon("clear.png", 16))
-        btn_clear.setIconSize(QSize(16, 16))
+        btn_clear.setIcon(load_icon("clear.png", 14))
+        btn_clear.setIconSize(QSize(14, 14))
+        btn_clear.setFixedHeight(32)
         btn_clear.setStyleSheet(_pill_btn_style())
         from PySide6.QtGui import QFont as _QF
         clear_font = tok.ui_qfont(pixel_size=13, weight=_QF.Weight.Bold)
@@ -172,19 +175,24 @@ class RenderQueueHistoryDialog(SteempegDialog):
             host_layout.addWidget(hint)
             host_layout.addStretch()
         else:
-            # Build cards in chunks so the dialog paints immediately (portable open lag).
-            # Do NOT addStretch until the pump finishes — stretch steals height and
-            # turns early cards into flat bars while batches are still pending.
-            self._pending_batches = list(batches)
+            self._all_batches = list(batches)
+            self._loaded_batch_count = 0
+            self._loading_more = False
+            self._closed = False
             self._history_host_layout = host_layout
-            loading = QLabel("Loading history…")
-            loading.setAlignment(Qt.AlignCenter)
-            loading.setObjectName("historyLoadingLabel")
-            loading.setStyleSheet(
-                f"color: #8a8a8a; font-size: 13px; padding: 24px; {_FONT}"
+            self._more_label = QLabel()
+            self._more_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._more_label.setObjectName("historyMoreLabel")
+            self._more_label.setStyleSheet(
+                f"color: #8a8a8a; font-size: 12px; padding: 10px; {_FONT}"
             )
-            host_layout.addWidget(loading)
-            QTimer.singleShot(0, self._pump_history_batches)
+            host_layout.addWidget(self._more_label)
+            host_layout.addStretch(1)
+            self._load_next_page()
+            bar = scroll.verticalScrollBar()
+            if bar is not None:
+                bar.valueChanged.connect(self._on_history_scroll)
+            self.finished.connect(self._mark_closed)
 
         scroll.setWidget(host)
         root.addWidget(scroll, 1)
@@ -234,31 +242,72 @@ class RenderQueueHistoryDialog(SteempegDialog):
         super().apply_ui_theme_chrome()
         self._refresh_theme_surfaces()
 
-    def _pump_history_batches(self) -> None:
-        layout = getattr(self, "_history_host_layout", None)
-        pending = getattr(self, "_pending_batches", None)
-        if layout is None or pending is None:
+    def _mark_closed(self, *_args) -> None:
+        self._closed = True
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._closed = True
+        super().closeEvent(event)
+
+    def _on_history_scroll(self, value: int) -> None:
+        bar = self._history_scroll.verticalScrollBar()
+        if bar is None:
             return
-        # Drop the loading label on first pump.
-        if layout.count() >= 1:
-            item = layout.itemAt(0)
-            w = item.widget() if item is not None else None
-            if w is not None and w.objectName() == "historyLoadingLabel":
-                layout.takeAt(0)
-                w.setParent(None)
-                w.deleteLater()
-        chunk = 2
-        for _ in range(chunk):
-            if not pending:
-                break
-            batch = pending.pop(0)
-            layout.addWidget(self._build_batch_card(batch))
-        if pending:
-            QTimer.singleShot(0, self._pump_history_batches)
+        if bar.maximum() <= 0 or value >= bar.maximum() - 240:
+            self._load_next_page()
+
+    def _load_next_page(self, *, max_batches: int = 6, max_jobs: int = 10) -> int:
+        if getattr(self, "_closed", False) or getattr(self, "_loading_more", False):
+            return 0
+        layout = getattr(self, "_history_host_layout", None)
+        all_batches = getattr(self, "_all_batches", None)
+        if layout is None or not all_batches:
+            return 0
+        if self._loaded_batch_count >= len(all_batches):
+            self._sync_more_label()
+            return 0
+
+        self._loading_more = True
+        loaded_now = 0
+        jobs_now = 0
+        try:
+            host = getattr(self, "_history_scroll_host", None)
+            if host is not None:
+                host.setUpdatesEnabled(False)
+            try:
+                more_lbl = getattr(self, "_more_label", None)
+                while self._loaded_batch_count < len(all_batches):
+                    if loaded_now >= max_batches or (loaded_now > 0 and jobs_now >= max_jobs):
+                        break
+                    batch = all_batches[self._loaded_batch_count]
+                    self._loaded_batch_count += 1
+                    card = self._build_batch_card(batch)
+                    idx = (
+                        layout.indexOf(more_lbl)
+                        if more_lbl is not None
+                        else max(0, layout.count() - 1)
+                    )
+                    layout.insertWidget(max(0, idx), card)
+                    loaded_now += 1
+                    jobs_now += max(1, len(batch.jobs))
+            finally:
+                if host is not None:
+                    host.setUpdatesEnabled(True)
+            self._sync_more_label()
+        finally:
+            self._loading_more = False
+        return loaded_now
+
+    def _sync_more_label(self) -> None:
+        more_lbl = getattr(self, "_more_label", None)
+        if more_lbl is None:
+            return
+        remaining = max(0, len(self._all_batches) - self._loaded_batch_count)
+        if remaining > 0:
+            more_lbl.setText(f"Scroll down to load more ({remaining} remaining)")
+            more_lbl.show()
         else:
-            layout.addStretch(1)
-            self._pending_batches = None
-            self._history_host_layout = None
+            more_lbl.hide()
 
     def _confirm_clear(self) -> None:
         if not self._batches:

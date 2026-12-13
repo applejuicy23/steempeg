@@ -2169,10 +2169,13 @@ class RenderMixin:
         dlg.open_output_requested.connect(self.open_rendered_file)
         dlg.open_in_rendered_requested.connect(self.open_in_rendered_videos)
         dlg.open_source_clip_requested.connect(self.open_source_clip)
-        if dlg.exec() == 2:
-            clear_history(self._queue_history_path())
-            self._render_history_cache = []
-            self._rendered_output_meta_index = None
+        try:
+            if dlg.exec() == 2:
+                clear_history(self._queue_history_path())
+                self._render_history_cache = []
+                self._rendered_output_meta_index = None
+        finally:
+            dlg.deleteLater()
 
     def preload_render_history(self, *, announce: bool = False) -> None:
         """Load render history JSON off the UI thread (startup / refresh)."""
@@ -8354,7 +8357,10 @@ class RenderMixin:
         main_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         pic_label = QLabel()
-        pixmap = QPixmap(get_resource_path("saderror.png"))
+        err_path = get_resource_path("saderror2.png")
+        if not os.path.isfile(err_path):
+            err_path = get_resource_path("saderror.png")
+        pixmap = QPixmap(err_path)
         if not pixmap.isNull():
             pic_label.setPixmap(pixmap.scaledToWidth(240, Qt.TransformationMode.SmoothTransformation))
         else:
