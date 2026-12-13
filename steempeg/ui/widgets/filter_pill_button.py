@@ -9,7 +9,9 @@ from steempeg.ui.pro_appearance import accent_qcolor
 
 from steempeg.infra.paths import get_resource_path
 from steempeg.ui.design_tokens import ACCENT_PRIMARY
+from steempeg.ui.icon_assets import load_icon
 from steempeg.ui.ui_density import COMFORT, UiDensity
+from steempeg.ui.widgets.chrome_buttons import CenteredToolbarIconButton
 
 
 class _FilterBadgeSticker(QWidget):
@@ -78,11 +80,11 @@ class FilterPillButton(QWidget):
         self._watched: list[QObject] = []
         self._filter_popup: QWidget | None = None
 
-        self._btn = QPushButton(self)
+        self._btn = CenteredToolbarIconButton(self)
         self._btn.setObjectName("FilterPill")
         self._btn.setText("")
         self._btn.setToolTip("Filters")
-        self._btn.setIcon(QIcon(get_resource_path("filter.png")))
+        self._btn.setIcon(load_icon("filter.png", 14))
         self._btn.setCursor(Qt.PointingHandCursor)
         self._btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._btn.clicked.connect(self.clicked.emit)
@@ -125,6 +127,7 @@ class FilterPillButton(QWidget):
         self.setMaximumSize(sz, sz)
         self._btn.setFixedSize(sz, sz)
         self._btn.move(0, 0)
+        self._btn.setIcon(load_icon("filter.png", icon))
         self._btn.setIconSize(QSize(icon, icon))
         if ut.get_ui_theme() != ut.UI_THEME_DEFAULT:
             p = ut.active_palette()

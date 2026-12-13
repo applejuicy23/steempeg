@@ -964,12 +964,17 @@ class RenderQueuePanel(QWidget):
         self._tool_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         tool_layout = self._tool_layout
 
+        from steempeg.ui.widgets.chrome_buttons import (
+            AlignedIconTextButton,
+            CenteredToolbarIconButton,
+        )
+
         # Clear — styled like the Clips Manager sort combo (rounded #383838 field).
-        self._btn_clear = QPushButton("  Clear")
+        self._btn_clear = AlignedIconTextButton("Clear")
         self._btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_clear.setToolTip("Clear the render queue")
-        self._btn_clear.setIcon(load_icon("clear.png", 16))
-        self._btn_clear.setIconSize(QSize(16, 16))
+        self._btn_clear.setIcon(load_icon("clear.png", 14))
+        self._btn_clear.setIconSize(QSize(14, 14))
         self._btn_clear.setFixedHeight(32)
         self._btn_clear.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._btn_clear.setStyleSheet(f"""
@@ -989,7 +994,7 @@ class RenderQueuePanel(QWidget):
         self._btn_clear.clicked.connect(self.clear_queue_requested.emit)
 
         # History — styled like the Clips Manager Filter pill (square icon button).
-        self._btn_history = QPushButton()
+        self._btn_history = CenteredToolbarIconButton()
         self._btn_history.setIcon(load_icon("history.png", 16))
         self._btn_history.setIconSize(QSize(16, 16))
         self._btn_history.setFixedSize(32, 32)
@@ -1795,8 +1800,12 @@ class RenderQueuePanel(QWidget):
         """)
         self._btn_history.setFixedSize(dense.queue_btn_h, dense.queue_btn_h)
         hist_r = 6
-        icon_sz = max(12, dense.queue_btn_h - 10)
+        icon_sz = max(12, min(16, dense.queue_btn_h - 15))
+        self._btn_history.setIcon(load_icon("history.png", icon_sz))
         self._btn_history.setIconSize(QSize(icon_sz, icon_sz))
+        clear_icon_sz = max(11, min(14, dense.queue_btn_h - 17))
+        self._btn_clear.setIcon(load_icon("clear.png", clear_icon_sz))
+        self._btn_clear.setIconSize(QSize(clear_icon_sz, clear_icon_sz))
         if ut.get_ui_theme() != ut.UI_THEME_DEFAULT:
             self._btn_history.setStyleSheet(
                 ut.toolbar_icon_button_stylesheet(radius=hist_r, height=dense.queue_btn_h)
