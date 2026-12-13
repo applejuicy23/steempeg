@@ -107,6 +107,77 @@ def _notes_style() -> str:
     return ut.update_center_notes_stylesheet()
 
 
+class _MajorTagBadge(QFrame):
+    """Major-release banner below notes with a recessed star notch on the left."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("UpdateMajorBadge")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.setStyleSheet(
+            f"QFrame#UpdateMajorBadge {{"
+            f"background: rgba(178, 154, 231, 0.12);"
+            f"border: 1px solid rgba(178, 154, 231, 0.36);"
+            f"border-radius: 9px;"
+            f"}}"
+        )
+        row = QHBoxLayout(self)
+        row.setContentsMargins(6, 5, 12, 5)
+        row.setSpacing(10)
+
+        self._star_slot = QFrame(self)
+        self._star_slot.setObjectName("UpdateMajorStarSlot")
+        self._star_slot.setFixedSize(26, 26)
+        self._star_slot.setStyleSheet(
+            "QFrame#UpdateMajorStarSlot {"
+            "background: rgba(16, 14, 22, 0.72);"
+            "border: 1px solid rgba(246, 198, 92, 0.42);"
+            "border-radius: 6px;"
+            "}"
+        )
+        slot_lay = QHBoxLayout(self._star_slot)
+        slot_lay.setContentsMargins(0, 0, 0, 0)
+        slot_lay.setSpacing(0)
+        self._star_label = QLabel("★", self._star_slot)
+        self._star_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._star_label.setStyleSheet(
+            f"color: #f6c65c; font-family: {tok.FONT_UI}; font-size: 14px;"
+            " font-weight: 700; background: transparent; border: none;"
+        )
+        slot_lay.addWidget(self._star_label)
+        row.addWidget(self._star_slot, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._text_label = QLabel(self)
+        self._text_label.setWordWrap(True)
+        self._text_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self._text_label.setStyleSheet(
+            f"color: {tok.ACCENT_PRIMARY}; font-family: {tok.FONT_UI};"
+            " font-size: 12px; font-weight: 600; background: transparent; border: none;"
+        )
+        row.addWidget(self._text_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        self._current_icon = "★"
+        self.hide()
+
+    def set_marker_text(self, marker: str | None) -> None:
+        raw = (marker or "").strip()
+        if not raw:
+            self._text_label.clear()
+            self.hide()
+            return
+        icon = "★"
+        title = raw
+        head, _, rest = raw.partition(" ")
+        if rest.strip() and head and not head[0].isalnum():
+            icon = head
+            title = rest.strip()
+        self._current_icon = icon
+        self._star_label.setText(icon)
+        self._text_label.setText(title)
+        self.show()
+
+
 def _btn_primary_style() -> str:
     from steempeg.ui import ui_theme as ut
 
@@ -1005,14 +1076,9 @@ class UpdateCenterDialog(SteempegDialog):
         self._notice_label.hide()
         right.addWidget(self._notice_label, 0)
 
-        self._marker_label = QLabel()
-        self._marker_label.setWordWrap(True)
-        self._marker_label.setStyleSheet(
-            f"color: {tok.ACCENT_PRIMARY}; font-family: {tok.FONT_UI}; "
-            "font-size: 11px; font-weight: 600; background: transparent;"
-        )
-        self._marker_label.hide()
-        right.addWidget(self._marker_label)
+        self._major_badge = _MajorTagBadge(self)
+        self._marker_label = self._major_badge._text_label
+        right.addWidget(self._major_badge, 0)
 
         keep_title = QLabel("Keep when updating")
         keep_title.setStyleSheet(
@@ -1402,11 +1468,7 @@ class UpdateCenterDialog(SteempegDialog):
             self._notice_label.hide()
 
         marker = selection_marker_text(entry)
-        if marker:
-            self._marker_label.setText(marker)
-            self._marker_label.show()
-        else:
-            self._marker_label.hide()
+        self._major_badge.set_marker_text(marker)
 
         self._refresh_actions()
 

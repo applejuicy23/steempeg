@@ -485,29 +485,84 @@ def _version_major_key(version: tuple[int, ...]) -> str:
     return ".".join(parts)
 
 
-def fetch_site_majors(*, timeout: float = 8.0) -> dict[str, tuple[str, str]]:
-    """Read major labels from the public changelog. Empty when Pages is unreachable.
+_SITE_MAJORS_CACHE_FILENAME = "site_majors.json"
 
+
+def _site_majors_cache_path() -> str:
+    from steempeg.infra.paths import get_save_directory
+
+    return os.path.join(get_save_directory(), "cache", _SITE_MAJORS_CACHE_FILENAME)
+
+
+def load_site_majors_cache() -> dict[str, tuple[str, str]]:
+    """Load locally cached website major release titles, or empty dict."""
+    path = _site_majors_cache_path()
+    if not os.path.isfile(path):
+        return {}
+    try:
+        from steempeg.infra import cache as json_cache
+
+        payload = json_cache.read_json(path, default={})
+        raw = payload.get("majors") if isinstance(payload, dict) else None
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, tuple[str, str]] = {}
+        for ver_key, item in raw.items():
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or "").strip()
+            detail = str(item.get("detail") or "").strip()
+            if label:
+                out[str(ver_key)] = (label, detail)
+        return out
+    except Exception:
+        logging.exception("RELEASE_CATALOG: failed reading site majors cache")
+        return {}
+
+
+def save_site_majors_cache(majors: dict[str, tuple[str, str]]) -> None:
+    """Persist fetched website major titles so restarts show them immediately."""
+    if not majors:
+        return
+    try:
+        from steempeg.infra import cache as json_cache
+
+        payload = {
+            "updated_at": time.time(),
+            "majors": {
+                key: {"label": label, "detail": detail}
+                for key, (label, detail) in majors.items()
+            },
+        }
+        json_cache.write_json(_site_majors_cache_path(), payload)
+    except Exception:
+        logging.exception("RELEASE_CATALOG: failed writing site majors cache")
+
+
+def fetch_site_majors(*, timeout: float = 8.0) -> dict[str, tuple[str, str]]:
+    """Read major labels from the public changelog, caching updates locally.
+
+    Falls back to the cached site majors when Pages is unreachable.
     Keys match ``_version_major_key``. Values are ``(label, detail)``.
     """
     try:
         response = requests.get(CHANGELOG_INDEX_URL, headers=HEADERS, timeout=timeout)
     except requests.RequestException:
-        logging.warning("RELEASE_CATALOG: changelog index unreachable")
-        return {}
+        logging.warning("RELEASE_CATALOG: changelog index unreachable; using cached majors")
+        return load_site_majors_cache()
     if response.status_code != 200:
         logging.warning(
             "RELEASE_CATALOG: changelog index returned %s", response.status_code
         )
-        return {}
+        return load_site_majors_cache()
     try:
         payload = response.json()
     except ValueError:
         logging.warning("RELEASE_CATALOG: changelog index was not JSON")
-        return {}
+        return load_site_majors_cache()
     rows = payload.get("versions") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
-        return {}
+        return load_site_majors_cache()
     majors: dict[str, tuple[str, str]] = {}
     for row in rows:
         if not isinstance(row, dict):
@@ -525,7 +580,11 @@ def fetch_site_majors(*, timeout: float = 8.0) -> dict[str, tuple[str, str]]:
         detail = str(row.get("major_detail") or "").strip()
         majors[_version_major_key(parts)] = (label, detail)
     logging.info("RELEASE_CATALOG: site majors %s", len(majors))
-    return majors
+    if majors:
+        if majors != load_site_majors_cache():
+            save_site_majors_cache(majors)
+        return majors
+    return load_site_majors_cache()
 
 
 def apply_site_majors(
@@ -556,9 +615,19 @@ def apply_site_majors(
     return updated
 
 
-def overlay_site_majors(releases: list[ReleaseEntry]) -> list[ReleaseEntry]:
-    """Fetch the public major list and apply it. The catalog is unchanged on failure."""
-    return apply_site_majors(releases, fetch_site_majors())
+def overlay_site_majors(
+    releases: list[ReleaseEntry],
+    *,
+    save_cache: bool = True,
+) -> list[ReleaseEntry]:
+    """Fetch/update cached site majors, apply them, and refresh catalog cache if changed."""
+    majors = fetch_site_majors()
+    if not majors:
+        return releases
+    updated = apply_site_majors(releases, majors)
+    if save_cache and updated != releases:
+        save_releases_cache(updated)
+    return updated
 
 
 def shows_info_icon(entry: ReleaseEntry) -> bool:
@@ -1354,6 +1423,9 @@ def load_releases_cache() -> list[ReleaseEntry] | None:
         if not releases:
             return None
         releases.sort(key=lambda entry: version_key(entry.version), reverse=True)
+        cached_majors = load_site_majors_cache()
+        if cached_majors:
+            releases = apply_site_majors(releases, cached_majors)
         return releases
     except Exception:
         logging.exception("RELEASE_CATALOG: failed reading cache")
