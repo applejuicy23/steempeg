@@ -649,18 +649,27 @@ class _VersionRow(QFrame):
         )
         outer.addWidget(self._version_label)
 
+        from steempeg.infra.client_info import is_bazzite_client
+        from steempeg.ui.icon_utils import apply_square_icon
+
+        bazzite = is_bazzite_client()
         icon_size = 14 if not indent else 12
         for platform in _PLATFORM_ICON_ORDER:
             if platform not in entry.available_platforms:
                 continue
-            pix = load_pixmap(_PLATFORM_ASSET[platform], icon_size)
+            if platform == "linux" and bazzite:
+                asset = "bazzitelogo.svg"
+                tip = "Linux (Bazzite)"
+            else:
+                asset = _PLATFORM_ASSET[platform]
+                tip = platform_display_name(platform)
+            pix = load_pixmap(asset, icon_size)
             if pix.isNull():
                 continue
-            from steempeg.ui.icon_utils import apply_square_icon
 
             icon_lbl = QLabel()
             apply_square_icon(icon_lbl, pix, icon_size)
-            icon_lbl.setToolTip(platform_display_name(platform))
+            icon_lbl.setToolTip(tip)
             outer.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         outer.addStretch()
