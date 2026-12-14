@@ -11,7 +11,7 @@ import sys
 
 import psutil
 
-from PySide6.QtCore import QEvent, QRectF, Qt, QUrl
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QUrl
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -1003,10 +1003,59 @@ class LifecycleMixin:
         title_row.addStretch(1)
         content.addLayout(title_row)
 
-        build = QLabel(f"Build: v{APP_VERSION_STR}")
-        build.setObjectName("AboutDim")
-        build.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        content.addWidget(build)
+        from steempeg.infra.client_info import client_platform
+        from steempeg.ui.client_info_dialog import show_client_info_dialog
+        from steempeg.ui.icon_assets import info_icon, load_pixmap
+        from steempeg.ui.icon_utils import app_logo_pixmap, apply_square_icon
+
+        plat = client_platform()
+        build_row = QHBoxLayout()
+        build_row.setSpacing(5)
+        build_row.addStretch(1)
+
+        build_prefix = QLabel("Build:")
+        build_prefix.setObjectName("AboutDim")
+        build_row.addWidget(build_prefix, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        brand_pix = app_logo_pixmap(14)
+        if brand_pix is not None and not brand_pix.isNull():
+            brand_lbl = QLabel()
+            apply_square_icon(brand_lbl, brand_pix, 14)
+            brand_lbl.setStyleSheet("background: transparent; border: none;")
+            build_row.addWidget(brand_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        build_ver = QLabel(f"v{APP_VERSION_STR} on {plat.label}")
+        build_ver.setObjectName("AboutDim")
+        build_row.addWidget(build_ver, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        if plat.icon_asset:
+            plat_pix = load_pixmap(plat.icon_asset, 14)
+            if not plat_pix.isNull():
+                plat_lbl = QLabel()
+                apply_square_icon(plat_lbl, plat_pix, 14)
+                plat_lbl.setToolTip(plat.label)
+                plat_lbl.setStyleSheet("background: transparent; border: none;")
+                build_row.addWidget(plat_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        btn_client_info = QPushButton()
+        btn_client_info.setIcon(info_icon(14))
+        btn_client_info.setIconSize(QSize(14, 14))
+        btn_client_info.setFixedSize(20, 20)
+        btn_client_info.setFlat(True)
+        btn_client_info.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn_client_info.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_client_info.setToolTip("Client Information")
+        btn_client_info.setStyleSheet(
+            "QPushButton { background: transparent; border: none; "
+            "border-radius: 10px; padding: 0; } "
+            "QPushButton:hover { background: rgba(255, 255, 255, 28); }"
+        )
+        btn_client_info.clicked.connect(
+            lambda: show_client_info_dialog(dialog, mpv_version=self._client_info_mpv_version())
+        )
+        build_row.addWidget(btn_client_info, 0, Qt.AlignmentFlag.AlignVCenter)
+        build_row.addStretch(1)
+        content.addLayout(build_row)
 
         desc = QLabel(
             "A smart, elegant, and fast hardware-accelerated video renderer "
@@ -1235,6 +1284,7 @@ class LifecycleMixin:
         try:
             dialog.exec()
         finally:
+            dialog.deleteLater()
             self._about_is_open = False  # Release the lock when closed
             tb = getattr(getattr(self, "ui", None), "title_bar", None)
             if tb is not None and hasattr(tb, "clear_shell_tool_hover"):
@@ -1262,6 +1312,14 @@ class LifecycleMixin:
                         QCursor.setPos(QCursor.pos())
                     except RuntimeError:
                         pass
+
+    def _client_info_mpv_version(self) -> str:
+        """Read loaded libmpv version string cleanly for Client Information."""
+        try:
+            player = getattr(self, "player", None)
+            return str(getattr(player, "mpv_version", "") or "")
+        except Exception:
+            return ""
 
 
     def setup_logs_menu(self):
