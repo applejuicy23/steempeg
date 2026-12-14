@@ -396,8 +396,11 @@ class UpdaterMixin:
                     bar_color=theme["title_bar"],
                     bg_color=theme["app_bg"],
                 )
-                limit_dlg.exec()
-                reopen_after_limit = limit_dlg.timer_completed
+                try:
+                    limit_dlg.exec()
+                    reopen_after_limit = limit_dlg.timer_completed
+                finally:
+                    limit_dlg.deleteLater()
 
             dlg.rate_limited.connect(_on_rate_limited)
             self._active_update_center = dlg
@@ -405,6 +408,7 @@ class UpdaterMixin:
                 dlg.exec()
             finally:
                 self._active_update_center = None
+                dlg.deleteLater()
 
             if not reopen_after_limit:
                 break
@@ -528,8 +532,10 @@ class UpdaterMixin:
             release_button(actions, "Open backup folder", lambda: open_path_with_default_app(backup_path))
             actions.addStretch()
             dialog.content_layout.insertLayout(dialog.content_layout.count() - 1, actions)
-        dialog.exec()
-        dialog.deleteLater()
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def show_whats_new(self) -> None:
         if QApplication.activeModalWidget() is not None:

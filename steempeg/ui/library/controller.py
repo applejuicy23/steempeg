@@ -1963,7 +1963,11 @@ class LibraryMixin:
 
         if not skip_confirm:
             confirm = DeadClipSalvageDialog(parent=self.ui, **dialog_theme(self))
-            if not (confirm.exec() and confirm.accepted_yes):
+            try:
+                confirmed = bool(confirm.exec() and confirm.accepted_yes)
+            finally:
+                confirm.deleteLater()
+            if not confirmed:
                 return
 
         # Always rebuild a fresh salvage manifest from the *decodable* data on disk
@@ -1974,7 +1978,11 @@ class LibraryMixin:
         mpd_override = self._build_salvage_manifest(clip_path)
 
         if not mpd_override:
-            DeadClipSalvageFailedDialog(parent=self.ui, **dialog_theme(self)).exec()
+            failed_dlg = DeadClipSalvageFailedDialog(parent=self.ui, **dialog_theme(self))
+            try:
+                failed_dlg.exec()
+            finally:
+                failed_dlg.deleteLater()
             return
 
         # Register so get_all_mpd_paths resolves the salvage manifest everywhere
@@ -2211,10 +2219,15 @@ class LibraryMixin:
         from steempeg.ui.message_dialog import steempeg_warning
 
         dlg = DeadClipSalvageVerifyDialog(parent=self.ui, **dialog_theme(self))
-        if dlg.exec() and dlg.accepted_yes:
+        try:
+            accepted = bool(dlg.exec() and dlg.accepted_yes)
+            always_play = dlg.always_play_salvage() if accepted else False
+        finally:
+            dlg.deleteLater()
+        if accepted:
             ok, reason = self._validate_salvage_playback(clip_path)
             if ok:
-                self._mark_clip_cured(clip_path, auto_play=dlg.always_play_salvage())
+                self._mark_clip_cured(clip_path, auto_play=always_play)
                 show_clip_cured_dialog(self.ui)
             else:
                 steempeg_warning(

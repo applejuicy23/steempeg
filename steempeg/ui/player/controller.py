@@ -4621,7 +4621,11 @@ class PlayerMixin(VideoSurfaceInput):
                 from steempeg.ui.dead_clip_dialogs import DeadClipOfferDialog, dialog_theme
 
                 offer = DeadClipOfferDialog(issues, parent=self.ui, **dialog_theme(self))
-                if offer.exec() and offer.accepted_yes and hasattr(self, "force_play_dead_clip"):
+                try:
+                    accepted = bool(offer.exec() and offer.accepted_yes)
+                finally:
+                    offer.deleteLater()
+                if accepted and hasattr(self, "force_play_dead_clip"):
                     self.force_play_dead_clip(clip_path)
                 return
 
