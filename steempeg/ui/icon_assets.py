@@ -23,6 +23,32 @@ _SOURCE_PIXMAP_CACHE: dict[str, QPixmap] = {}
 _SOURCE_MASTER_MAX_PX = 256
 
 
+def _read_source_pixmap(name: str, target_px: int) -> QPixmap:
+    """Decode raster assets or rasterize SVGs cleanly into a transparent pixmap."""
+    path = get_resource_path(name)
+    if name.lower().endswith(".svg"):
+        from PySide6.QtSvg import QSvgRenderer
+
+        renderer = QSvgRenderer(path)
+        if not renderer.isValid():
+            return QPixmap()
+        default = renderer.defaultSize()
+        base_w = max(1, default.width() if default.isValid() else target_px)
+        base_h = max(1, default.height() if default.isValid() else target_px)
+        scale = max(1, target_px) / max(base_w, base_h)
+        w = max(1, int(round(base_w * scale)))
+        h = max(1, int(round(base_h * scale)))
+        image = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        renderer.render(painter, QRectF(0.0, 0.0, float(w), float(h)))
+        painter.end()
+        return QPixmap.fromImage(image)
+    return QPixmap(path)
+
+
 def load_pixmap(name: str, size: int = 16, *, dpr: float | None = None) -> QPixmap:
     """Load a bundled asset into a transparent ``size×size`` pixmap (never stretched).
 
@@ -44,7 +70,7 @@ def load_pixmap(name: str, size: int = 16, *, dpr: float | None = None) -> QPixm
     if phys_px <= _SOURCE_MASTER_MAX_PX:
         pix = _SOURCE_PIXMAP_CACHE.get(name)
         if pix is None:
-            raw = QPixmap(get_resource_path(name))
+            raw = _read_source_pixmap(name, _SOURCE_MASTER_MAX_PX)
             if raw.isNull():
                 return QPixmap()
             if max(raw.width(), raw.height()) > _SOURCE_MASTER_MAX_PX:
@@ -57,7 +83,7 @@ def load_pixmap(name: str, size: int = 16, *, dpr: float | None = None) -> QPixm
             _SOURCE_PIXMAP_CACHE[name] = raw
             pix = raw
     else:
-        pix = QPixmap(get_resource_path(name))
+        pix = _read_source_pixmap(name, phys_px)
         if pix.isNull():
             return QPixmap()
     from steempeg.ui.icon_utils import square_fit_pixmap
