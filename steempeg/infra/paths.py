@@ -3,7 +3,9 @@
 No Qt in here.
 """
 import logging
+import ntpath
 import os
+import posixpath
 import shutil
 import subprocess
 import sys
@@ -523,3 +525,20 @@ def is_in_default_rendered_videos(file_path: str) -> bool:
         return os.path.commonpath([root, path]) == root
     except ValueError:
         return False
+
+
+def format_display_path(
+    path: str | os.PathLike[str] | None,
+    *,
+    sep: str | None = None,
+) -> str:
+    """Normalize a user-facing filesystem path to native (or given) OS separators."""
+    if path is None:
+        return ""
+    text = os.fspath(path).strip()
+    if not text:
+        return ""
+    target = sep or os.sep
+    if target == "\\":
+        return ntpath.normpath(text.replace("/", "\\"))
+    return posixpath.normpath(text.replace("\\", "/"))
