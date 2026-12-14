@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from steempeg.core import capabilities
 from steempeg.core.games import game_icon_cache_path
-from steempeg.infra.paths import is_frozen_build
+from steempeg.infra.paths import format_display_path, is_frozen_build
 from steempeg.infra.render_priority import load_render_priority
 from steempeg.ui.design_tokens import ACCENT_PRIMARY
 from steempeg.ui.cq_size_estimator import cq_size_text
@@ -2092,10 +2092,14 @@ class RenderMixin:
         dlg.open_source_clip_requested.connect(self.open_source_clip)
         # History is archived before this window; completed batches always leave the queue.
         self._clear_render_queue_silent()
-        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        try:
+            accepted = dlg.exec() == QDialog.DialogCode.Accepted
+            choice = dlg.choice() if accepted else None
+        finally:
+            dlg.deleteLater()
         if not accepted:
             return
-        if dlg.choice() == BatchCompleteChoice.OPEN_HISTORY:
+        if choice == BatchCompleteChoice.OPEN_HISTORY:
             self.show_render_queue_history()
 
     def _show_render_complete_dialog(self, job, output_file: str) -> None:
@@ -2120,10 +2124,13 @@ class RenderMixin:
         dlg.open_in_rendered_requested.connect(self.open_in_rendered_videos)
         dlg.raise_()
         dlg.activateWindow()
-        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        try:
+            accepted = dlg.exec() == QDialog.DialogCode.Accepted
+            choice = dlg.choice() if accepted else None
+        finally:
+            dlg.deleteLater()
         if not accepted:
             return
-        choice = dlg.choice()
         if choice == RenderCompleteChoice.OPEN_FOLDER:
             self.open_rendered_folder(output_file)
         elif choice == RenderCompleteChoice.PLAY:
@@ -4885,11 +4892,11 @@ class RenderMixin:
                 test_path = os.path.join(save_dir, f"{base_filename}_{counter}{ext}")
                 counter += 1
 
-            full_path = test_path
+            full_path = format_display_path(test_path)
             self.current_output_file = full_path
 
             if hasattr(self.ui, 'label_location'):
-                display_path = full_path.replace('\\', '/')
+                display_path = format_display_path(full_path)
                 self.ui.label_location.setText(display_path)
             path_row = getattr(self.ui, "output_path_row", None)
             if path_row is not None:
