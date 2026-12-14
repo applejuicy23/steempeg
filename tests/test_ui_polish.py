@@ -758,6 +758,77 @@ class UiPolishTests(unittest.TestCase):
             finally:
                 dlg_win.close()
 
+    def test_format_display_path_native_separators(self) -> None:
+        from steempeg.infra.paths import format_display_path
+
+        self.assertEqual(format_display_path(None), "")
+        self.assertEqual(format_display_path("   "), "")
+        self.assertEqual(
+            format_display_path("C:/Users/apple/rendered_videos\\clip.mp4", sep="\\"),
+            r"C:\Users\apple\rendered_videos\clip.mp4",
+        )
+        self.assertEqual(
+            format_display_path(r"\\server\share/dir//clip.mp4", sep="\\"),
+            r"\\server\share\dir\clip.mp4",
+        )
+        self.assertEqual(
+            format_display_path(r"/home/deck\Videos//clip.mp4", sep="/"),
+            "/home/deck/Videos/clip.mp4",
+        )
+
+    def test_job_output_and_folder_normalizers_use_native_sep(self) -> None:
+        import os
+
+        from steempeg.infra.paths import format_display_path
+        from steempeg.render.queue import RenderJob, RenderJobSettings
+        from steempeg.render.queue_display import format_job_output
+        from steempeg.ui.settings_prefs import (
+            normalize_export_folder,
+            normalize_screenshots_folder,
+        )
+
+        mixed_export = "C:/Users/apple/rendered_videos\\out"
+        mixed_shots = "C:/Users/apple\\Screenshots//sub"
+        self.assertEqual(normalize_export_folder(mixed_export), format_display_path(mixed_export))
+        self.assertEqual(
+            normalize_screenshots_folder(mixed_shots),
+            format_display_path(mixed_shots),
+        )
+        self.assertNotIn("/" if os.sep == "\\" else "\\", normalize_export_folder(mixed_export))
+
+        job = RenderJob(
+            clip_path="clip_1_2_3",
+            game_name="Test",
+            clip_date="2026-12-14",
+            clip_time="03:00",
+            game_icon_path="",
+            settings=RenderJobSettings(),
+            output_file="C:/Users/apple/rendered_videos\\clip_1.mp4",
+        )
+        self.assertEqual(
+            format_job_output(job),
+            f"📁 {format_display_path(job.output_file)}",
+        )
+
+    def test_qt_live_interface_scale_setting_and_linux_qt6112(self) -> None:
+        from steempeg.ui import windows_native_scale as wns
+        from steempeg.ui.settings_prefs import (
+            KEY_EXPERIMENTAL_NATIVE_SCALE,
+            KEY_LIVE_INTERFACE_SCALE,
+            load_experimental_native_scale,
+            load_live_interface_scale,
+        )
+
+        self.assertTrue(load_live_interface_scale({}))
+        self.assertTrue(load_experimental_native_scale({}))
+        self.assertFalse(load_live_interface_scale({KEY_LIVE_INTERFACE_SCALE: False}))
+        self.assertFalse(load_live_interface_scale({KEY_EXPERIMENTAL_NATIVE_SCALE: False}))
+        self.assertEqual(
+            load_experimental_native_scale({KEY_LIVE_INTERFACE_SCALE: False}),
+            load_live_interface_scale({KEY_LIVE_INTERFACE_SCALE: False}),
+        )
+        self.assertIn("6.11.2", wns._TESTED_QT_VERSIONS["linux"])
+
 
 if __name__ == "__main__":
     unittest.main()
