@@ -7009,10 +7009,10 @@ def main():
         QApplication.setAttribute(_Qt.ApplicationAttribute.AA_DontUseNativeDialogs)
 
     from steempeg.infra.cache import read_json
-    from steempeg.ui.interface_scale import InterfaceScaleController
     from steempeg.ui.settings_prefs import (
-        INTERFACE_SCALE_LABELS, KEY_INTERFACE_SCALE, KEY_LIVE_INTERFACE_SCALE,
-        load_experimental_native_scale, normalize_interface_scale, qt_interface_scale,
+        INTERFACE_SCALE_LABELS, KEY_INTERFACE_SCALE,
+        load_experimental_native_scale, load_live_interface_scale,
+        normalize_interface_scale, qt_interface_scale,
     )
 
     settings = read_json(os.path.join(get_save_directory(), "cache", "settings.json"))
@@ -7035,12 +7035,10 @@ def main():
 
         app.native_interface_scale = install_native_scale(app, startup_scale, scale_steps)
     scale_controller = getattr(app, "native_interface_scale", None)
-    if scale_controller is None and sys.platform != "linux":
-        app.timeline_interface_scale = InterfaceScaleController(startup_scale, scale_steps, app)
-        scale_controller = app.timeline_interface_scale
     if scale_controller is not None:
         # Null in older settings uses the default. Only an explicit false disables it.
-        scale_controller.set_shortcuts_enabled(settings.get(KEY_LIVE_INTERFACE_SCALE) is not False)
+        enabled = args.experimental_native_scale or load_live_interface_scale(settings)
+        scale_controller.set_shortcuts_enabled(enabled)
     app.setApplicationName("Steempeg")
     app.setApplicationDisplayName("Steempeg")
     from steempeg.ui.popup_dismiss import install_popup_opener_dismiss

@@ -18,8 +18,16 @@ INTERFACE_SCALE_LABELS = (
 )
 
 
+def load_live_interface_scale(settings: dict) -> bool:
+    """True when Qt Live Interface Scale (Ctrl + / Ctrl −) is enabled."""
+    return (
+        settings.get(KEY_LIVE_INTERFACE_SCALE) is not False
+        and settings.get(KEY_EXPERIMENTAL_NATIVE_SCALE) is not False
+    )
+
+
 def load_experimental_native_scale(settings: dict) -> bool:
-    return settings.get(KEY_EXPERIMENTAL_NATIVE_SCALE) is not False
+    return load_live_interface_scale(settings)
 
 
 def normalize_interface_scale(value: object) -> int:
@@ -354,9 +362,9 @@ def apply_default_render_tab(app, tab: object | None = None) -> int:
 
 def default_export_dir() -> str:
     """Default ``{install}/rendered_videos`` — create parents if missing."""
-    from steempeg.infra.paths import default_rendered_videos_dir
+    from steempeg.infra.paths import default_rendered_videos_dir, format_display_path
 
-    path = default_rendered_videos_dir().replace("\\", "/")
+    path = format_display_path(default_rendered_videos_dir())
     if not os.path.isdir(path):
         try:
             os.makedirs(path, exist_ok=True)
@@ -366,8 +374,9 @@ def default_export_dir() -> str:
 
 
 def normalize_export_folder(value: object | None) -> str:
-    text = str(value or "").strip().replace("\\", "/")
-    return text
+    from steempeg.infra.paths import format_display_path
+
+    return format_display_path(str(value or ""))
 
 
 def _norm_export_path(folder: str) -> str:
@@ -1585,13 +1594,15 @@ def deck_controls_enabled(settings: dict | None = None, *, app=None) -> bool:
 
 
 def normalize_screenshots_folder(value: object | None) -> str:
-    return str(value or "").strip().replace("\\", "/")
+    from steempeg.infra.paths import format_display_path
+
+    return format_display_path(str(value or ""))
 
 
 def default_screenshots_dir() -> str:
-    from steempeg.infra.paths import get_save_directory
+    from steempeg.infra.paths import format_display_path, get_save_directory
 
-    path = os.path.join(get_save_directory(), "Screenshots").replace("\\", "/")
+    path = format_display_path(os.path.join(get_save_directory(), "Screenshots"))
     if not os.path.isdir(path):
         try:
             os.makedirs(path, exist_ok=True)

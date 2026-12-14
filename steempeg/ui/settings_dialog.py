@@ -232,7 +232,7 @@ from steempeg.ui.settings_prefs import (
     load_dev_mode,
     resolve_steempeg_pro,
     load_desktop_render_layout,
-    load_experimental_native_scale,
+    load_live_interface_scale,
     load_display_timezone,
     load_ffmpeg_log_level,
     load_hwdec_preview,
@@ -1894,28 +1894,13 @@ class SettingsDialog(SteempegDialog):
         # ----- Advanced -----
         advanced, a = _tab_page(self)
         a.addWidget(self._section("Experimental features"))
-        self._chk_live_interface_scale = SteempegCheckBox("Live Interface Scale")
-        self._chk_live_interface_scale.setChecked(settings.get(KEY_LIVE_INTERFACE_SCALE) is not False)
+        self._chk_live_interface_scale = SteempegCheckBox("Qt Live Interface Scale")
+        self._chk_live_interface_scale.setChecked(load_live_interface_scale(settings))
         a.addWidget(self._chk_live_interface_scale)
         a.addWidget(self._hint(
-            "Enable Ctrl + and Ctrl − while Qt Live is active."
-            if sys.platform == "linux"
-            else "Enable Ctrl + and Ctrl −. In manual mode these shortcuts scale the player "
-            "and render controls."
+            "Scale the whole interface live with Ctrl + and Ctrl − on supported Qt builds. "
+            "Restart required when toggling."
         ))
-        self._chk_native_interface_scale = None
-        if sys.platform in ("win32", "linux"):
-            self._chk_native_interface_scale = SteempegCheckBox(
-                "Qt Live — whole interface (experimental)"
-            )
-            self._chk_native_interface_scale.setChecked(
-                load_experimental_native_scale(settings)
-            )
-            a.addWidget(self._chk_native_interface_scale)
-            a.addWidget(self._hint(
-                "Enable Live Interface Scale above and restart Steempeg to use Qt Live "
-                "on supported Qt builds."
-            ))
 
         a.addWidget(self._section("Fullscreen"))
         self._chk_test_new_fullscreen = SteempegCheckBox(
@@ -4055,9 +4040,9 @@ class SettingsDialog(SteempegDialog):
         pending[KEY_LIBRARY_IMAGE_QUALITY] = normalize_library_image_quality(
             self._combo_library_image_quality.currentData()
         )
-        pending[KEY_LIVE_INTERFACE_SCALE] = self._chk_live_interface_scale.isChecked()
-        if self._chk_native_interface_scale is not None:
-            pending[KEY_EXPERIMENTAL_NATIVE_SCALE] = self._chk_native_interface_scale.isChecked()
+        live_scale = self._chk_live_interface_scale.isChecked()
+        pending[KEY_LIVE_INTERFACE_SCALE] = live_scale
+        pending[KEY_EXPERIMENTAL_NATIVE_SCALE] = live_scale
         opened_theme = normalize_ui_theme(
             getattr(self, "_committed_ui_theme", DEFAULT_UI_THEME)
         )
@@ -4387,13 +4372,6 @@ class SettingsDialog(SteempegDialog):
         qt_app = QApplication.instance()
         scale_controller = getattr(qt_app, "native_interface_scale", None)
         shortcuts_enabled = pending[KEY_LIVE_INTERFACE_SCALE]
-        if sys.platform == "linux":
-            shortcuts_enabled = shortcuts_enabled and (
-                pending[KEY_EXPERIMENTAL_NATIVE_SCALE]
-                or getattr(qt_app, "native_scale_for_session", False)
-            )
-        elif scale_controller is None:
-            scale_controller = getattr(qt_app, "timeline_interface_scale", None)
         if scale_controller is not None:
             scale_controller.set_shortcuts_enabled(shortcuts_enabled)
         if self._settings_snapshot is not None:
