@@ -253,6 +253,9 @@ class SourcePathsBox(QWidget):
         return row
 
     def _make_path_row(self, display_text, full_path):
+        from steempeg.infra.paths import format_display_path
+
+        full_path = format_display_path(full_path)
         row = QFrame()
         row.setObjectName("srcRow")
         row.setStyleSheet(_source_row_qss())

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLay
 from steempeg.ui.pro_appearance import accent_qcolor
 
 from steempeg.core.clip_thumbnails import resolve_clip_thumbnail_ui_safe
-from steempeg.infra.paths import get_resource_path
+from steempeg.infra.paths import format_display_path, get_resource_path
 from steempeg.render.queue import JobStatus, resolve_job_game_icon_path
 from steempeg.render.queue_display import format_job_output, format_job_preset, format_job_trim
 from steempeg.ui import design_tokens as tok, ui_theme as ut
@@ -155,7 +155,14 @@ class ExportResultCard(QFrame):
         super().__init__()
         self.setObjectName("exportResultCard")
         self.status = status or job.status
-        self.output_path = output_file or job.output_file or format_job_output(job)
+        raw_path = output_file or job.output_file or ""
+        if raw_path:
+            self.output_path = format_display_path(raw_path)
+        else:
+            fallback = format_job_output(job).removeprefix("📁 ")
+            self.output_path = (
+                format_display_path(fallback) if not fallback.startswith("(") else fallback
+            )
         self.file_exists = bool(self.output_path and os.path.isfile(self.output_path))
         self.body = QVBoxLayout(self)
         self.body.setContentsMargins(12, 12, 12, 12)

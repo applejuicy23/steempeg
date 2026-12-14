@@ -13,6 +13,7 @@ from enum import Enum
 from typing import Any, Dict, Iterator, List, Optional
 
 from steempeg.infra.cache import write_text_atomic
+from steempeg.infra.paths import format_display_path
 from steempeg.render.output_formats import KNOWN_OUTPUT_EXTENSIONS, output_extension
 
 
@@ -162,7 +163,7 @@ def compute_unique_output_path(save_dir: str, base_filename: str, ext: str) -> s
     while os.path.exists(candidate):
         candidate = os.path.join(save_dir, f"{base}_{counter}{ext}")
         counter += 1
-    return candidate
+    return format_display_path(candidate)
 
 
 def game_icon_path_for_clip(cache_dir: str, clip_path: str) -> str:

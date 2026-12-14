@@ -6,6 +6,7 @@ import re
 
 from steempeg.core.dash import discovery
 from steempeg.core.trim_model import format_trim_ms, snapshot_from_settings
+from steempeg.infra.paths import format_display_path
 from steempeg.render.bitrate import format_video_mbps
 from steempeg.render.queue import RenderJob, RenderJobSettings
 
@@ -234,5 +235,5 @@ def format_job_output(job: RenderJob) -> str:
         base = (job.settings.output_basename or "rendered").strip()
         path = os.path.join(job.settings.save_dir, base)
     if path:
-        return f"📁 {path}"
+        return f"📁 {format_display_path(path)}"
     return "📁 (output not set)"
