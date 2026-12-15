@@ -5,13 +5,15 @@ import json
 import os
 import tempfile
 import unittest
+from collections import deque
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from steempeg.render.smart_renderer import repair_original_export
-from steempeg.ui.render_thread import RenderThread
+from steempeg.ui.render_thread import RenderThread, _copy_timeline_ok
 
 
 def _synthetic_packets(count: int = 120, fps: int = 10) -> list[dict]:
@@ -28,6 +30,136 @@ def _synthetic_packets(count: int = 120, fps: int = 10) -> list[dict]:
 
 
 class SmartRendererPerfTest(unittest.TestCase):
+    def test_one_pass_copy_requires_consistent_clocks(self) -> None:
+        video = {"start_time": "0.033", "duration": "182.854"}
+        audio = {"start_time": "0.040", "duration": "182.891"}
+        info = {"video": video, "audio": audio, "format": {"duration": "182.897"}}
+        self.assertTrue(_copy_timeline_ok(info, 183))
+        self.assertTrue(_copy_timeline_ok(dict(info, audio=None), 183))
+        self.assertFalse(_copy_timeline_ok(info, 18))
+        self.assertFalse(_copy_timeline_ok(dict(info, format={"duration": "1082"}), 183))
+        self.assertFalse(_copy_timeline_ok(dict(info, audio=dict(audio, start_time="4")), 183))
+        self.assertFalse(_copy_timeline_ok(dict(info, video=dict(video, duration="N/A")), 183))
+
+    def test_healthy_full_dash_export_copies_once_without_encoding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "session.mpd"
+            src.write_text('<MPD mediaPresentationDuration="PT10S"/>', encoding="utf-8")
+            out = Path(tmp) / "out.mp4"
+            rt = RenderThread(
+                [str(src)], "Original", str(out), "ffmpeg", tmp, "hevc_nvenc",
+                "12M", "Original", False, False, "Copy", "192k",
+            )
+            results = []
+            rt.finished_signal.connect(lambda ok, err, path: results.append((ok, err, path)))
+
+            def copy_part(cmd, **kwargs):
+                self.assertIn("-c copy", cmd)
+                self.assertNotIn("-shortest", cmd)
+                Path(kwargs["temp_mp4"]).write_bytes(b"mp4")
+
+            info = {"video": {"start_time": "0", "duration": "10"}, "format": {"duration": "10"}}
+            with (
+                patch.object(rt, "_run_encoded_part", side_effect=copy_part) as copy,
+                patch.object(rt, "_start_ffmpeg", side_effect=AssertionError("extra remux")),
+                patch("steempeg.ui.render_thread.probe_media_streams", return_value=info),
+            ):
+                rt.run()
+            self.assertEqual(results, [(True, "", str(out))])
+            self.assertEqual(out.read_bytes(), b"mp4")
+            self.assertEqual(rt.copy_durations, (10.0, 10.0, 10.0))
+            copy.assert_called_once()
+
+    def test_completed_copy_reuses_durations_but_still_checks_expected_length(self) -> None:
+        from steempeg.core.rendered_health import assess_rendered_health
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "steempeg.core.rendered_health.probe_stream_and_format_durations"
+        ) as probe:
+            path = Path(tmp) / "output.mp4"
+            path.write_bytes(b"mp4")
+            result = assess_rendered_health(
+                str(path), expected_duration_sec=300.0, measured_durations=(30.0, 30.0),
+            )
+            probe.assert_not_called()
+            self.assertEqual(result.report.level.value, "degraded")
+
+    def test_strict_decode_cache_requires_identical_content_and_success(self) -> None:
+        from steempeg.render import original_cut as cut
+
+        payload = b"good"
+        checks = []
+
+        def run(cmd):
+            if "-err_detect" in cmd:
+                checks.append(payload)
+                return "bad bitstream" if payload == b"bad!" else ""
+            Path(cmd[-1]).write_bytes(payload)
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cut, "_CLEAN_SPANS", deque()):
+            work = Path(tmp)
+            target = work / "body.ts"
+
+            def verify():
+                return cut._check_decode_span(
+                    "ffmpeg", work / "source.mp4", 0, Fraction(0), Fraction(2),
+                    Fraction(1, 90000), run, lambda: None, probe_dir=work, keep_probe_ts=target,
+                )
+
+            self.assertTrue(verify())
+            target.unlink()
+            self.assertTrue(verify())
+            self.assertEqual(target.read_bytes(), payload)
+            payload = b"bad!"
+            self.assertFalse(verify())
+            self.assertFalse(verify())
+            self.assertEqual(checks, [b"good", b"bad!", b"bad!"])
+
+    def test_codec_probe_does_not_dump_video_payload(self) -> None:
+        from steempeg.render.multi_trim import probe_video_packets
+
+        def run(cmd):
+            self.assertNotIn("-show_data", cmd)
+            self.assertIn("-show_data_hash", cmd)
+            return json.dumps({
+                "streams": [{"duration": "1.0", "extradata_hash": "SHA256:abc"}],
+                "packets": [{"pts": 0, "dts": 0, "duration": 90000}],
+            })
+
+        result = probe_video_packets("ffprobe", "part.mp4", run=run, include_extradata=True)
+        self.assertEqual(result["extradata_hash"], "SHA256:abc")
+        self.assertEqual(result["packets"], 1)
+
+    def test_trim_normalizes_dash_jump_before_seeking_even_with_repair_disabled(self) -> None:
+        from steempeg.render import smart_renderer as sr
+
+        calls = []
+
+        def stop_after_stage(cmd, **kwargs):
+            calls.append(cmd)
+            raise RuntimeError("stop after stage")
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(sr, "_resolve_executable", side_effect=str),
+            patch.object(sr, "initial_decode_timeline_jump", return_value=947.0),
+        ):
+            src = Path(tmp) / "session.mpd"
+            src.write_text("<MPD/>", encoding="utf-8")
+            with self.assertRaisesRegex(sr.OriginalExportError, "stop after stage"):
+                sr.export_original_trimmed(
+                    [src], Path(tmp) / "out.mp4", "ffmpeg", [(40, 50)],
+                    repair_damage=False, mute_audio=False, audio_format="AAC",
+                    audio_bitrate="192k", run=stop_after_stage, progress=lambda _: None,
+                    check_cancelled=lambda: None,
+                )
+        self.assertEqual(len(calls), 1)
+        self.assertIn("-bsf:v", calls[0])
+        self.assertIn("copy", calls[0])
+        self.assertNotIn("-ss", calls[0])
+        self.assertNotIn("-shortest", calls[0])
+
     def _run_mocked_repair(
         self,
         *,
@@ -55,7 +187,7 @@ class SmartRendererPerfTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             ffmpeg_bin = root / "ffmpeg"
-            ffprobe_bin = root / "ffprobe"
+            ffprobe_bin = root / ("ffprobe.exe" if os.name == "nt" else "ffprobe")
             ffmpeg_bin.write_text("", encoding="utf-8")
             ffprobe_bin.write_text("", encoding="utf-8")
             src = root / "session.mpd"
@@ -65,7 +197,7 @@ class SmartRendererPerfTest(unittest.TestCase):
             def fake_run(argv, *, env=None, on_frame=None, on_progress=None):
                 cmd = [str(x) for x in argv]
                 seen_cmds.append(cmd)
-                exe = Path(cmd[0]).name
+                exe = Path(cmd[0]).stem
                 if exe == "ffprobe":
                     if "packet=dts:format=duration" in cmd:
                         return json.dumps(verify_payload)
@@ -96,6 +228,8 @@ class SmartRendererPerfTest(unittest.TestCase):
 
     def test_repair_uses_nvenc_and_caps_span_at_six_seconds(self) -> None:
         cmds = self._run_mocked_repair(preferred_encoder="hevc_nvenc", jump=37.285)
+        stage = next(c for c in cmds if Path(c[-1]).name == "source.mp4" and "-bsf:v" in c)
+        self.assertNotIn("-shortest", stage)
         head_cmds = [c for c in cmds if Path(c[-1]).name == "head.ts"]
         self.assertEqual(len(head_cmds), 1)
         self.assertIn("hevc_nvenc", head_cmds[0])
