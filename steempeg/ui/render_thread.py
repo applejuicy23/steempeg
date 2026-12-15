@@ -6,11 +6,13 @@ Qt-free command-building and execution logic will later move into render/command
 and render/job.py; for now the whole worker lives here in the Qt layer.
 """
 import logging
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from threading import Lock
 
 import psutil
@@ -61,6 +63,33 @@ _COPY_TIMELINE_ERROR = re.compile(
     r"non[- ]monoton\w*.*\bdts\b|\bdts\b.*out of order|corrupt(?:ed)? (?:input )?packet",
     re.IGNORECASE,
 )
+_FFMPEG_PROGRESS_KEY = re.compile(
+    r"frame|fps|stream_\d+_\d+_q|bitrate|total_size|out_time(?:_us|_ms)?|"
+    r"dup_frames|drop_frames|speed|progress"
+)
+
+
+def _copy_timeline_ok(info: dict, expected_seconds: float) -> bool:
+    """Only publish a one-pass MP4 when its track and container clocks agree."""
+    video = info.get("video") or {}
+    audio = info.get("audio")
+    try:
+        duration = float(video["duration"])
+        start = float(video["start_time"])
+        end = start + duration
+        if not (math.isfinite(duration) and duration > 0 and 0 <= start <= 0.1):
+            return False
+        # Chunk count rounds up to the last three-second Steam fragment.
+        if expected_seconds > 0 and abs(duration - expected_seconds) > 3.5:
+            return False
+        if audio:
+            audio_start = float(audio["start_time"])
+            audio_end = audio_start + float(audio["duration"])
+            if not (abs(start - audio_start) <= 0.08 and abs(end - audio_end) <= 0.08):
+                return False
+        return abs(float(info["format"]["duration"]) - end) <= 0.1
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 class RenderThread(QThread):
@@ -142,6 +171,7 @@ class RenderThread(QThread):
         self._can_pause_process = False
         self._process_has_children = False
         self.last_original_stats: dict | None = None
+        self.copy_durations: tuple[float, float, float] | None = None
         self._last_repair_error = ""
 
     @staticmethod
@@ -270,9 +300,8 @@ class RenderThread(QThread):
     ) -> None:
         """Run one ffmpeg invocation for a part; raise on cancel / failure."""
         logging.debug(f"FFmpeg cmd for part {part_index} ({step + 1}/{steps}): {cmd}")
-        process = self._start_ffmpeg(
-            cmd, cwd=cwd, creation_flags=creation_flags, can_pause=True
-        )
+        started = time.monotonic()
+        process = self._start_ffmpeg(cmd, cwd=cwd, creation_flags=creation_flags, can_pause=True)
 
         progress_duration = expected_duration
         last_ffmpeg_output = []
@@ -329,6 +358,8 @@ class RenderThread(QThread):
 
         if watch_copy and (copy_error or process.returncode != 0):
             raise _OriginalCopyFailed(copy_error or "\n".join(last_ffmpeg_output))
+        if self._is_original_video_export():
+            logging.info("Original copy part %d took %.3fs", part_index + 1, time.monotonic() - started)
         if process.returncode != 0:
             error_details = "\n".join(last_ffmpeg_output)
             logging.error(f"FFmpeg ERROR in part {part_index}:\n{error_details}")
@@ -564,7 +595,7 @@ class RenderThread(QThread):
                 for line in process.stdout:
                     if self.is_cancelled:
                         break
-                    key, _, value = line.strip().partition("=")
+                    key, separator, value = line.strip().partition("=")
                     if key == "frame" and value.isdecimal():
                         last_frame = int(value)
                         if on_frame is not None:
@@ -578,7 +609,10 @@ class RenderThread(QThread):
                             pass
                     elif key == "progress" and on_progress is not None:
                         on_progress(last_frame, last_time_us)
-                    lines.append(line)
+                    # Strict decode probes need diagnostics only. Progress shares
+                    # the pipe with stderr and must never trigger a false repair.
+                    if not separator or not _FFMPEG_PROGRESS_KEY.fullmatch(key):
+                        lines.append(line)
                 output = "".join(lines)
         finally:
             self._wait_ffmpeg(process)
@@ -880,9 +914,10 @@ class RenderThread(QThread):
         two_pass_logs: list[str],
         repair_fallback: bool,
         watch_original_copy: bool,
-    ) -> bool:
-        """Render single-trim or full-clip MPD parts via the v61 command path."""
+    ) -> tuple[bool, bool]:
+        """Return whether to watch for timeline errors and whether to remux."""
         watch_part = False
+        needs_final_remux = False
         for idx, mpd in enumerate(self.mpd_paths):
             if self.is_cancelled:
                 raise Exception("Render cancelled by user.")
@@ -898,6 +933,10 @@ class RenderThread(QThread):
                     fps_arg = f"-r {match_fps.group(1)} "
 
             is_mpd = safe_mpd.lower().endswith(".mpd")
+            check_mp4 = (
+                is_mpd and len(self.mpd_paths) == 1 and ext.lower() == ".mp4"
+                and self._is_original_video_export()
+            )
             input_fix = "-fflags +igndts " if is_mpd else ""
             copy_ts_fix = (
                 f'-bsf:v "{DASH_COPY_TIMESTAMP_FILTER}" '
@@ -943,7 +982,11 @@ class RenderThread(QThread):
                         f'-c:v {enc} -b:v {bitrate} {pix_args}{base_audio} -y "{temp_mp4}"'
                     )
                 else:
-                    self._stream_copy_used = True
+                    needs_final_remux = True
+                    if check_mp4:
+                        # Do the final timestamp shift here. -shortest must wait
+                        # until after DASH timestamp normalization, if needed.
+                        copy_ts_fix += "-avoid_negative_ts make_zero "
                     if self.mute_audio:
                         cmd = (
                             f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" '
@@ -996,7 +1039,7 @@ class RenderThread(QThread):
                         f'-c:v {enc} {rate_args}{pix_args}{base_audio} -y "{temp_mp4}"'
                     )
                 else:
-                    self._stream_copy_used = True
+                    needs_final_remux = True
                     cmd = (
                         f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" '
                         f'{fps_arg}-c copy {copy_ts_fix}-y "{temp_mp4}"'
@@ -1031,17 +1074,35 @@ class RenderThread(QThread):
                     raise
 
             part_count = len(self.mpd_paths)
+            if needs_final_remux and check_mp4:
+                needs_final_remux = not self._can_publish_original_mp4(temp_mp4, expected_duration)
             self._report_part_progress(idx, part_count, (idx + 1) * 100.0 / part_count)
-        return watch_part
+        return watch_part, needs_final_remux
+
+    def _can_publish_original_mp4(self, part: str, expected_duration: float) -> bool:
+        try:
+            info = probe_media_streams(
+                ffprobe_beside(self.ffmpeg_exe), part, run=self._run_smart_command
+            )
+        except (OSError, RuntimeError, ValueError):
+            self._check_cancelled()
+            return False
+        if not _copy_timeline_ok(info, expected_duration):
+            return False
+        # This exact MP4 is moved unchanged. Keep the measurements for the
+        # library so the UI doesn't rescan the source and open it twice again.
+        self.copy_durations = (
+            expected_duration, float(info["video"]["duration"]), float(info["format"]["duration"]),
+        )
+        return True
 
     def _run_export(self, encoder: str, *, repair_fallback=False) -> None:
         temp_files = []
         two_pass_logs: list[str] = []
         concat_file = None
-        # Tracks whether any part was produced via raw stream copy. Copied parts can
-        # inherit a corrupt Steam decode timeline, so single-file output needs a final
-        # remux pass (instead of a plain move) to rewrite clean container headers.
-        self._stream_copy_used = False
+        # Copied parts can inherit corrupt Steam timestamps. Keep the final
+        # remux for suspect clocks and containers other than MP4.
+        needs_final_remux = False
         watch_original_copy = not repair_fallback and self._smart_renderer_active()
         try:
             creation_flags = 0x08000000 if sys.platform == "win32" else 0
@@ -1074,7 +1135,7 @@ class RenderThread(QThread):
                     two_pass_logs=two_pass_logs,
                 )
             else:
-                watch_part = self._run_single_or_full_export(
+                watch_part, needs_final_remux = self._run_single_or_full_export(
                     encoder=encoder,
                     device_args=device_args,
                     upload=upload,
@@ -1095,11 +1156,13 @@ class RenderThread(QThread):
             if len(temp_files) == 1:
                 # 99% of cases: No need to use the buggy 'concat' demuxer for a single file!
                 self.progress_signal.emit("Finalizing...")
+                if self._is_original_video_export():
+                    logging.info("Original finalization: %s", "remux" if needs_final_remux else "move")
 
                 if os.path.exists(self.output_file):
                     os.remove(self.output_file)
 
-                if self._stream_copy_used:
+                if needs_final_remux:
                     # The setts pass fixes presentation timestamps but MKV/Matroska can
                     # still inherit a bogus segment Duration when audio track metadata is
                     # corrupt (Steam A/V offset clips). Remux with -shortest so the
