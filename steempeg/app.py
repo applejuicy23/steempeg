@@ -1,3 +1,9 @@
+if __name__ == "__main__":
+    # Divert frozen Windows preview workers before loading Qt, mpv or the UI.
+    from multiprocessing import freeze_support
+
+    freeze_support()
+
 from time import perf_counter as _startup_perf_counter
 _STARTUP_ENTRY = _startup_perf_counter()
 
