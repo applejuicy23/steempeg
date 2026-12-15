@@ -121,6 +121,19 @@ def _make_sample_job(
 class Phase4PureLogicTests(unittest.TestCase):
     """Pure Python tests for Multi-Trim planning, compatibility, target size & queue helpers."""
 
+    def test_original_with_trim_disabled_ignores_saved_ranges_and_encoder_probes(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            job = _make_sample_job(
+                d, is_trim_mode=False, trim_start_ms=1000, trim_end_ms=11000,
+                trim_ranges=[{"id": "old", "start_ms": 1000, "end_ms": 11000}],
+            )
+            with mock.patch("steempeg.ui.render_job_builder.capabilities.av1_encoder_available") as probe:
+                params = resolve_render_params(job, "ffmpeg")
+            probe.assert_not_called()
+            self.assertEqual(params.trim_ranges, [])
+            self.assertEqual(params.trim_duration_sec, -1.0)
+            self.assertEqual(params.trim_start_sec, -1.0)
+
     def test_normalize_ranges_and_slicing(self) -> None:
         raw = [(5.0, 7.0), (-2.0, 1.5), (1.0, 4.0), (8.0, 8.0), (9.0, float("nan"))]
         norm = normalize_trim_ranges(raw)
@@ -662,6 +675,44 @@ class Phase4RealMediaIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 [f.name for f in Path(d).iterdir() if f.name.startswith("temp_")], []
             )
+
+    def test_original_keeps_held_opening_frame_and_late_audio(self) -> None:
+        """A Steam recording can display one frame for seconds before audio begins."""
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "held.mp4"
+            subprocess.run(
+                [
+                    self.ff, "-nostdin", "-v", "error",
+                    "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=10",
+                    "-itsoffset", "2.2", "-f", "lavfi", "-i", "sine=f=500:r=48000:d=7.8",
+                    "-vf", r"select=eq(n\,0)+gte(n\,60)", "-fps_mode", "passthrough",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-g", "30",
+                    "-bf", "0", "-c:a", "aac", str(src),
+                ],
+                check=True,
+            )
+            for ranges, expected in [([(0.4, 1.4)], 1.0), ([(0.4, 5.4), (6.0, 9.0)], 8.0)]:
+                out = Path(d) / f"held_{len(ranges)}.mp4"
+                ok, err, _, stats = self._run_render_thread_full(
+                    mpd_paths=[str(src)], quality_text="Original", fps_text="Original",
+                    output_file=str(out), ffmpeg_exe=self.ff, save_dir=d,
+                    selected_encoder="libx264", video_bitrate="2M", audio_only=False,
+                    mute_audio=False, audio_format="AAC", audio_bitrate_kbps="128k",
+                    trim_ranges=ranges, smart_renderer=True,
+                )
+                self.assertTrue(ok, err)
+                self.assertAlmostEqual(stats["v_dur"], expected, delta=0.05)
+                self._assert_clean_video(out, stats["packets"])
+                pcm = subprocess.check_output([
+                    self.ff, "-v", "error", "-i", str(out), "-vn", "-ar", "8000",
+                    "-ac", "1", "-f", "u8", "-",
+                ])
+                # The first trim starts 1.8 s before the sine wave. A later
+                # trim must not incur that initial silence for a second time.
+                self.assertLess(max(abs(v - 128) for v in pcm[:int(1.7 * 8000)]), 3)
+                if len(ranges) > 1:
+                    self.assertGreater(max(pcm[2 * 8000:3 * 8000]), 132)
+                    self.assertGreater(max(pcm[5 * 8000:6 * 8000]), 132)
 
     def test_matrix_scenarios_a_b_healthy_original_and_single_trim(self) -> None:
         """Scenarios A & B (H.264/HEVC) + 1 Trim + short/mixed ranges without env var."""
