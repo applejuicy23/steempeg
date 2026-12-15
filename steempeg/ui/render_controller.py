@@ -7896,6 +7896,7 @@ class RenderMixin:
 
     def start_render_thread(self):
         """Prepares parameters and starts rendering (single clip or full queue)."""
+        requested = time.monotonic()
         if getattr(self, '_is_rendering', False):
             return
 
@@ -7929,6 +7930,7 @@ class RenderMixin:
         if job is None:
             steempeg_warning(self.ui, "Error", "session.mpd files not found inside this clip!")
             return
+        logging.debug("Render job preparation took %.3fs", time.monotonic() - requested)
         self._start_render_job(job)
 
     def start_queue_batch_render(self) -> None:
@@ -8023,6 +8025,7 @@ class RenderMixin:
     def _start_render_job(self, job, batch_mode: bool = False) -> None:
         from steempeg.ui.settings_prefs import resolve_app_export_folder
 
+        preparing = time.monotonic()
         clip_path = getattr(job, "clip_path", None) or ""
         if self._is_rendered_export_path(clip_path) or not self._is_export_clip_path(clip_path):
             steempeg_warning(
@@ -8171,6 +8174,11 @@ class RenderMixin:
             self.render_thread.progress_signal.connect(self._on_render_progress)
             self.render_thread.finished_signal.connect(self.on_render_finished)
             self._render_started_monotonic = time.monotonic()
+            logging.info(
+                "Render setup took %.3fs (preset=%s, fps=%s, trims=%d, sources=%d, smart=%s)",
+                self._render_started_monotonic - preparing, params.quality_text, params.fps_text,
+                len(params.trim_ranges), len(params.all_mpds), params.smart_renderer,
+            )
             self._last_render_elapsed_sec = None
             self.render_thread.start()
         except Exception as e:
@@ -8587,8 +8595,11 @@ class RenderMixin:
 
     def on_render_finished(self, success, error_msg, output_file):
         """ Fires when the background rendering thread exits. """
+        received = time.monotonic()
         started = getattr(self, "_render_started_monotonic", None)
-        self._last_render_elapsed_sec = max(0.0, time.monotonic() - started) if started is not None else None
+        self._last_render_elapsed_sec = max(0.0, received - started) if started is not None else None
+        if started is not None:
+            logging.info("Render worker finished in %.3fs", self._last_render_elapsed_sec)
         self._render_started_monotonic = None
         # Source-gone abort kills FFmpeg via cancel(); remap to ERROR so the job
         # is not quietly put back to QUEUED like a user Cancel.
@@ -8682,6 +8693,7 @@ class RenderMixin:
                 )
                 if not getattr(self, "_queue_batch_active", False):
                     self._archive_single_render_to_history(active_job, output_file)
+                logging.info("Render completion processing took %.3fs", time.monotonic() - received)
                 self._show_render_complete_dialog(active_job, output_file)
                 # The finished result is archived and its queue rows removed;
                 # the temporary header plaque leaves with the dialog.
