@@ -649,7 +649,6 @@ def _encode_short_segment(
             "-video_track_timescale", "90000",
             "-tag:v", tag,
             "-an",
-            "-movflags", "+faststart",
             str(out_path),
         ]
 
@@ -672,6 +671,24 @@ def _encode_short_segment(
     if not out_path.is_file() or out_path.stat().st_size == 0:
         raise OriginalExportError("Local short-segment encode produced an empty file.")
     return had_damage
+
+
+def _ts_concat_input(parts: list[Path], combined: Path, check_cancelled) -> str:
+    """Read TS parts on their shared clock without another full disk copy."""
+    if len(parts) == 1:
+        return str(parts[0])
+    paths = [str(p) for p in parts]
+    url = "concat:" + "|".join(paths)
+    if len(url) < 24000 and all("|" not in p for p in paths):
+        return url
+    # Literal separators and very long command lines cannot use concat:.
+    with combined.open("wb") as dest:
+        for part in parts:
+            with part.open("rb") as src:
+                while chunk := src.read(4 * 1024 * 1024):
+                    check_cancelled()
+                    dest.write(chunk)
+    return str(combined)
 
 
 def _probe_ts_timing(
@@ -1178,13 +1195,7 @@ def cut_original_segment(
     if on_progress is not None:
         on_progress(0.85)
 
-    combined_ts = seg_dir / "combined.ts"
-    with combined_ts.open("wb") as dest:
-        for ts_part in ordered_ts:
-            with ts_part.open("rb") as src_f:
-                while chunk := src_f.read(4 * 1024 * 1024):
-                    check_cancelled()
-                    dest.write(chunk)
+    combined_ts = _ts_concat_input(ordered_ts, seg_dir / "combined.ts", check_cancelled)
 
     mux_tag = tag or ("hev1" if codec == "hevc" else "avc1")
     invoke_ffmpeg_run(
@@ -1198,7 +1209,6 @@ def cut_original_segment(
             "-tag:v", mux_tag,
             "-output_ts_offset", _sec_str(-frames[0]),
             "-an",
-            "-movflags", "+faststart",
             str(part_out),
         ],
         on_progress=_make_cmd_progress(on_progress, 0.86, 0.96, expected_frames=len(frames)),
@@ -1219,7 +1229,6 @@ def cut_original_segment(
                     "-tag:v", "hev1",
                     "-output_ts_offset", _sec_str(-frames[0]),
                     "-an",
-                    "-movflags", "+faststart",
                     str(part_out),
                 ]
             )

@@ -33,6 +33,7 @@ from steempeg.render.original_cut import (
     _filter_decode_warnings,
     _make_cmd_progress,
     _resolve_hardware_encoder,
+    _ts_concat_input,
     cut_original_segment,
     invoke_ffmpeg_run,
 )
@@ -244,20 +245,8 @@ def repair_original_export(
             on_frame=lambda frame: report("Rendering", fixing_end, copying_end, frame, tail_count))
         # Both streams carry their parameter sets in-band and share the same
         # clock. The healthy suffix needs its own codec headers after the seam.
-        if os.name != "nt" and "|" not in str(head) and "|" not in str(tail):
-            report("Rendering", copying_end, merging_start, 1, 1)
-            concat_input = f"concat:{head}|{tail}"
-        else:
-            total_bytes = head.stat().st_size + tail.stat().st_size
-            report("Rendering", copying_end, merging_start, 0, total_bytes)
-            with combined.open("wb") as dest:
-                for part in (head, tail):
-                    with part.open("rb") as data:
-                        while chunk := data.read(4 * 1024 * 1024):
-                            check_cancelled()
-                            dest.write(chunk)
-                        report("Rendering", copying_end, merging_start, dest.tell(), total_bytes)
-            concat_input = str(combined)
+        concat_input = _ts_concat_input([head, tail], combined, check_cancelled)
+        report("Rendering", copying_end, merging_start, 1, 1)
         cut = work / "repaired.mp4"
         tag = "hev1" if codec == "hevc" else "avc3"
         run([*ff, "-copyts", "-itsoffset", "-10", "-i", concat_input, "-i", str(staged),
