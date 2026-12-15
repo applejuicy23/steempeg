@@ -21,7 +21,7 @@ from steempeg.ui.render_pro_controls import (
     snapshot_pro_fields,
 )
 from steempeg.ui.widgets.combo_chrome import set_combo_index_if_enabled
-from steempeg.render.output_formats import resolve_video_encoder
+from steempeg.render.output_formats import is_original_video_export, resolve_video_encoder
 from steempeg.render.queue import (
     RenderJob,
     RenderJobSettings,
@@ -366,7 +366,7 @@ def _ui_encoder_snapshot(app: SteempegApp) -> tuple[str, str, str]:
     encoder_codec = resolve_video_encoder(
         codec_raw,
         str(encoder_codec or "libx264"),
-        capabilities.av1_encoder_available(),
+        "AV1" in codec_raw and capabilities.av1_encoder_available(),
     )
     encode_speed = "balanced"
     if hasattr(ui, "combo_encode_speed"):
@@ -506,7 +506,7 @@ def snapshot_settings_from_ui(
     encoder_codec = resolve_video_encoder(
         codec_raw,
         str(encoder_codec),
-        capabilities.av1_encoder_available(),
+        "AV1" in codec_raw and capabilities.av1_encoder_available(),
     )
 
     container_format = (
@@ -905,11 +905,16 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
     quality_text = s.quality_text
     fps_text = s.fps_text
     bitrate_text = s.bitrate_text
-    selected_encoder = resolve_video_encoder(
-        s.codec_text,
-        s.encoder_codec,
-        capabilities.av1_encoder_available(),
-    )
+    # Original needs only the requested encoder family for possible local
+    # repairs. Don't run hardware test encodes on the UI thread for a copy.
+    if is_original_video_export(quality_text, fps_text, s.audio_only):
+        selected_encoder = s.encoder_codec or "libx264"
+    else:
+        selected_encoder = resolve_video_encoder(
+            s.codec_text,
+            s.encoder_codec,
+            "AV1" in s.codec_text and capabilities.av1_encoder_available(),
+        )
 
     from steempeg.core.trim_model import snapshot_from_settings
 

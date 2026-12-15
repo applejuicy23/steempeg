@@ -122,6 +122,7 @@ from steempeg.render.output_formats import (
     OUTPUT_PRESETS,
     VIDEO_CODEC_ITEMS,
     audio_needs_bitrate,
+    is_original_video_export,
     is_valid_output_combo,
     normalize_container,
     output_extension,
@@ -8112,7 +8113,8 @@ class RenderMixin:
 
         from steempeg.render.gpu_decode import job_uses_nvdec
 
-        gpu_decode = job_uses_nvdec(
+        copying = is_original_video_export(params.quality_text, params.fps_text, params.audio_only)
+        gpu_decode = not copying and job_uses_nvdec(
             self,
             job,
             params.selected_encoder,

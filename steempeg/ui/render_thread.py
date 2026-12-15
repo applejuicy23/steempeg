@@ -18,7 +18,7 @@ import psutil
 from PySide6.QtCore import QThread, Signal
 
 from steempeg.core.capabilities import vaapi_device, vaapi_software_encoder
-from steempeg.render.output_formats import build_audio_args, video_encoder_extra_args
+from steempeg.render.output_formats import build_audio_args, is_original_video_export, video_encoder_extra_args
 from steempeg.render import pro_encoding as pro
 from steempeg.render.gpu_decode import (
     ffprobe_beside,
@@ -588,12 +588,7 @@ class RenderThread(QThread):
         return output
 
     def _is_original_video_export(self) -> bool:
-        return (
-            "Original" in self.quality_text
-            and "Target File" not in self.quality_text
-            and "Original" in self.fps_text
-            and not self.audio_only
-        )
+        return is_original_video_export(self.quality_text, self.fps_text, self.audio_only)
 
     def _effective_original_trim_ranges(self) -> list[tuple[float, float]]:
         if len(self.trim_ranges) >= 2:
@@ -1053,7 +1048,7 @@ class RenderThread(QThread):
             device_args = ""
             upload = ""
             software_encoder = vaapi_software_encoder(encoder)
-            if software_encoder and not self.audio_only:
+            if software_encoder and not self.audio_only and not self._is_original_video_export():
                 device = vaapi_device(encoder, self.ffmpeg_exe)
                 if device:
                     device_args = f'-vaapi_device "{device}" '

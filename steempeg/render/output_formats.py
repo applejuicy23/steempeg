@@ -129,6 +129,11 @@ def is_valid_output_combo(
     return True
 
 
+def is_original_video_export(quality: str, fps: str, audio_only: bool) -> bool:
+    """Original video at source frame rate uses copy or local edge repair."""
+    return not audio_only and "Original" in quality and "Target File" not in quality and "Original" in fps
+
+
 def resolve_video_encoder(codec_text: str, base_encoder: str, available_av1: bool = True) -> str:
     """Map UI video codec + hardware encoder pick to ffmpeg -c:v name."""
     base = str(base_encoder or "libx264")
