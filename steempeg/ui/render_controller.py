@@ -2021,6 +2021,7 @@ class RenderMixin:
             clip_name = os.path.basename(job.clip_path or "")
             app_id = parse_app_id_from_name(clip_name) or parse_app_id_from_clip_folder(clip_name)
             expected_sec = None
+            measured_durations = None
             s = job.settings
             trim_snap = snapshot_from_settings(s)
             if trim_snap.is_trim_mode and trim_snap.total_duration_ms > 0:
@@ -2028,7 +2029,13 @@ class RenderMixin:
             elif not trim_snap.is_trim_mode:
                 # Full-clip job: source length is a fair abort/mismatch check.
                 # Trim jobs must NOT use full source — that caused false "849s vs 12s".
-                expected_sec = duration_from_source_clip(job.clip_path)
+                worker = getattr(self, "render_thread", None)
+                clocks = getattr(worker, "copy_durations", None)
+                if clocks and getattr(worker, "output_file", None) == output_file:
+                    expected_sec, stream_sec, format_sec = clocks
+                    measured_durations = (stream_sec, format_sec)
+                else:
+                    expected_sec = duration_from_source_clip(job.clip_path)
             if not is_sane_media_duration(expected_sec):
                 expected_sec = None
 
@@ -2053,6 +2060,7 @@ class RenderMixin:
                 output_file,
                 expected_duration_sec=expected_sec,
                 cache_dir=getattr(self, "cache_dir", None),
+                measured_durations=measured_durations,
             )
             apply_assessment_to_companion(
                 output_file,

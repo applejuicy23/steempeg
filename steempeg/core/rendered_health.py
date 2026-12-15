@@ -132,6 +132,7 @@ def assess_rendered_health(
     *,
     expected_duration_sec: float | None = None,
     cache_dir: str | None = None,
+    measured_durations: tuple[float, float] | None = None,
 ) -> RenderedHealthAssessment:
     """Assess a flat export. Does not apply the cured overlay."""
     if not file_path or not os.path.isfile(file_path):
@@ -139,7 +140,10 @@ def assess_rendered_health(
             ClipHealthReport(ClipHealth.DEAD, ["File missing or unreadable"]),
         )
 
-    stream, fmt = probe_stream_and_format_durations(file_path)
+    if measured_durations and all(is_sane_media_duration(d) for d in measured_durations):
+        stream, fmt = measured_durations
+    else:
+        stream, fmt = probe_stream_and_format_durations(file_path)
     playable = stream if stream is not None else fmt
     logging.debug(
         "Rendered health probe %s: stream=%s format=%s",
