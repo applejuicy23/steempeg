@@ -442,11 +442,6 @@ class PlayerMixin(VideoSurfaceInput):
                     self.custom_timeline._cancel_sniper_leave_warm()
                 except Exception:
                     pass
-            if hasattr(self.custom_timeline, "sniper_timer"):
-                try:
-                    self.custom_timeline.sniper_timer.stop()
-                except Exception:
-                    pass
             if hasattr(self.custom_timeline, 'sniper'):
                 sniper = self.custom_timeline.sniper
                 if sniper is not None:
@@ -604,11 +599,6 @@ class PlayerMixin(VideoSurfaceInput):
             if hasattr(tl, "_cancel_sniper_leave_warm"):
                 try:
                     tl._cancel_sniper_leave_warm()
-                except Exception:
-                    pass
-            if hasattr(tl, "sniper_timer"):
-                try:
-                    tl.sniper_timer.stop()
                 except Exception:
                     pass
             sniper = getattr(tl, "sniper", None)
@@ -3472,7 +3462,6 @@ class PlayerMixin(VideoSurfaceInput):
         canvas.current_offset_ms = 0
         canvas.rendered_media_path = None
         canvas._hover_preview_bucket = -1
-        canvas._batch_thumbs_busy = False
         if hasattr(canvas, "notify_markers_changed"):
             canvas.notify_markers_changed(animate=True)
         else:
@@ -3486,8 +3475,6 @@ class PlayerMixin(VideoSurfaceInput):
 
         if hasattr(self, "thumb_thread") and self.thumb_thread and self.thumb_thread.isRunning():
             self._stop_timeline_thumb_batch()
-        else:
-            self._set_timeline_batch_thumbs_busy(False)
 
         if hasattr(self, "custom_timeline") and hasattr(self.custom_timeline, "canvas"):
             sniper = getattr(self.custom_timeline.canvas, "sniper", None)
@@ -3586,10 +3573,6 @@ class PlayerMixin(VideoSurfaceInput):
             pass
         # Health badge / quality populate after first paint — markers load in parallel.
         self._flush_deferred_clip_open_work(switch_gen)
-
-    def _set_timeline_batch_thumbs_busy(self, busy: bool) -> None:
-        if hasattr(self, "custom_timeline") and hasattr(self.custom_timeline, "canvas"):
-            self.custom_timeline.canvas._batch_thumbs_busy = busy
 
     def _playback_duration_sec(self):
         """Clip length from MPD for DASH; MPV/ffprobe for exported rendered files."""
@@ -3726,7 +3709,6 @@ class PlayerMixin(VideoSurfaceInput):
             if ext in RENDERED_AUDIO_EXTS:
                 if hasattr(self, "custom_timeline"):
                     self.custom_timeline.thumb_dir = None
-                self._set_timeline_batch_thumbs_busy(False)
             else:
                 abs_path = os.path.abspath(file_path).replace("\\", "/")
                 self._start_timeline_thumb_batch(abs_path, duration_sec)
@@ -3787,7 +3769,6 @@ class PlayerMixin(VideoSurfaceInput):
         if not thread.isRunning():
             self._reap_timeline_thumb_thread(thread)
         self.thumb_thread = None
-        self._set_timeline_batch_thumbs_busy(False)
 
     def _on_timeline_thumb_batch_done(self, thumb_dir: str) -> None:
         sender = self.sender()
@@ -3816,7 +3797,6 @@ class PlayerMixin(VideoSurfaceInput):
                 self.custom_timeline.canvas._thumb_dir_media_path = (
                     PreviewSniperWorker._norm_media_path(expected_src)
                 )
-        self._set_timeline_batch_thumbs_busy(False)
 
     def _start_timeline_thumb_batch(self, abs_path: str, duration_sec: float) -> None:
         if duration_sec < 1.0:
@@ -3825,8 +3805,11 @@ class PlayerMixin(VideoSurfaceInput):
                 self.custom_timeline.thumb_dir = None
             return
 
+        thread = getattr(self, "thumb_thread", None)
+        if (thread is not None and thread.isRunning() and thread.mpd_path == abs_path
+                and thread.duration_sec == duration_sec and not thread._cancelled):
+            return
         self._stop_timeline_thumb_batch()
-        self._set_timeline_batch_thumbs_busy(True)
 
         self.thumb_thread = ThumbnailBatchThread(abs_path, duration_sec, interval=3)
         if hasattr(self, "custom_timeline"):
@@ -5394,7 +5377,6 @@ class PlayerMixin(VideoSurfaceInput):
             self._pending_timeline_thumbs = (switch_gen, thumb_src, clip_dur)
         elif hasattr(self, 'custom_timeline'):
             self.custom_timeline.thumb_dir = None
-            self._set_timeline_batch_thumbs_busy(False)
             self._pending_timeline_thumbs = None
         
         # Soft finish clears switching; finish now also clears awaiting.

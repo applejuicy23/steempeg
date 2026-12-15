@@ -1,12 +1,4 @@
-"""Background worker threads that produce video thumbnails.
-
-PreviewSniperWorker decodes single DASH chunks on demand to feed the
-timeline's hover preview. After the tip is shown, a tip-sized JPEG is written
-under ``cache/timeline_previews/`` so a revisit skips decoding. (Full source-res
-encode on the decode path was too expensive — +20–60 ms on first hit.)
-ThumbnailBatchThread shells out to ffmpeg once per clip to render the full
-strip of timeline thumbnails.
-"""
+"""Timeline previews: RAM first, then batch/persistent JPEGs, then live decode."""
 import glob
 import hashlib
 import io
@@ -24,6 +16,9 @@ import xml.etree.ElementTree as ET
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtGui import QImage, QPixmap
 
+from steempeg.core.preview_decoder import (
+    HEIGHT as _SNIPER_H, WIDTH as _SNIPER_W, frame_rgb, preview_process,
+)
 from steempeg.core.rendered_media import resolve_ffmpeg_exe
 from steempeg.infra.logging import ffmpeg_cli_loglevel
 from steempeg.infra import timeline_preview_cache as tpc
@@ -31,8 +26,6 @@ from steempeg.infra import timeline_preview_cache as tpc
 _log = logging.getLogger(__name__)
 
 _SNIPER_CACHE_MAX = 160
-_SNIPER_W = 160
-_SNIPER_H = 90
 # Full-strip batch thumbs are only worth generating for the first N seconds of a clip.
 # Longer clips rely on on-demand sniper hover frames instead of a multi-hour ffmpeg job.
 MAX_BATCH_SEC = 600
@@ -42,7 +35,6 @@ _NEIGHBOR_STABLE_SEC = 0.18
 # then fully idle and leave the strip to batch thumbs (from the start).
 _BACKGROUND_WARM_WINDOW_SEC = 15.0
 _BACKGROUND_WALL_BUDGET_SEC = 15.0
-_BACKGROUND_MAX_FRAMES = 80
 _STEAM_CHUNK_SEC = 3.0
 _STEAM_VIDEO_INIT = "init-stream0.m4s"
 _STEAM_VIDEO_CHUNK_TMPL = "chunk-stream0-$Number%05d$.m4s"
@@ -107,31 +99,15 @@ def _sniper_pixmap_from_jpeg_bytes(data: bytes) -> QPixmap | None:
     return _sniper_pixmap_from_qimage(qimg)
 
 
-def _sniper_pixmap_from_frame(frame) -> QPixmap | None:
-    """Scale a PyAV frame to sniper size without the PIL round-trip."""
-    try:
-        # Decode-side scale is cheaper than full-res → PIL → resize.
-        small = frame.reformat(width=_SNIPER_W, height=_SNIPER_H, format="rgb24")
-        arr = small.to_ndarray(format="rgb24")
-        h, w, _ = arr.shape
-        qimg = QImage(arr.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
-        pm = QPixmap.fromImage(qimg)
-        return pm if not pm.isNull() else None
-    except Exception:
-        try:
-            img = frame.to_image().resize((_SNIPER_W, _SNIPER_H))
-            img_data = img.convert("RGBA").tobytes("raw", "RGBA")
-            qimg = QImage(img_data, img.width, img.height, QImage.Format.Format_RGBA8888)
-            pm = QPixmap.fromImage(qimg)
-            return pm if not pm.isNull() else None
-        except Exception:
-            return None
+def _sniper_pixmap_from_rgb(data: bytes) -> QPixmap:
+    image = QImage(data, _SNIPER_W, _SNIPER_H, _SNIPER_W * 3, QImage.Format.Format_RGB888)
+    return QPixmap.fromImage(image)
 
 
 class PreviewSniperWorker(QThread):
     preview_ready = Signal(int, QPixmap)
     # Cursor-bucket decode lifecycle for the hover tip sensor:
-    # sec, state ("gen"|"ok"|"miss"), elapsed_ms
+    # sec, state ("gen"|"pyav"|"ffmpeg"|"disk"|"miss"), elapsed_ms
     preview_status = Signal(int, str, float)
 
     def __init__(self):
@@ -143,9 +119,13 @@ class PreviewSniperWorker(QThread):
 
         self._is_killed = False
         self._in_flight_sec = -1
-        self._cache_order: list[int] = []
         self._fail_until: dict[int, float] = {}
         self._decode_gen = 0
+        self._wake = threading.Event()
+        self.finished.connect(self._restart_if_requested)
+        self._decoder = "pyav"
+        self.duration_ms = 0
+        self.batch_dir = None
         self._ffmpeg_proc = None
         # -1 = left, +1 = right — neighbor prefill prefers scrub direction.
         self._prefer_dir = 0
@@ -157,11 +137,6 @@ class PreviewSniperWorker(QThread):
         self._background_active = False
         self._background_end_time = 0.0
         self._background_queue: list[int] = []
-        self._background_center = -1
-        self._background_radius = 0
-        self._background_max_radius = 0
-        self._background_prefer_radius = 0
-        self._background_done_count = 0
 
         # --- Manifest variables ---
         self.base_dir = ""
@@ -179,6 +154,11 @@ class PreviewSniperWorker(QThread):
         self._init_bytes_cache: dict[str, bytes] = {}
         # App cache/ dir — tip JPEGs under timeline_previews/ (written after emit).
         self.cache_dir: str | None = None
+
+    def _restart_if_requested(self):
+        # A clip switch can retarget us while the previous run is returning.
+        if not self._is_killed and self.target_sec >= 0 and not self.isRunning():
+            self.start()
 
     def _kill_ffmpeg_subprocess(self) -> None:
         proc = self._ffmpeg_proc
@@ -199,17 +179,19 @@ class PreviewSniperWorker(QThread):
                 len(self.cache),
             )
         self._is_killed = True
+        self._decode_gen += 1
+        self._wake.set()
         self._kill_ffmpeg_subprocess()
-        self.cache.clear()
-        self._cache_order.clear()
+        self.cache = {}
         self._fail_until.clear()
         self.target_sec = -1
+        self._last_hover_bucket_sec = -1
         self._in_flight_sec = -1
         self._prefer_dir = 0
         self._stable_since = 0.0
         self.disk_cover_until_sec = 0
         self._cancel_background_warm()
-        self._decode_gen += 1
+        self.batch_dir = None
         self.base_dir = ""
         self.init_filename = ""
         self.chunk_template = ""
@@ -232,41 +214,17 @@ class PreviewSniperWorker(QThread):
             self._cancel_background_warm()
             return
 
-        step = max(1, int(self.interval))
-        window_steps = max(1, int(float(background_window_sec) // float(step)))
-        # Prefer ±window first; if wall budget remains, keep expanding until budget/max frames.
-        expand_steps = max(window_steps, min(_BACKGROUND_MAX_FRAMES // 2, 40))
-        self._background_center = int(center)
-        self._background_radius = 0
-        self._background_max_radius = expand_steps
-        self._background_prefer_radius = window_steps
-        self._background_done_count = 0
-        self._background_queue.clear()
-        self._background_end_time = time.monotonic() + float(_BACKGROUND_WALL_BUDGET_SEC)
-        self._refill_background_queue()
-        self._background_active = True
-        if not self.isRunning():
-            self._is_killed = False
-            self.start()
-        _log.info(
-            "Sniper background warm start center=%s window=±%.0fs budget=%.0fs",
-            center,
-            float(background_window_sec),
-            float(_BACKGROUND_WALL_BUDGET_SEC),
-        )
+        self._background_queue = self._neighbor_buckets(center, background_window_sec)
+        self._background_end_time = time.monotonic() + _BACKGROUND_WALL_BUDGET_SEC
+        self._background_active = bool(self._background_queue)
+        self._wake.set()
 
     def _cancel_background_warm(self) -> None:
         self._background_active = False
-        self._background_end_time = 0.0
-        self._background_queue.clear()
-        self._background_center = -1
-        self._background_radius = 0
-        self._background_max_radius = 0
-        self._background_prefer_radius = 0
-        self._background_done_count = 0
+        self._background_queue = []
 
     def _bucket_allowed_for_warm(self, n: int) -> bool:
-        if n < 0:
+        if n < 0 or (self.duration_ms > 0 and n * 1000 >= self.duration_ms):
             return False
         step = max(1, int(self.interval))
         disk_until = max(0, int(self.disk_cover_until_sec or 0))
@@ -278,37 +236,16 @@ class PreviewSniperWorker(QThread):
                 return False
         return True
 
-    def _refill_background_queue(self) -> None:
-        """Push the next L/R ring around the leave center into the background queue."""
-        if self._background_center < 0:
-            return
-        if self._background_done_count >= _BACKGROUND_MAX_FRAMES:
-            return
-        if self._background_radius >= self._background_max_radius:
-            return
-
-        step = max(1, int(self.interval))
-        self._background_radius += 1
-        i = self._background_radius
-        left = self._background_center - i * step
-        right = self._background_center + i * step
-        candidates = (left, right) if self._prefer_dir < 0 else (right, left)
-        for n in candidates:
-            if self._background_done_count + len(self._background_queue) >= _BACKGROUND_MAX_FRAMES:
-                break
-            if not self._bucket_allowed_for_warm(n):
-                continue
-            if n in self.cache or n in self._background_queue:
-                continue
-            self._background_queue.append(n)
-
     def _infer_chunk_number_bounds(self, stream_idx: int = 0) -> tuple[int, int]:
-        pattern = os.path.join(self.base_dir, f"chunk-stream{stream_idx}-*.m4s")
+        # DirEntry already has the file size on Windows. Avoid a stat per
+        # fragment on the very first hover in a long recording.
+        pattern = re.compile(rf"chunk-stream{stream_idx}-(\d+)\.m4s", re.IGNORECASE)
         nums = []
-        for path in glob.glob(pattern):
-            m = re.search(rf"chunk-stream{stream_idx}-(\d+)\.m4s", os.path.basename(path))
-            if m and os.path.getsize(path) > 0:
-                nums.append(int(m.group(1)))
+        with os.scandir(self.base_dir) as entries:
+            for entry in entries:
+                m = pattern.fullmatch(entry.name)
+                if m and entry.stat().st_size > 0:
+                    nums.append(int(m.group(1)))
         if not nums:
             return 1, 1
         return min(nums), max(nums)
@@ -330,9 +267,10 @@ class PreviewSniperWorker(QThread):
         return True
 
     def _ensure_dash_manifest(self, mpd_path: str) -> bool:
-        if self._dash_manifest_ready():
+        if self._dash_manifest_ready() and self.base_dir == os.path.dirname(mpd_path):
             return True
         if mpd_path and self._is_dash_manifest(mpd_path):
+            self.init_filename = self.chunk_template = ""
             self.base_dir = os.path.dirname(mpd_path)
             self.parse_mpd(mpd_path)
         if self._dash_manifest_ready():
@@ -366,33 +304,34 @@ class PreviewSniperWorker(QThread):
         return path.lower().endswith(".mpd")
 
     def _remember_cache(self, sec: int, pixmap: QPixmap) -> None:
-        if sec in self.cache:
-            self._cache_order.remove(sec)
-        elif len(self._cache_order) >= _SNIPER_CACHE_MAX:
-            oldest = self._cache_order.pop(0)
-            self.cache.pop(oldest, None)
-        self.cache[sec] = pixmap
-        self._cache_order.append(sec)
+        cache = self.cache
+        if sec not in cache and len(cache) >= _SNIPER_CACHE_MAX:
+            cache.pop(next(iter(cache)))
+        cache[sec] = pixmap
 
     def _load_disk_preview(self, sec: int) -> QPixmap | None:
-        """Cheap hit: tip JPEG from media cache (no PyAV)."""
+        """Check the batch strip and persistent cache away from the GUI thread."""
+        folder = self.batch_dir
+        if folder and sec < MAX_BATCH_SEC:
+            path = os.path.join(folder, f"thumb_{sec // self.interval + 1:04d}.jpg")
+            image = QImage(path)
+            if not image.isNull():
+                return _sniper_pixmap_from_qimage(image)
+        if not self.cache_dir:
+            return None
         data = tpc.load_preview_bytes(self.cache_dir, self.video_path, sec)
         if not data:
             return None
         return _sniper_pixmap_from_jpeg_bytes(data)
 
-    def _store_disk_preview_pixmap(self, sec: int, pixmap: QPixmap) -> None:
+    def _store_disk_preview_pixmap(self, sec: int, pixmap: QPixmap, *, path=None) -> None:
         """Persist tip JPEG after the tip is shown — never on the decode clock."""
-        if not self.cache_dir or not self.video_path:
+        path = path or self.video_path
+        if not self.cache_dir or not path:
             return
         if pixmap is None or pixmap.isNull():
             return
-        existing = tpc.preview_path(self.cache_dir, self.video_path, sec)
-        if existing and os.path.isfile(existing):
-            return
-        tpc.save_preview_qimage(
-            self.cache_dir, self.video_path, sec, pixmap.toImage()
-        )
+        tpc.save_preview_qimage(self.cache_dir, path, sec, pixmap.toImage())
 
     def _decode_frame_ffmpeg(self, media_path: str, sec: int):
         """Single-frame extract for plain media files (rendered mp4, etc.)."""
@@ -413,9 +352,10 @@ class PreviewSniperWorker(QThread):
     def _run_sniper_ffmpeg(self, input_args, media_path, sec, gen, *, data=None):
         if self._is_killed or gen != self._decode_gen:
             return None
+        self._decoder = "ffmpeg"
         cmd = [
             resolve_ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", ffmpeg_cli_loglevel(),
-            "-threads", "2", *input_args,
+            "-threads", "2" if data is not None else "0", *input_args,
             "-frames:v", "1",
             "-vf", f"scale={_SNIPER_W}:{_SNIPER_H}",
             "-f", "image2pipe", "-vcodec", "mjpeg", "-",
@@ -527,7 +467,7 @@ class PreviewSniperWorker(QThread):
             self.start_number = lo
             self.max_chunk_number = hi
 
-    def request_frame(self, media_path, hover_sec):
+    def request_frame(self, media_path, hover_sec, *, batch_dir=None, duration_ms=0):
         self._is_killed = False
         self._cancel_background_warm()
 
@@ -537,22 +477,10 @@ class PreviewSniperWorker(QThread):
         norm_path = self._norm_media_path(media_path)
 
         if self._norm_media_path(self.video_path) != norm_path:
+            self.kill_worker()
+            self._is_killed = False
             self.video_path = media_path
-            self.cache.clear()
-            self._cache_order.clear()
-            self._fail_until.clear()
-            self._in_flight_sec = -1
-            self._prefer_dir = 0
-            self._stable_since = 0.0
-            self._cancel_background_warm()
-            self._decode_gen += 1
             _log.info("Sniper opened %s", os.path.basename(media_path or ""))
-            if self._is_dash_manifest(media_path):
-                self._ensure_dash_manifest(media_path)
-            else:
-                self.base_dir = ""
-                self.init_filename = ""
-                self.chunk_template = ""
 
         if self.target_sec >= 0 and target_sec != self.target_sec:
             self._prefer_dir = 1 if target_sec > self.target_sec else -1
@@ -562,25 +490,22 @@ class PreviewSniperWorker(QThread):
             self._stable_since = time.monotonic()
 
         # Always retarget — cache hits must still drive left/right neighbor prefill.
+        self.duration_ms = duration_ms
+        self.batch_dir = batch_dir
+        self.disk_cover_until_sec = MAX_BATCH_SEC if batch_dir else 0
         self.target_sec = target_sec
         self._last_hover_bucket_sec = target_sec
-
-        if target_sec in self.cache:
-            self.preview_ready.emit(target_sec, self.cache[target_sec])
-            if not self.isRunning():
-                self.start()
-            return
-
+        if self._in_flight_sec != target_sec:
+            self._kill_ffmpeg_subprocess()
+        self._wake.set()
         if not self.isRunning():
             self.start()
-        elif self._in_flight_sec < 0:
-            # Worker idle after kill_worker — wake the loop for a new target.
-            self._is_killed = False
+        return self.cache.get(target_sec)
 
     def _decode_dash_frame(self, sec: int):
-        if not self._dash_manifest_ready():
-            self._ensure_dash_manifest(self.video_path)
-        if not self._dash_manifest_ready():
+        gen = self._decode_gen
+        path = self.video_path
+        if not path or not self._ensure_dash_manifest(path) or gen != self._decode_gen:
             _log.debug("Sniper dash manifest not ready sec=%s", sec)
             return None
 
@@ -618,7 +543,6 @@ class PreviewSniperWorker(QThread):
             )
             return None
 
-        gen = self._decode_gen
         t0 = time.perf_counter()
         try:
             # Re-use the already-loaded init segment when possible (same clip,
@@ -629,15 +553,19 @@ class PreviewSniperWorker(QThread):
                 with open(init_path, 'rb') as f:
                     init_bytes = f.read()
                 self._init_bytes_cache[init_path] = init_bytes
-            with open(chunk_path, 'rb') as f:
-                chunk_bytes = f.read()
-
             if self._is_killed or gen != self._decode_gen:
                 return None
 
             if sys.platform == "win32":
-                # PyAV codec finalizers can run during Python GC on the Qt
-                # thread. Keep Windows thumbnail codec teardown in a child.
+                data = preview_process.decode(chunk_path, init_bytes, sec, self.interval)
+                if self._is_killed or gen != self._decode_gen:
+                    return None
+                if data:
+                    return _sniper_pixmap_from_rgb(data)
+
+            with open(chunk_path, 'rb') as f:
+                chunk_bytes = f.read()
+            if sys.platform == "win32":
                 return self._run_sniper_ffmpeg(
                     ["-f", "mov", "-i", "pipe:0"], chunk_path, sec, gen,
                     data=init_bytes + chunk_bytes,
@@ -654,7 +582,7 @@ class PreviewSniperWorker(QThread):
             for frame in container.decode(stream):
                 if self._is_killed or gen != self._decode_gen:
                     break
-                pixmap = _sniper_pixmap_from_frame(frame)
+                pixmap = _sniper_pixmap_from_rgb(frame_rgb(frame))
                 break
 
             container.close()
@@ -703,7 +631,7 @@ class PreviewSniperWorker(QThread):
             for frame in container.decode(stream):
                 if self._is_killed or gen != self._decode_gen:
                     break
-                pixmap = _sniper_pixmap_from_frame(frame)
+                pixmap = _sniper_pixmap_from_rgb(frame_rgb(frame))
                 break
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             if pixmap is not None and not pixmap.isNull():
@@ -732,202 +660,108 @@ class PreviewSniperWorker(QThread):
                     pass
 
     def _decode_plain_file_frame(self, media_path: str, sec: int):
-        """Use FFmpeg on Windows and retain PyAV with FFmpeg fallback elsewhere."""
-        if sys.platform != "win32":
+        """Prefer a keyframe within the requested interval, then use an accurate seek."""
+        if sys.platform == "win32":
+            gen = self._decode_gen
+            data = preview_process.decode(media_path, None, sec, self.interval)
+            if self._is_killed or gen != self._decode_gen:
+                return None
+            if data:
+                return _sniper_pixmap_from_rgb(data)
+        else:
             pixmap = self._decode_frame_av_file(media_path, sec)
             if pixmap is not None and not pixmap.isNull():
                 return pixmap
         return self._decode_frame_ffmpeg(media_path, sec)
 
-    def _neighbor_buckets(self, sec: int) -> list[int]:
-        """Left/right 3s neighbors after the cursor bucket lands — soft prefill.
+    def _neighbor_buckets(self, sec, radius=None):
+        step = max(1, int(self.interval))
+        direction = -1 if self._prefer_dir < 0 else 1
+        return [
+            n
+            for offset in range(step, int(radius or step) + 1, step)
+            for n in (sec + direction * offset, sec - direction * offset)
+            if self._bucket_allowed_for_warm(n) and n not in self.cache
+        ]
 
-        Prefers the side the cursor was scrubbing toward so the next bucket is
-        warm before the hover arrives.
-        """
-        interval = max(1, int(self.interval))
-        left, right = sec - interval, sec + interval
-        if self._prefer_dir < 0:
-            candidates = (left, right)
-        else:
-            # Default and rightward scrub: warm the next bucket first.
-            candidates = (right, left)
-
-        neighbors: list[int] = []
-        dash = bool(self.base_dir and self.chunk_template)
-        disk_until = max(0, int(self.disk_cover_until_sec or 0))
-        for n in candidates:
-            if n < 0:
-                continue
-            # Batch disk thumbs already cover this range — don't burn PyAV on them.
-            if disk_until > 0 and n < disk_until:
-                continue
-            if dash and self.max_chunk_number > 0:
-                chunk = int(n // interval) + int(self.start_number or 0)
-                if chunk > self.max_chunk_number:
-                    continue
-            neighbors.append(n)
-        return neighbors
-
-    def _decode_with_disk(self, sec: int, decode_fn):
-        """Disk source-frame first; PyAV/ffmpeg only on miss."""
-        t0 = time.perf_counter()
+    def _decode_preview(self, path, sec):
         cached = self._load_disk_preview(sec)
         if cached is not None and not cached.isNull():
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            _log.info("Sniper disk hit sec=%s (%.0fms)", sec, elapsed_ms)
-            return cached, "disk", elapsed_ms
-        pixmap = decode_fn(sec)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        if pixmap is not None and not pixmap.isNull():
-            return pixmap, "ok", elapsed_ms
-        return None, "miss", elapsed_ms
+            return cached, "disk"
+        self._decoder = "pyav"
+        if self._is_dash_manifest(path):
+            pixmap = self._decode_dash_frame(sec)
+        else:
+            pixmap = self._decode_plain_file_frame(path, sec)
+        return pixmap, self._decoder
 
-    def _run_on_demand(self, decode_fn):
-        """Decode the cursor bucket; warm ±3s neighbors only after the cursor parks."""
-        while not self._is_killed:
-            sec = self.target_sec
-            if sec < 0:
-                if self._background_active:
-                    now = time.monotonic()
-                    if now >= self._background_end_time:
-                        done = self._background_done_count
-                        self._cancel_background_warm()
-                        _log.info(
-                            "Sniper background warm done (budget, %d frames) — idle, batch thumbs continue",
-                            done,
-                        )
-                        self.msleep(60)
-                        continue
+    def _next_bucket(self, now):
+        """Return (bucket, timeout). A new cursor request interrupts every wait."""
+        target = self.target_sec
+        if target < 0:
+            if self._background_active and now < self._background_end_time:
+                queue = self._background_queue
+                while queue:
+                    n = queue.pop(0)
+                    if n not in self.cache and self._fail_until.get(n, 0) <= now:
+                        return n, None
+            self._background_active = False
+            return None, None
+        if target not in self.cache:
+            delay = self._fail_until.get(target, 0) - now
+            return (None, delay) if delay > 0 else (target, None)
+        delay = self._stable_since + _NEIGHBOR_STABLE_SEC - now
+        if delay > 0:
+            return None, delay
+        for n in self._neighbor_buckets(target):
+            if self._fail_until.get(n, 0) <= now:
+                return n, None
+        return None, None
 
-                    if not self._background_queue:
-                        # Expand next L/R ring. Prefer ±window first; then keep going
-                        # until wall budget / max frames so leave-warm isn't a one-second blip.
-                        before = self._background_radius
-                        self._refill_background_queue()
-                        if not self._background_queue:
-                            if self._background_radius >= self._background_max_radius:
-                                done = self._background_done_count
-                                self._cancel_background_warm()
-                                _log.info(
-                                    "Sniper background warm done (%d frames) — idle, batch thumbs continue",
-                                    done,
-                                )
-                            elif self._background_radius == before:
-                                done = self._background_done_count
-                                self._cancel_background_warm()
-                                _log.info(
-                                    "Sniper background warm done (%d frames) — idle, batch thumbs continue",
-                                    done,
-                                )
-                            self.msleep(40)
-                            continue
-
-                    next_sec = self._background_queue.pop(0)
-                    if next_sec in self.cache:
-                        continue
-                    retry_at = self._fail_until.get(next_sec, 0.0)
-                    if retry_at and time.monotonic() < retry_at:
-                        continue
-                    self._in_flight_sec = next_sec
-                    pixmap, state, _ms = self._decode_with_disk(next_sec, decode_fn)
-                    self._in_flight_sec = -1
-                    if self._is_killed:
-                        continue
-                    if pixmap is not None and not pixmap.isNull():
-                        self._fail_until.pop(next_sec, None)
-                        self._remember_cache(next_sec, pixmap)
-                        if state == "ok":
-                            self._store_disk_preview_pixmap(next_sec, pixmap)
-                        self._background_done_count += 1
-                    else:
-                        self._fail_until[next_sec] = time.monotonic() + 2.0
-                    continue
-
-                self.msleep(60)
+    def run(self):
+        while True:
+            self._wake.clear()
+            if self._is_killed:
+                return
+            gen, path = self._decode_gen, self.video_path
+            sec, timeout = self._next_bucket(time.monotonic())
+            if sec is None:
+                self._wake.wait(timeout)
                 continue
-
-            if sec in self.cache:
-                parked = (
-                    self._stable_since > 0
-                    and (time.monotonic() - self._stable_since) >= _NEIGHBOR_STABLE_SEC
-                )
-                if parked:
-                    for neighbor in self._neighbor_buckets(sec):
-                        if self._is_killed:
-                            break
-                        if self.target_sec != sec:
-                            break
-                        if neighbor in self.cache:
-                            continue
-                        retry_at = self._fail_until.get(neighbor, 0.0)
-                        if retry_at and time.monotonic() < retry_at:
-                            continue
-                        self._in_flight_sec = neighbor
-                        pixmap, state, _ms = self._decode_with_disk(neighbor, decode_fn)
-                        self._in_flight_sec = -1
-                        if self._is_killed:
-                            break
-                        if pixmap is not None and not pixmap.isNull():
-                            self._fail_until.pop(neighbor, None)
-                            self._remember_cache(neighbor, pixmap)
-                            if self.target_sec == neighbor:
-                                self.preview_ready.emit(neighbor, pixmap)
-                            if state == "ok":
-                                self._store_disk_preview_pixmap(neighbor, pixmap)
-                            if self.target_sec == neighbor:
-                                break
-                        else:
-                            self._fail_until[neighbor] = time.monotonic() + 2.0
-                        if self.target_sec != sec:
-                            break
-                self.msleep(40 if not parked else 60)
+            if not path:
+                return
+            if gen != self._decode_gen or self._wake.is_set():
                 continue
-
-            retry_at = self._fail_until.get(sec, 0.0)
-            if retry_at and time.monotonic() < retry_at:
-                self.msleep(60)
-                continue
-
-            if self._in_flight_sec == sec:
-                self.msleep(40)
-                continue
-
             self._in_flight_sec = sec
             if self.target_sec == sec:
                 self.preview_status.emit(sec, "gen", 0.0)
-            pixmap, state, elapsed_ms = self._decode_with_disk(sec, decode_fn)
+            start = time.perf_counter()
+            try:
+                pixmap, state = self._decode_preview(path, sec)
+            except Exception:
+                _log.debug("Preview failed at %ss", sec, exc_info=True)
+                pixmap, state = None, "miss"
+            elapsed_ms = (time.perf_counter() - start) * 1000
             self._in_flight_sec = -1
-
-            if self._is_killed:
+            if self._is_killed or gen != self._decode_gen:
                 continue
-
-            if pixmap is not None and not pixmap.isNull():
-                self._fail_until.pop(sec, None)
-                # Keep valid frames even if the cursor already moved — they warm the trail.
-                self._remember_cache(sec, pixmap)
-                if self.target_sec == sec:
-                    self.preview_status.emit(sec, state, elapsed_ms)
-                    self.preview_ready.emit(sec, pixmap)
-                # After tip — tip-sized JPEG only (full-res sync encode slowed first hit).
-                if state == "ok":
-                    self._store_disk_preview_pixmap(sec, pixmap)
-            else:
-                self._fail_until[sec] = time.monotonic() + 2.0
+            if pixmap is None or pixmap.isNull():
                 if self.target_sec == sec:
                     self.preview_status.emit(sec, "miss", elapsed_ms)
-                self.msleep(200)
-
-    def run(self):
-        if self._is_dash_manifest(self.video_path):
-            self._run_on_demand(self._decode_dash_frame)
-        else:
-            path = self.video_path
-            self._run_on_demand(lambda sec, p=path: self._decode_plain_file_frame(p, sec))
+                self._fail_until[sec] = time.monotonic() + 2.0
+                continue
+            self._fail_until.pop(sec, None)
+            self._remember_cache(sec, pixmap)
+            if self.target_sec == sec:
+                self.preview_status.emit(sec, state, elapsed_ms)
+                self.preview_ready.emit(sec, pixmap)
+                # Speculative frames stay in RAM. The batch owns its own strip.
+                if state != "disk" and sec >= self.disk_cover_until_sec:
+                    self._store_disk_preview_pixmap(sec, pixmap, path=path)
 
 
 class ThumbnailBatchThread(QThread):
-    """ Generates all thumbnails in the background ONCE, using GPU. """
+    """Generate the first ten minutes of the preview strip in one FFmpeg pass."""
     finished_generation = Signal(str)
 
     def __init__(self, mpd_path, duration_sec, interval=3, parent=None):
@@ -982,15 +816,25 @@ class ThumbnailBatchThread(QThread):
         shutil.rmtree(self.thumb_dir, ignore_errors=True)
         _ensure_thumb_dir(self.thumb_dir)
 
+        if sys.platform == "win32":
+            preview_process.warm_up()
+        # Steam DASH starts each fragment with a random access picture. For
+        # arbitrary rendered files the GOP can be longer than a preview bucket.
+        if self._cancelled:
+            return
+        dash = (self.mpd_path.lower().endswith(".mpd") and self.interval == _STEAM_CHUNK_SEC
+                and os.path.isfile(os.path.join(os.path.dirname(self.mpd_path), _STEAM_VIDEO_INIT)))
+        decode = ["-skip_frame", "nokey", "-threads", "4"] if dash else [
+            "-hwaccel", "auto", "-threads", "2"
+        ]
         cmd = [
             resolve_ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", ffmpeg_cli_loglevel(),
-            "-hwaccel", "auto",
-            "-threads", "2",
+            *decode,
             "-t", str(batch_sec),
             "-i", self.mpd_path,
             "-vf", f"fps=1/{self.interval}",
             "-q:v", "7",
-            "-s", "160x90",
+            "-s", f"{_SNIPER_W}x{_SNIPER_H}",
             os.path.join(self.thumb_dir, "thumb_%04d.jpg")
         ]
 

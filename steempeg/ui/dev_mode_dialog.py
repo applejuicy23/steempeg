@@ -1251,7 +1251,7 @@ class DevModeDialog(SteempegDialog):
         g_sniper_lay = QVBoxLayout(g_sniper)
         g_sniper_lay.addWidget(
             QLabel(
-                "Corner badge on the timeline hover tip: DISK / … / PyAV / MISS. "
+                "Corner badge on the timeline hover tip: RAM / DISK / … / PyAV / FFmpeg / MISS. "
                 "Stock builds keep this off."
             )
         )

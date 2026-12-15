@@ -67,7 +67,8 @@ from steempeg.ui import design_tokens as tok
 from steempeg.ui.edit_marker_dialog import EditSteamMarkerDialog
 from steempeg.ui.interface_scale import InterfaceScale
 from steempeg.ui.marker_icons import TIMELINE_MARKER_LOGICAL
-from steempeg.ui.player.thumbnails import PreviewSniperWorker, preview_bucket_sec, MAX_BATCH_SEC
+from steempeg.core.preview_decoder import WIDTH as PREVIEW_WIDTH, HEIGHT as PREVIEW_HEIGHT
+from steempeg.ui.player.thumbnails import PreviewSniperWorker, preview_bucket_sec
 from steempeg.ui.player.trim_controller import TrimStateController
 from steempeg.core.steam_screenshots import timeline_json_start_utc
 from steempeg.services.steam_markers import MarkerIconStore, app_id_from_clip_paths
@@ -540,14 +541,9 @@ class TimelineCanvas(QWidget):
         self.sniper_source_path = ""
         self.current_preview_pixmap = None
         self._thumb_dir_media_path = ""
-        self._batch_thumbs_busy = False
         self.sniper = PreviewSniperWorker()
         self.sniper.preview_ready.connect(self.on_preview_ready)
         self.sniper.preview_status.connect(self.on_preview_status)
-
-        self.sniper_timer = QTimer(self)
-        self.sniper_timer.setSingleShot(True)
-        self.sniper_timer.timeout.connect(self.trigger_sniper)
 
         # Debounce leave: brief edge flicker shouldn't restart background warm.
         self._sniper_leave_timer = QTimer(self)
@@ -1339,8 +1335,6 @@ class TimelineCanvas(QWidget):
         self.update()
     def _hide_hover_preview(self) -> None:
         self._hover_preview_bucket = -1
-        if hasattr(self, "sniper_timer"):
-            self.sniper_timer.stop()
         if hasattr(self, "preview_widget"):
             self.preview_widget.hide()
 
@@ -1443,12 +1437,10 @@ class TimelineCanvas(QWidget):
         current_target_sec = preview_bucket_sec(hover_ms, self.duration_ms)
         if int(sec) != int(current_target_sec):
             return
-        # Disk thumbs are authoritative for 3s buckets; sniper must not overwrite them.
-        thumb_dir = getattr(self, 'thumb_dir', None)
-        if thumb_dir and os.path.exists(thumb_dir):
-            index = (int(current_target_sec) // 3) + 1
-            if os.path.exists(os.path.join(thumb_dir, f"thumb_{index:04d}.jpg")):
-                return
+        # A queued completion from the previous clip can have the same second.
+        current = self.sniper.cache.get(sec)
+        if current is None or current.cacheKey() != pixmap.cacheKey():
+            return
         if hasattr(self, 'preview_widget') and self.preview_widget.isVisible():
             self.preview_widget.update_image_from_ram(pixmap)
 
@@ -1489,7 +1481,7 @@ class TimelineCanvas(QWidget):
 
     def _thumb_dir_is_valid(self):
         thumb_dir = getattr(self, 'thumb_dir', None)
-        if not thumb_dir or not os.path.exists(thumb_dir):
+        if not thumb_dir:
             return False
         src = getattr(self, '_thumb_dir_media_path', '')
         return bool(src) and self._norm_media_path(src) == self._norm_media_path(
@@ -1502,12 +1494,10 @@ class TimelineCanvas(QWidget):
             cache_dir = getattr(self, "_markers_cache_dir", None)
             if cache_dir:
                 self.sniper.cache_dir = cache_dir
-            # Don't waste PyAV on buckets already covered by batch disk thumbs.
-            if self._thumb_dir_is_valid():
-                self.sniper.disk_cover_until_sec = int(MAX_BATCH_SEC)
-            else:
-                self.sniper.disk_cover_until_sec = 0
-            self.sniper.request_frame(sniper_path, self.pending_sec)
+            batch = self.thumb_dir if self._thumb_dir_is_valid() else None
+            return self.sniper.request_frame(
+                sniper_path, self.pending_sec, batch_dir=batch, duration_ms=self.duration_ms,
+            )
 
     def _start_sniper_background_warm(self) -> None:
         if getattr(self, "is_hovering", False):
@@ -1516,8 +1506,6 @@ class TimelineCanvas(QWidget):
             cache_dir = getattr(self, "_markers_cache_dir", None)
             if cache_dir:
                 self.sniper.cache_dir = cache_dir
-            if self._thumb_dir_is_valid():
-                self.sniper.disk_cover_until_sec = int(MAX_BATCH_SEC)
             self.sniper.pause_hover()
 
     def _cancel_sniper_leave_warm(self) -> None:
@@ -3267,44 +3255,18 @@ class TimelineCanvas(QWidget):
                     is_in_trim = self.trim_controller.model.segment_at(hover_ms) is not None
                 else:
                     is_in_trim = self.trim_start_ms <= hover_ms <= self.trim_end_ms
-                current_thumb_dir = getattr(self, 'thumb_dir', None) if self._thumb_dir_is_valid() else None
-                has_disk_thumb = False
-                
                 bucket_sec = preview_bucket_sec(hover_ms, self.duration_ms)
-                if current_thumb_dir:
-                    index = (bucket_sec // 3) + 1
-                    img_path = os.path.join(current_thumb_dir, f"thumb_{index:04d}.jpg")
-                    if os.path.exists(img_path):
-                        has_disk_thumb = True
-
-                sniper_cache = getattr(self.sniper, 'cache', {}) if hasattr(self, 'sniper') else {}
-
-                bucket_changed = bucket_sec != self._hover_preview_bucket
-                if bucket_changed:
-                    self._hover_preview_bucket = bucket_sec
-
                 self.preview_widget.update_time_display(time_str, is_in_trim)
-
-                if has_disk_thumb:
-                    if bucket_changed or getattr(self, '_batch_thumbs_busy', False):
-                        self.preview_widget.load_disk_thumbnail(hover_ms, current_thumb_dir, self.duration_ms)
-                    self.preview_widget.set_sniper_sensor("disk")
-                elif bucket_changed:
-                    if bucket_sec in sniper_cache:
-                        self.preview_widget.set_preview_pixmap(sniper_cache[bucket_sec])
-                        self.preview_widget.set_sniper_sensor("ok", 0.0)
+                if bucket_sec != self._hover_preview_bucket:
+                    self._hover_preview_bucket = self.pending_sec = bucket_sec
+                    # The worker coalesces requests. Never wait for the mouse to stop.
+                    cached = self.trigger_sniper() if self.current_video_path else None
+                    if cached is not None:
+                        self.preview_widget.set_preview_pixmap(cached)
+                        self.preview_widget.set_sniper_sensor("ram")
                     else:
-                        self.preview_widget.clear_for_new_media()
                         self.preview_widget.start_loading()
                         self.preview_widget.set_sniper_sensor("gen")
-
-                if not has_disk_thumb and self.current_video_path and bucket_changed:
-                    self.pending_sec = bucket_sec
-                    if bucket_sec in sniper_cache:
-                        # Instant retarget so left/right prefill follows the cursor.
-                        self.trigger_sniper()
-                    elif hasattr(self, 'sniper_timer'):
-                        self.sniper_timer.start(100)
 
                 self._place_hover_preview(event.globalPosition().x())
         
@@ -4227,19 +4189,16 @@ class CustomTimelineWidget(QScrollArea):
         old = getattr(self.canvas, 'current_video_path', '') or ''
         if not val:
             self.canvas.sniper_source_path = ""
-        old_sniper = self.canvas._sniper_media_path() if old else ""
-        new_sniper = self.canvas._sniper_media_path() if val else ""
+        new_sniper = (self.canvas.sniper_source_path or val) if val else ""
         if hasattr(self.canvas, 'sniper') and self.canvas.sniper:
             norm = self.canvas._norm_media_path
-            if norm(new_sniper) != norm(old_sniper):
+            if norm(new_sniper) != norm(self.canvas.sniper.video_path):
                 self.canvas.sniper.kill_worker()
-                self.canvas.sniper.cache.clear()
             self.canvas.sniper.video_path = new_sniper
         if val != old:
             self.canvas._hover_preview_bucket = -1
             self.canvas.thumb_dir = None
             self.canvas._thumb_dir_media_path = ''
-            self.canvas._batch_thumbs_busy = False
             if hasattr(self.canvas, 'preview_widget'):
                 self.canvas.preview_widget.clear_for_new_media()
         self.canvas.current_video_path = val
@@ -4307,7 +4266,7 @@ class PreviewSpinnerOverlay(QWidget):
 
 
 class SniperSensorBadge(QWidget):
-    """Tiny corner sensor on the hover tip: DISK / … / PyAV / MISS."""
+    """Tiny corner sensor on the hover tip: RAM / DISK / … / PyAV / FFmpeg / MISS."""
 
     _PAD_X = 6
     _PAD_Y = 3
@@ -4334,9 +4293,10 @@ class SniperSensorBadge(QWidget):
             self._text = "…"
             self._bg = QColor(120, 78, 18, 220)
             self._fg = QColor("#ffd27a")
-        elif key == "ok":
+        elif key in ("pyav", "ffmpeg", "ram", "ok"):
             ms = int(round(float(elapsed_ms or 0.0)))
-            self._text = f"PyAV {ms}ms" if ms > 0 else "PyAV"
+            label = {"ram": "RAM", "ffmpeg": "FFmpeg"}.get(key, "PyAV")
+            self._text = f"{label} {ms}ms" if ms > 0 else label
             self._bg = QColor(18, 92, 48, 220)
             self._fg = QColor("#b6f2c8")
         elif key in ("miss", "err", "error"):
@@ -4374,8 +4334,8 @@ class SniperSensorBadge(QWidget):
 class ThumbnailPreviewWidget(QWidget):
     """A floating tooltip-like widget that shows a video frame and time on hover."""
     # Slightly larger than the classic 160×90 tip for 2K readability (v47 polish).
-    _THUMB_W = 192
-    _THUMB_H = 108
+    _THUMB_W = PREVIEW_WIDTH
+    _THUMB_H = PREVIEW_HEIGHT
     _TRIM_ICON_PX = 14
 
     def __init__(self, parent=None):
@@ -4510,17 +4470,6 @@ class ThumbnailPreviewWidget(QWidget):
             )
         self._loading_overlay.stop()
 
-    def load_disk_thumbnail(self, hover_ms, thumb_dir, duration_ms=0):
-        if not thumb_dir or not os.path.exists(thumb_dir):
-            return False
-        bucket_sec = preview_bucket_sec(hover_ms, duration_ms)
-        index = (bucket_sec // 3) + 1
-        img_path = os.path.join(thumb_dir, f"thumb_{index:04d}.jpg")
-        if not os.path.exists(img_path):
-            return False
-        self._apply_pixmap(QPixmap(img_path))
-        return True
-
     def start_loading(self):
         self.img_label.clear()
         self.img_label.setPixmap(QPixmap())
@@ -4539,10 +4488,10 @@ class ThumbnailPreviewWidget(QWidget):
         """Corner sensor: disk batch vs live PyAV sniper decode (Dev Tools opt-in)."""
         if not sniper_sensor_enabled():
             self._sniper_sensor.set_state("idle")
-            if (state or "").strip().lower() in ("ok", "miss", "err", "error", "disk"):
+            if (state or "").strip().lower() in ("ok", "pyav", "ffmpeg", "ram", "miss", "err", "error", "disk"):
                 self._loading_overlay.stop()
             return
         self._sniper_sensor.set_state(state, elapsed_ms)
-        if (state or "").strip().lower() in ("ok", "miss", "err", "error", "disk"):
+        if (state or "").strip().lower() in ("ok", "pyav", "ffmpeg", "ram", "miss", "err", "error", "disk"):
             self._loading_overlay.stop()
         self._sniper_sensor.raise_()
