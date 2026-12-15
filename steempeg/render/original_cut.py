@@ -612,6 +612,7 @@ def _encode_short_segment(
     preferred_encoder: str = "",
     origin: Fraction = Fraction(0),
     seek_pts: Fraction | None = None,
+    held_pts: Fraction | None = None,
     expected_frames: int = 0,
     on_progress: Callable[[float], None] | None = None,
     run: Callable[..., str],
@@ -629,6 +630,18 @@ def _encode_short_segment(
     err_flags = ["-err_detect", "ignore_err"] if repair_damage else []
     seek = seek_pts if seek_pts is not None else max(origin, start_pts - 5)
     to_in, to_out = _to_split_args(origin, end_pts + 1)
+    first = start_pts if held_pts is None else held_pts
+    vf = f"trim=start={float(first):.6f}:end={float(end_pts):.6f},"
+    if held_pts is not None:
+        vf += f"setpts=max(PTS\\,{ceil(start_pts / tb)}),"
+    vf += "setpts=PTS-STARTPTS"
+    timing_args = []
+    if expected_frames == 1 and end_pts - start_pts > Fraction(1, 10):
+        # A selection wholly inside a still has no following PTS from which
+        # the MP4 muxer could infer the frame's intended display duration.
+        timing_args = ["-bsf:v", f"setts=duration={_sec_str(end_pts - start_pts)}/TB"]
+    elif held_pts is not None:
+        timing_args = ["-fps_mode", "passthrough", "-enc_time_base:v", "demux"]
 
     def _build(c_args: list[str]) -> list[str]:
         return [
@@ -640,11 +653,8 @@ def _encode_short_segment(
             "-i", str(staged),
             *to_out,
             "-map", f"0:{v_idx}",
-            "-vf",
-            (
-                f"trim=start={float(start_pts):.6f}:end={float(end_pts):.6f},"
-                "setpts=PTS-STARTPTS"
-            ),
+            "-vf", vf,
+            *timing_args,
             *c_args,
             "-video_track_timescale", "90000",
             "-tag:v", tag,
@@ -786,6 +796,14 @@ def cut_original_segment(
         ffprobe, staged, v_idx, tb, origin, start_pts, end_pts, run, check_cancelled
     )
     frames = sorted(p.pts for p in packets if start_pts <= p.pts < end_pts)
+    # Steam sometimes holds the splash frame for seconds. A cut inside
+    # that interval must retain its remaining display time. Otherwise the
+    # video starts at the next key and every subsequent seam moves earlier.
+    held_pts = None
+    if not frames or frames[0] - start_pts > Fraction(1, 10):
+        held_pts = max((p.pts for p in packets if p.pts < start_pts), default=None)
+        if held_pts is not None:
+            frames.insert(0, start_pts)
     if not frames:
         raise OriginalExportError(
             f"No video frames found in trim range [{float(start_pts):.3f}s, {float(end_pts):.3f}s]."
@@ -811,6 +829,10 @@ def cut_original_segment(
         return nals[i]
 
     def _is_safe(i: int) -> bool:
+        # A key with a multi-second reorder delay cannot follow a newly
+        # encoded head with monotonic DTS. Include it in the local edge.
+        if held_pts is not None and packets[i].dts is not None and packets[i].dts < start_pts:
+            return False
         return _nal(i) in safe_nals
 
     reaches_eof = end_pts >= limit - Fraction(1, 20)
@@ -850,6 +872,7 @@ def cut_original_segment(
             preferred_encoder=preferred_encoder,
             origin=origin,
             seek_pts=short_seek,
+            held_pts=held_pts,
             expected_frames=len(frames),
             on_progress=on_progress,
             run=run,
@@ -1128,30 +1151,13 @@ def cut_original_segment(
         repaired_intervals.append((float(slo - origin), end_rel))
 
     ordered_ts: list[Path] = []
+    edges: list[tuple[Path, Fraction, int, int, Fraction]] = []
     if head_frames > 0:
         check_cancelled()
         head_ts = seg_dir / "head.ts"
         head_delay = copy_timings[0][0] if 0 in copy_timings else Fraction(0)
-        first_frame_tick = ceil(frames[0] / tb)
-        h_lo, h_hi = enc_ranges.get("head", (0.45, 0.65))
-        _run_encode_with_hw_fallback(
-            lambda c_args: [
-                ffmpeg, "-nostdin", "-v", "error", "-y",
-                "-copyts", "-noaccurate_seek",
-                *_seek_in_args(origin, head_seek),
-                "-i", str(staged),
-                "-map", f"0:{v_idx}",
-                "-vf", f"select=gte(pts\\,{first_frame_tick})",
-                "-frames:v", str(head_frames),
-                *c_args,
-                *_ts_output_args(head_ts, head_delay),
-            ],
-            video_meta,
-            preferred_encoder,
-            run,
-            check_cancelled,
-            on_progress=_make_cmd_progress(on_progress, h_lo, h_hi, expected_frames=head_frames),
-        )
+        first_frame_tick = ceil((frames[0] if held_pts is None else held_pts) / tb)
+        edges.append((head_ts, head_seek, first_frame_tick, head_frames, head_delay))
         ordered_ts.append(head_ts)
 
     ordered_ts.extend(p for p in span_ts_paths if p is not None)
@@ -1165,32 +1171,62 @@ def cut_original_segment(
             tail_delay = last_delay
         else:
             tail_delay = max(Fraction(0), (k2_bound - last_dts) / 2)
-        tail_seek = max(
-            origin,
-            max((p.pts for p in packets if p.is_key and p.pts < k2_bound), default=origin)
-            - _EPSILON,
-        )
+        # A closed tail starts at an independently decodable keyframe. Seeking
+        # just before the *previous* key decoded two extra GOPs for every cut.
+        # CRA leading pictures still need the preceding GOP for their references.
+        assert last_i is not None
+        if k2_bound == packets[last_i].pts:
+            tail_seek = k2_bound + _EPSILON
+        else:
+            tail_seek = max(
+                origin,
+                max((p.pts for p in packets if p.is_key and p.pts < k2_bound), default=origin)
+                - _EPSILON,
+            )
         tail_tick = ceil(k2_bound / tb)
-        t_lo, t_hi = enc_ranges.get("tail", (0.65, 0.85))
-        _run_encode_with_hw_fallback(
-            lambda c_args: [
-                ffmpeg, "-nostdin", "-v", "error", "-y",
-                "-copyts", "-noaccurate_seek",
-                *_seek_in_args(origin, tail_seek),
-                "-i", str(staged),
-                "-map", f"0:{v_idx}",
-                "-vf", f"select=gte(pts\\,{tail_tick})",
-                "-frames:v", str(tail_frames),
-                *c_args,
-                *_ts_output_args(tail_ts, tail_delay),
-            ],
-            video_meta,
-            preferred_encoder,
-            run,
-            check_cancelled,
-            on_progress=_make_cmd_progress(on_progress, t_lo, t_hi, expected_frames=tail_frames),
-        )
+        edges.append((tail_ts, tail_seek, tail_tick, tail_frames, tail_delay))
         ordered_ts.append(tail_ts)
+
+    def _edge_command(batch, codec_args):
+        cmd = [ffmpeg, "-nostdin", "-v", "error", "-y", "-copyts"]
+        for _, seek, *_ in batch:
+            cmd += ["-noaccurate_seek", *_seek_in_args(origin, seek), "-i", str(staged)]
+        for input_idx, (path, _, tick, count, delay) in enumerate(batch):
+            vf = f"select=gte(pts\\,{tick})"
+            if held_pts is not None and path.name == "head.ts":
+                vf += f",setpts=max(PTS\\,{ceil(start_pts / tb)})"
+            cmd += [
+                "-map", f"{input_idx}:{v_idx}",
+                "-vf", vf,
+                "-frames:v", str(count),
+                *codec_args, *_ts_output_args(path, delay),
+            ]
+        return cmd
+
+    # One FFmpeg process can read both boundaries concurrently. Keep all
+    # process management and Qt callbacks on RenderThread. A GPU with just
+    # one free session can still run the two encodes sequentially.
+    if len(edges) == 2 and _resolve_hardware_encoder(codec, preferred_encoder):
+        try:
+            args = _build_codec_ts_args(video_meta, preferred_encoder=preferred_encoder)
+            invoke_ffmpeg_run(
+                run, _edge_command(edges, args),
+                on_progress=_make_cmd_progress(
+                    on_progress, enc_ranges["head"][0], 0.85, expected_frames=head_frames
+                ),
+            )
+            edges.clear()
+        except RuntimeError as exc:
+            check_cancelled()
+            logging.debug("Retrying edge encodes separately: %s", exc)
+    for edge in edges:
+        check_cancelled()
+        lo, hi = enc_ranges[edge[0].stem]
+        _run_encode_with_hw_fallback(
+            lambda args, item=edge: _edge_command([item], args),
+            video_meta, preferred_encoder, run, check_cancelled,
+            on_progress=_make_cmd_progress(on_progress, lo, hi, expected_frames=edge[3]),
+        )
 
     if on_progress is not None:
         on_progress(0.85)

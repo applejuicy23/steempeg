@@ -1125,13 +1125,19 @@ def export_original_trimmed(
                     [part_probes[idx]],
                     source_video_offset=float(s_info["audio_source_offset"]),
                     source_duration=float(s_info["audio_max_end"]),
-                    audio_offset=float(s_info["audio_offset"]),
                 )[0]
                 a_start, a_end, target_dur = q_row
                 a_inp = 1 + int(item["src_idx"])
                 chain = f"[{a_inp}:a]atrim=start={a_start:.6f}:end={a_end:.6f},asetpts=PTS-STARTPTS"
-                if (a_end - a_start) < (target_dur - 0.002):
+                # atrim works on the input timeline, which already includes
+                # the audio start offset. Preserve any leading silence instead
+                # of advancing the soundtrack by that offset on every cut.
+                silence = float(s_info["audio_offset"]) - item["local_range"][0]
+                if silence > 0.001:
+                    chain += f",adelay={round(silence * 1000)}:all=1"
+                if silence > 0.001 or (a_end - a_start) < (target_dur - 0.002):
                     chain += f",apad=whole_dur={target_dur:.6f}"
+                    chain += f",atrim=duration={target_dur:.6f}"
                 chain += f"[a{idx}]"
                 fc_parts.append(chain)
                 labels.append(f"[a{idx}]")
