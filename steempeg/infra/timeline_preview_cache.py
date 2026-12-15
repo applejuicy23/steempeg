@@ -14,6 +14,7 @@ import hashlib
 import logging
 import os
 import shutil
+import time
 
 _log = logging.getLogger(__name__)
 
@@ -56,19 +57,24 @@ def preview_path(cache_dir: str | None, media_path: str, sec: int) -> str:
 
 def load_preview_bytes(cache_dir: str | None, media_path: str, sec: int) -> bytes | None:
     path = preview_path(cache_dir, media_path, sec)
-    if not path or not os.path.isfile(path):
+    if not path:
         return None
     try:
+        last_used = os.path.getmtime(path)
         with open(path, "rb") as fh:
             data = fh.read()
         if not data:
             return None
-        # LRU touch for prune_media_cache (oldest-mtime first).
-        try:
-            os.utime(path, None)
-        except OSError:
-            pass
+        # Day-level recency is enough for pruning. Don't dirty the metadata
+        # every time the cursor returns to the same part of a clip.
+        if time.time() - last_used >= 86400:
+            try:
+                os.utime(path, None)
+            except OSError:
+                pass
         return data
+    except FileNotFoundError:
+        return None
     except OSError as exc:
         _log.debug("timeline preview load miss %s: %s", path, exc)
         return None
