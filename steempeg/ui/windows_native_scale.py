@@ -109,15 +109,13 @@ class WindowsNativeScale(InterfaceScaleController):
             return
         started = time.perf_counter()
         windows, visible = self._snapshot_windows()
-        paused = []
-        if sys.platform == "linux":
-            # Keep the old frame on screen until Qt geometry and shell layout agree.
-            paused = [
-                widget for _, widget, _, _, _, _ in visible
-                if widget is not None and widget.updatesEnabled()
-            ]
+        # Keep the old frame on screen until Qt geometry and shell layout agree.
+        paused = [
+            widget for _, widget, _, _, _, _ in visible
+            if widget is not None and widget.updatesEnabled()
+        ]
         with self.hold_video_for_scale():
-            self.is_applying = sys.platform == "linux"
+            self.is_applying = True
             try:
                 for widget in paused:
                     widget.setUpdatesEnabled(False)
@@ -201,7 +199,11 @@ class WindowsNativeScale(InterfaceScaleController):
                 widget = None
             if isinstance(widget, main_window_type):
                 widget.refresh_live_scale_minimum(window.screen() or screen)
-            if frame is not None and window.screen() == screen:
+            immersive = getattr(widget, "_immersive_chrome_mode", None) == "nt_geom"
+            if immersive:
+                # The Windows player fills the monitor, including the taskbar area.
+                widget._immersive_saved_min_size = widget.minimumSize()
+            if frame is not None and window.screen() == screen and not immersive:
                 origin = screen.geometry().topLeft()
                 avail = screen.availableGeometry()
                 host = widget if widget is not None else window
@@ -218,20 +220,48 @@ class WindowsNativeScale(InterfaceScaleController):
                     gy = max(avail.top(), min(gy, avail.bottom() - h + 1))
                     geometry = QRect(gx, gy, w, h)
                 host.setGeometry(geometry)
-            elif widget is not None and window.windowState() in (
+                # At the logical minimum QWidget can skip the resize entirely.
+                # The HWND then still clips the new backing store at the old DPI.
+                if (sys.platform == "win32" and widget is not None
+                        and window.geometry() != widget.geometry()):
+                    window.setGeometry(widget.geometry())
+            elif widget is not None and (immersive or window.windowState() in (
                 Qt.WindowState.WindowMaximized, Qt.WindowState.WindowFullScreen
-            ):
-                # Windows already resized the platform window in logical pixels.
-                # Give QWidget the same size without changing its window state.
-                widget.resize(window.size())
+            )):
+                if sys.platform == "win32":
+                    # The OS owns the physical bounds. QWidget.resize() can
+                    # clear fullscreen state, so deliver the logical resize.
+                    if widget.size() != window.size():
+                        self._app.sendEvent(window, QtGui.QResizeEvent(window.size(), widget.size()))
+                else:
+                    widget.resize(window.size())
             window.requestUpdate()
 
         for window, _, screen, dpr, _, _ in visible:
             if not isValid(window) or not window.isVisible():
                 continue
+            if sys.platform == "win32" and not window.isTopLevel():
+                self._sync_native_child(window)
             if (verify and window.screen() == screen
                     and not math.isclose(window.devicePixelRatio(), dpr * factor, abs_tol=0.01)):
                 raise RuntimeError(
                     f"{window.objectName() or window.title()!r}: window DPR "
                     f"{window.devicePixelRatio():.3f}, expected {dpr * factor:.3f}"
                 )
+
+    @staticmethod
+    def _sync_native_child(window):
+        """Reposition native children such as mpv after their parent has settled."""
+        from PySide6.QtWidgets import QWidget
+
+        child = QWidget.find(int(window.winId()))
+        if child is None or child.windowHandle() != window:
+            return
+        parent = child.nativeParentWidget()
+        if parent is None:
+            return
+        # Non-native containers between the video and the HWND contribute
+        # offsets even when the video's widget-local rectangle hasn't changed.
+        rect = QRect(child.mapTo(parent, child.rect().topLeft()), child.size())
+        if window.geometry() != rect:
+            window.setGeometry(rect)

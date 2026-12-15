@@ -7144,7 +7144,7 @@ def main():
 
     try:
         window = SteempegApp()
-        if sys.platform == "linux" and getattr(app, "native_interface_scale", None) is not None:
+        if getattr(app, "native_interface_scale", None) is not None:
             controller = app.native_interface_scale
             controller.changed.connect(window._apply_native_scale_layout)
             if app.platformName() == "xcb":
