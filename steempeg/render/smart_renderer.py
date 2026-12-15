@@ -85,9 +85,12 @@ def _stage_mp4(source, work, ffmpeg, run, *, mute_audio, jump=None, on_progress=
     maps = ["-map", "0:v:0"] + ([] if mute_audio else ["-map", "0:a?"])
     input_args = ["-fflags", "+igndts"] if jump is not None else []
     if jump is not None:
-        logging.info("Smart Renderer: normalizing initial DASH timestamp jump of %.3fs", jump)
+        logging.info("Original: normalizing initial DASH timestamp jump of %.3fs", jump)
+    # -shortest compares the broken input clocks before setts can normalize
+    # them. On Steam captures with a large negative first DTS it can retain
+    # just one video packet alongside the entire audio track.
     extra_copy = (
-        ["-bsf:v", DASH_COPY_TIMESTAMP_FILTER, "-shortest", "-avoid_negative_ts", "make_zero"]
+        ["-bsf:v", DASH_COPY_TIMESTAMP_FILTER, "-avoid_negative_ts", "make_zero"]
         if jump is not None
         else []
     )
@@ -888,7 +891,10 @@ def export_original_trimmed(
                 logging.debug("Original export: staging DASH stream %s", src_path)
                 src_work = work / f"src_{src_idx:03d}"
                 src_work.mkdir(parents=True, exist_ok=True)
-                jump = initial_decode_timeline_jump(str(src_path.parent)) if repair_damage else None
+                # Like untrimmed Original, normalize the container clock even
+                # with Smart Renderer off. Seeking before setts can put cuts
+                # in a phantom gap. This step only copies packets.
+                jump = initial_decode_timeline_jump(str(src_path.parent))
                 min_s = min(float(ls) for ls, _ in local_ranges)
                 max_e = max(float(le) for _, le in local_ranges)
                 win_lo = max(0.0, min_s - 10.0)
