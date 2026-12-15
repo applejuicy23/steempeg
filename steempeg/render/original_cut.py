@@ -12,12 +12,15 @@ scripts or falling back to silent full-clip re-encoding:
 """
 from __future__ import annotations
 
+import hashlib
 import inspect
 import logging
 import os
 import re
 import subprocess
 import sys
+from bisect import bisect_right
+from collections import deque
 from dataclasses import dataclass, field
 from fractions import Fraction
 from math import ceil
@@ -32,6 +35,10 @@ from steempeg.render.multi_trim import (
 _NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 _TS_OFFSET = 10
 _EPSILON = Fraction(1, 1000)
+
+# Only remember successful strict decodes, and only for byte-identical input
+# to the same decoder. No paths, timestamps or library health labels as keys.
+_CLEAN_SPANS: deque[tuple[str, bytes]] = deque(maxlen=128)
 
 _IDR_NAL_TYPES = {"h264": {5}, "hevc": {19, 20}}
 _CRA_NAL_TYPES = {"h264": set(), "hevc": {21}}
@@ -394,6 +401,15 @@ def _probe_range_packets(
         preroll *= 2
 
 
+def _span_digest(path: Path, check_cancelled) -> bytes:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            check_cancelled()
+            digest.update(chunk)
+    return digest.digest()
+
+
 def _check_decode_span(
     ffmpeg: str,
     staged: Path,
@@ -407,6 +423,7 @@ def _check_decode_span(
     origin: Fraction = Fraction(0),
     probe_dir: Path | None = None,
     keep_probe_ts: Path | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> bool:
     """Return True if ``[lo, hi)`` decodes cleanly with strict ``err_detect``."""
     check_cancelled()
@@ -429,21 +446,33 @@ def _check_decode_span(
                 ]
             )
             check_cancelled()
-            out = run(
+            cache_key = (ffmpeg, _span_digest(probe_ts, check_cancelled))
+            if cache_key in _CLEAN_SPANS:
+                if keep_probe_ts is not None:
+                    os.replace(probe_ts, keep_probe_ts)
+                return True
+            # Inspect the full bitstream, but don't deblock the discarded
+            # pictures. Encodes and final seam verification use normal decoding.
+            out = invoke_ffmpeg_run(
+                run,
                 [
                     ffmpeg, "-nostdin", "-v", "error",
                     "-err_detect", "+crccheck+bitstream+buffer+explode",
+                    "-skip_loop_filter", "all",
                     "-i", str(probe_ts),
                     "-map", "0:v:0",
                     "-fps_mode", "passthrough",
                     "-enc_time_base:v", "demux",
                     "-f", "null", "-",
-                ]
+                ],
+                on_progress=on_progress,
             )
             check_cancelled()
             clean = not _filter_decode_warnings(out or "")
-            if clean and keep_probe_ts is not None and probe_ts.is_file():
-                os.replace(probe_ts, keep_probe_ts)
+            if clean:
+                _CLEAN_SPANS.append(cache_key)
+                if keep_probe_ts is not None:
+                    os.replace(probe_ts, keep_probe_ts)
             return clean
         except RuntimeError as exc:
             check_cancelled()
@@ -510,12 +539,17 @@ def _localize_damaged_gops(
     probe_dir: Path,
     run: Callable[[list[str]], str],
     check_cancelled,
-    healthy_body_ts: Path | None = None,
+    whole_decode_failed: bool = False,
 ) -> set[int]:
     """Identify exact damaged GOP indices without re-encoding healthy GOPs."""
     damaged: set[int] = set()
-    for idx, (lo, hi) in enumerate(gop_bounds):
-        gop_pkts = [p for p in packets if lo <= p.pts < hi]
+    starts = [lo for lo, _ in gop_bounds]
+    groups: list[list[_PacketInfo]] = [[] for _ in starts]
+    for packet in packets:
+        idx = bisect_right(starts, packet.pts) - 1
+        if idx >= 0 and packet.pts < gop_bounds[idx][1]:
+            groups[idx].append(packet)
+    for idx, gop_pkts in enumerate(groups):
         if not gop_pkts or _gop_has_packet_anomaly(gop_pkts):
             damaged.add(idx)
 
@@ -524,21 +558,15 @@ def _localize_damaged_gops(
     if not unknown_indices:
         return damaged
 
-    all_clean_target = (
-        healthy_body_ts
-        if len(unknown_indices) == len(gop_bounds)
-        else None
-    )
-
     def _probe_subset(indices: list[int]) -> None:
         if not indices:
             return
         # Contiguous slice shortcut: decode [first.lo, last.hi) in one shot.
         lo = gop_bounds[indices[0]][0]
         hi = gop_bounds[indices[-1]][1]
-        is_contiguous = indices == list(range(indices[0], indices[-1] + 1))
-        keep_ts = all_clean_target if len(indices) == len(gop_bounds) else None
-        if is_contiguous and _check_decode_span(
+        # The caller already tried this exact span before bisecting.
+        known_bad = whole_decode_failed and len(indices) == len(gop_bounds)
+        if not known_bad and _check_decode_span(
             ffmpeg,
             staged,
             video_index,
@@ -549,23 +577,10 @@ def _localize_damaged_gops(
             check_cancelled,
             origin=origin,
             probe_dir=probe_dir,
-            keep_probe_ts=keep_ts,
         ):
             return
         if len(indices) == 1:
-            if is_contiguous or not _check_decode_span(
-                ffmpeg,
-                staged,
-                video_index,
-                lo,
-                hi,
-                tb,
-                run,
-                check_cancelled,
-                origin=origin,
-                probe_dir=probe_dir,
-            ):
-                damaged.add(indices[0])
+            damaged.add(indices[0])
             return
         mid = len(indices) // 2
         _probe_subset(indices[:mid])
@@ -889,9 +904,11 @@ def cut_original_segment(
     damaged_gops: set[int] = set()
     reusable_body_ts = seg_dir / "body_000.ts"
     whole_hi = (max(p.pts for p in body_pkts) + Fraction(1, 2)) if use_to_eof else k2_bound
+    packet_anomaly = False
     needs_gop_localization = False
     if repair_damage and body_pkts and whole_hi is not None:
-        if _gop_has_packet_anomaly(body_pkts) or not _check_decode_span(
+        packet_anomaly = _gop_has_packet_anomaly(body_pkts)
+        if packet_anomaly or not _check_decode_span(
             ffmpeg,
             staged,
             v_idx,
@@ -903,6 +920,7 @@ def cut_original_segment(
             origin=origin,
             probe_dir=seg_dir,
             keep_probe_ts=reusable_body_ts,
+            on_progress=_make_cmd_progress(on_progress, 0.15, 0.25, expected_frames=len(body_pkts)),
         ):
             needs_gop_localization = True
 
@@ -942,7 +960,7 @@ def cut_original_segment(
             probe_dir=seg_dir,
             run=run,
             check_cancelled=check_cancelled,
-            healthy_body_ts=reusable_body_ts,
+            whole_decode_failed=not packet_anomaly,
         )
 
         # Group contiguous healthy GOPs into stream-copy spans and damaged GOPs into repair spans.
