@@ -18,7 +18,9 @@ class DashCopyTimestampFilterTest(unittest.TestCase):
     @unittest.skipIf(shutil.which("ffmpeg") is None, "ffmpeg executable not available")
     def test_dash_stream_copy_produces_no_non_monotonic_dts(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            mpd = os.path.join(tmpdir, "session.mpd")
+            # The DASH muxer resolves fragment paths against forward slashes.
+            # Backslashes can leave the generated fragments in the repo root.
+            mpd = os.path.join(tmpdir, "session.mpd").replace(os.sep, "/")
             out = os.path.join(tmpdir, "out.mp4")
             subprocess.run(
                 [
@@ -40,6 +42,7 @@ class DashCopyTimestampFilterTest(unittest.TestCase):
                     "dash",
                     mpd,
                 ],
+                cwd=tmpdir,
                 check=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
