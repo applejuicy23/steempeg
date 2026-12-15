@@ -6,7 +6,6 @@ frame-quantized Mode B audio alignment, and post-join verification).
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -198,13 +197,13 @@ def probe_video_packets(
     include_extradata: bool = False,
 ) -> dict[str, Any]:
     """Probe video packets, DTS monotonicity, exact duration, and optional extradata hash."""
-    extra_stream_field = ",extradata" if include_extradata else ""
+    extra_stream_field = ",extradata_hash" if include_extradata else ""
     entries = (
         "stream=codec_name,codec_tag_string,profile,level,pix_fmt,width,height,"
         "sample_aspect_ratio,time_base,r_frame_rate,avg_frame_rate,start_time,duration,"
         f"color_range,color_space,color_transfer,color_primaries,extradata_size"
         f"{extra_stream_field}:"
-        "packet=pts,dts,duration,pts_time,dts_time,duration_time,flags:"
+        "packet=pts,dts,duration,flags:"
         "format=duration"
     )
     argv = [
@@ -214,7 +213,9 @@ def probe_video_packets(
         "-show_entries", entries,
     ]
     if include_extradata:
-        argv.append("-show_data")
+        # -show_data hex-formats every packet payload even when the packet
+        # field list excludes data. Only the codec configuration hash is used.
+        argv.extend(["-show_data_hash", "sha256"])
     argv += ["-of", "json", str(media_path)]
     raw = run(argv) if run is not None else _default_probe_run(argv)
     data = json.loads(raw or "{}")
@@ -272,11 +273,6 @@ def probe_video_packets(
         raw_dur = (data.get("format") or {}).get("duration") or "0"
         exact_v_dur = Fraction(str(raw_dur))
 
-    extradata_hash = ""
-    raw_extra = v.get("extradata")
-    if isinstance(raw_extra, str) and raw_extra.strip():
-        extradata_hash = hashlib.sha1(raw_extra.encode("utf-8")).hexdigest()[:16]
-
     return {
         "stream": v,
         "format": data.get("format") or {},
@@ -296,7 +292,7 @@ def probe_video_packets(
         "color_transfer": v.get("color_transfer") or "unknown",
         "color_primaries": v.get("color_primaries") or "unknown",
         "extradata_size": int(v.get("extradata_size") or 0),
-        "extradata_hash": extradata_hash,
+        "extradata_hash": v.get("extradata_hash") or "",
         "packets": len(packets),
         "dts_list": dts_list,
         "dts_backwards": dts_backwards,
@@ -527,7 +523,7 @@ def verify_multi_trim_output(
     if not out.is_file() or out.stat().st_size == 0:
         raise RuntimeError("Multi-Trim hybrid output is missing or empty")
 
-    v_probe = probe_video_packets(ffprobe_exe, str(out))
+    v_probe = probe_video_packets(ffprobe_exe, str(out), run=run)
     pkt_count = int(v_probe["packets"])
     if pkt_count != int(expected_packets):
         raise RuntimeError(
@@ -555,7 +551,7 @@ def verify_multi_trim_output(
     av_diff_sec = 0.0
     a_dur = 0.0
     if has_audio:
-        streams = probe_media_streams(ffprobe_exe, str(out))
+        streams = probe_media_streams(ffprobe_exe, str(out), run=run)
         if not streams.get("audio"):
             raise RuntimeError("Multi-Trim hybrid output is missing its audio track")
         a_dur = float((streams["audio"] or {}).get("duration") or 0.0)
