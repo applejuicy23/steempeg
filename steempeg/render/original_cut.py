@@ -73,6 +73,8 @@ class SegmentCutResult:
     damaged_gops: int = 0
     repaired_intervals: list[tuple[float, float]] = field(default_factory=list)
     part_probe: dict[str, Any] | None = None
+    ts_concat_input: str | None = None
+    ts_first_pts: Fraction | None = None
 
 
 def invoke_ffmpeg_run(
@@ -333,7 +335,7 @@ def _run_encode_with_hw_fallback(
 def _ts_output_args(out_path: Path, delay: Fraction | None) -> list[str]:
     args: list[str] = []
     if delay is not None:
-        args += ["-fps_mode", "passthrough", "-enc_time_base:v", "-1"]
+        args += ["-fps_mode", "passthrough", "-enc_time_base:v", "demux"]
         if delay:
             args += ["-bsf:v", f"setts=dts=DTS-{float(delay)!r}/TB"]
     return [
@@ -378,23 +380,43 @@ def _probe_range_packets(
                 "-select_streams", str(video_index),
                 "-read_intervals", f"{_sec_str(seek)}%{_sec_str(e + 3)}",
                 "-show_entries", "packet=pts,dts,flags",
-                "-of", "json",
+                "-of", "csv=p=0",
                 str(staged),
             ]
         )
-        listed = (json.loads(raw or "{}")).get("packets") or []
         packets: list[_PacketInfo] = []
-        for pkt in listed:
-            if pkt.get("pts") in (None, "N/A"):
-                raise OriginalExportError("Source video contains packets without PTS timestamps.")
-            pts = Fraction(int(pkt["pts"])) * tb
-            dts = (
-                Fraction(int(pkt["dts"])) * tb
-                if pkt.get("dts") not in (None, "N/A")
-                else None
-            )
-            flags = str(pkt.get("flags") or "")
-            packets.append(_PacketInfo(pts=pts, dts=dts, is_key="K" in flags, flags=flags))
+        stripped = (raw or "").lstrip()
+        if stripped.startswith("{"):
+            listed = (json.loads(stripped)).get("packets") or []
+            for pkt in listed:
+                if pkt.get("pts") in (None, "N/A"):
+                    raise OriginalExportError(
+                        "Source video contains packets without PTS timestamps."
+                    )
+                pts = Fraction(int(pkt["pts"])) * tb
+                dts = (
+                    Fraction(int(pkt["dts"])) * tb
+                    if pkt.get("dts") not in (None, "N/A")
+                    else None
+                )
+                flags = str(pkt.get("flags") or "")
+                packets.append(_PacketInfo(pts=pts, dts=dts, is_key="K" in flags, flags=flags))
+        else:
+            for line in (raw or "").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                cols = line.split(",")
+                pts_raw = cols[0].strip() if len(cols) > 0 else ""
+                if not pts_raw or pts_raw == "N/A":
+                    raise OriginalExportError(
+                        "Source video contains packets without PTS timestamps."
+                    )
+                dts_raw = cols[1].strip() if len(cols) > 1 else ""
+                flags = cols[2].strip() if len(cols) > 2 else ""
+                pts = Fraction(int(pts_raw)) * tb
+                dts = Fraction(int(dts_raw)) * tb if dts_raw and dts_raw != "N/A" else None
+                packets.append(_PacketInfo(pts=pts, dts=dts, is_key="K" in flags, flags=flags))
         if not packets or seek <= origin or any(p.is_key and p.pts <= s for p in packets):
             return packets, seek
         seek = max(origin, s - preroll)
@@ -609,6 +631,7 @@ def _encode_short_segment(
     out_path: Path,
     tag: str,
     repair_damage: bool,
+    deep_verify: bool = False,
     preferred_encoder: str = "",
     origin: Fraction = Fraction(0),
     seek_pts: Fraction | None = None,
@@ -623,7 +646,7 @@ def _encode_short_segment(
     tb = Fraction(str(video_meta.get("time_base") or "1/90000"))
     v_idx = int(video_meta.get("index") or 0)
     had_damage = False
-    if repair_damage:
+    if repair_damage and deep_verify:
         had_damage = not _check_decode_span(
             ffmpeg, staged, v_idx, start_pts, end_pts, tb, run, check_cancelled, origin=origin
         )
@@ -701,28 +724,71 @@ def _ts_concat_input(parts: list[Path], combined: Path, check_cancelled) -> str:
     return str(combined)
 
 
-def _probe_ts_timing(
-    ffprobe: str, ts_path: Path, run: Callable[[list[str]], str]
-) -> tuple[Fraction, Fraction, Fraction]:
-    """Return ``(first_pts_minus_dts, first_dts, last_dts)`` in source seconds for a TS part."""
+def _parse_ts_timing_rows(raw: str) -> list[tuple[Fraction, Fraction]]:
     import json
 
-    raw = run(
-        [
-            ffprobe, "-v", "error",
-            "-select_streams", "v:0",
-            "-show_entries", "packet=pts_time,dts_time",
-            "-of", "json",
-            str(ts_path),
+    stripped = (raw or "").lstrip()
+    if stripped.startswith("{"):
+        packets = (json.loads(stripped)).get("packets") or []
+        return [
+            (
+                Fraction(pkt["pts_time"]) - _TS_OFFSET,
+                Fraction(pkt["dts_time"]) - _TS_OFFSET,
+            )
+            for pkt in packets
+            if pkt.get("pts_time") not in (None, "N/A")
+            and pkt.get("dts_time") not in (None, "N/A")
         ]
-    )
-    packets = (json.loads(raw or "{}")).get("packets") or []
-    if not packets:
+    rows: list[tuple[Fraction, Fraction]] = []
+    for line in (raw or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        cols = line.split(",")
+        if len(cols) < 2:
+            continue
+        pts_s, dts_s = cols[0].strip(), cols[1].strip()
+        if pts_s in ("", "N/A") or dts_s in ("", "N/A"):
+            continue
+        rows.append((Fraction(pts_s) - _TS_OFFSET, Fraction(dts_s) - _TS_OFFSET))
+    return rows
+
+
+def _probe_ts_timing(
+    ffprobe: str,
+    ts_path: Path,
+    run: Callable[[list[str]], str],
+    *,
+    approx_end_sec: float | None = None,
+) -> tuple[Fraction, Fraction, Fraction]:
+    """Return ``(first_pts_minus_dts, first_dts, last_dts)`` in source seconds for a TS part."""
+    base_cmd = [
+        ffprobe, "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "packet=pts_time,dts_time",
+        "-of", "csv=p=0",
+    ]
+    first_raw = run([*base_cmd[:-2], "-read_intervals", "%+#1", *base_cmd[-2:], str(ts_path)])
+    first_rows = _parse_ts_timing_rows(first_raw)
+    if not first_rows:
         raise OriginalExportError(f"Copied TS chunk '{ts_path.name}' contains no video packets.")
-    first, last = packets[0], packets[-1]
-    first_pts = Fraction(first["pts_time"]) - _TS_OFFSET
-    first_dts = Fraction(first["dts_time"]) - _TS_OFFSET
-    last_dts = Fraction(last["dts_time"]) - _TS_OFFSET
+    first_pts, first_dts = first_rows[0]
+    if len(first_rows) > 1:
+        return first_pts - first_dts, first_dts, first_rows[-1][1]
+
+    last_rows: list[tuple[Fraction, Fraction]] = []
+    if approx_end_sec is not None and approx_end_sec > 8.0:
+        tail_seek = max(0.0, float(approx_end_sec) + _TS_OFFSET - 5.0)
+        tail_raw = run(
+            [*base_cmd[:-2], "-read_intervals", f"{tail_seek:.3f}%", *base_cmd[-2:], str(ts_path)]
+        )
+        last_rows = _parse_ts_timing_rows(tail_raw)
+    if not last_rows:
+        all_raw = run([*base_cmd, str(ts_path)])
+        last_rows = _parse_ts_timing_rows(all_raw)
+    if not last_rows:
+        raise OriginalExportError(f"Copied TS chunk '{ts_path.name}' contains no video packets.")
+    last_dts = last_rows[-1][1]
     return first_pts - first_dts, first_dts, last_dts
 
 
@@ -759,6 +825,8 @@ def cut_original_segment(
     ffprobe: str,
     tag: str,
     repair_damage: bool,
+    deep_verify: bool = False,
+    skip_mp4_mux: bool = False,
     preferred_encoder: str = "",
     on_progress: Callable[[float], None] | None = None,
     run: Callable[..., str],
@@ -810,7 +878,7 @@ def cut_original_segment(
         )
 
     if on_progress is not None:
-        on_progress(0.08)
+        on_progress(0.04)
 
     key_indices = [i for i, p in enumerate(packets) if p.is_key and start_pts <= p.pts <= end_pts]
     nals: dict[int, int | None] = {}
@@ -869,6 +937,7 @@ def cut_original_segment(
             out_path=part_out,
             tag=tag,
             repair_damage=repair_damage,
+            deep_verify=deep_verify,
             preferred_encoder=preferred_encoder,
             origin=origin,
             seek_pts=short_seek,
@@ -938,8 +1007,6 @@ def cut_original_segment(
         tail_frames = sum(1 for pts in frames if pts >= k2_bound)
 
     head_frames = sum(1 for pts in frames if pts < first_pts_k1)
-    if on_progress is not None:
-        on_progress(0.15)
 
     damaged_gops: set[int] = set()
     reusable_body_ts = seg_dir / "body_000.ts"
@@ -948,7 +1015,9 @@ def cut_original_segment(
     needs_gop_localization = False
     if repair_damage and body_pkts and whole_hi is not None:
         packet_anomaly = _gop_has_packet_anomaly(body_pkts)
-        if packet_anomaly or not _check_decode_span(
+        if packet_anomaly:
+            needs_gop_localization = True
+        elif deep_verify and not _check_decode_span(
             ffmpeg,
             staged,
             v_idx,
@@ -960,7 +1029,9 @@ def cut_original_segment(
             origin=origin,
             probe_dir=seg_dir,
             keep_probe_ts=reusable_body_ts,
-            on_progress=_make_cmd_progress(on_progress, 0.15, 0.25, expected_frames=len(body_pkts)),
+            on_progress=_make_cmd_progress(
+                on_progress, 0.05, 0.25, expected_frames=len(body_pkts)
+            ),
         ):
             needs_gop_localization = True
 
@@ -1022,15 +1093,27 @@ def cut_original_segment(
         if cur_kind is not None:
             spans.append((cur_kind, cur_lo, cur_hi))
 
+    has_repair = any(kind == "repair" for kind, _, _ in spans)
+    copy_lo = 0.25 if (deep_verify or needs_gop_localization) else 0.05
+    if skip_mp4_mux and not has_repair:
+        copy_hi = 0.85
+        enc_lo, enc_hi = 0.85, 0.98
+    elif skip_mp4_mux:
+        copy_hi = 0.55
+        enc_lo, enc_hi = 0.55, 0.98
+    else:
+        copy_hi = 0.50
+        enc_lo, enc_hi = 0.50, 0.78
+
     if on_progress is not None:
-        on_progress(0.25)
+        on_progress(copy_lo)
 
     # Build TS parts in chronological order. First emit all copy spans to inspect real DTS delay.
     span_ts_paths: list[Path | None] = [None] * len(spans)
     copy_timings: dict[int, tuple[Fraction, Fraction, Fraction]] = {}
     copied_frames = 0
     copy_indices = [si for si, (kind, _slo, _shi) in enumerate(spans) if kind == "copy"]
-    copy_step_w = 0.20 / max(1, len(copy_indices))
+    copy_step_w = (copy_hi - copy_lo) / max(1, len(copy_indices))
     for step_idx, si in enumerate(copy_indices):
         _kind, slo, shi = spans[si]
         check_cancelled()
@@ -1050,25 +1133,30 @@ def cut_original_segment(
                 "-bsf:v", _between_bsf(slo, shi, tb),
                 *_ts_output_args(ts_path, None),
             ]
-            c_lo = 0.25 + step_idx * copy_step_w
+            c_lo = copy_lo + step_idx * copy_step_w
             c_hi = c_lo + copy_step_w
             invoke_ffmpeg_run(
                 run,
                 cmd,
                 on_progress=_make_cmd_progress(on_progress, c_lo, c_hi, expected_frames=span_cnt),
             )
-        copy_timings[si] = _probe_ts_timing(ffprobe, ts_path, run)
+        span_end_approx = float(
+            shi if shi is not None else (max(p.pts for p in body_pkts) if body_pkts else end_pts)
+        )
+        copy_timings[si] = _probe_ts_timing(
+            ffprobe, ts_path, run, approx_end_sec=span_end_approx
+        )
         span_ts_paths[si] = ts_path
         copied_frames += span_cnt
 
     if on_progress is not None:
-        on_progress(0.45)
+        on_progress(enc_lo)
 
     def _safe_repair_seek(target_pts: Fraction) -> Fraction:
         prev_keys = [p.pts for p in packets if p.is_key and p.pts <= target_pts]
         return max(origin, (max(prev_keys) if prev_keys else origin) - _EPSILON)
 
-    # Plan proportional [0.45, 0.85] progress across repair, head, and tail encodes.
+    # Plan proportional [enc_lo, enc_hi] progress across repair, head, and tail encodes.
     encode_tasks: list[tuple[str, int]] = []
     for si, (kind, slo, shi) in enumerate(spans):
         if kind == "repair":
@@ -1080,9 +1168,9 @@ def cut_original_segment(
         encode_tasks.append(("tail", tail_frames))
     total_enc_weight = sum(w for _, w in encode_tasks) or 1
     enc_ranges: dict[str, tuple[float, float]] = {}
-    cur_p = 0.45
+    cur_p = enc_lo
     for key, w in encode_tasks:
-        nxt_p = cur_p + 0.40 * (w / total_enc_weight)
+        nxt_p = cur_p + (enc_hi - enc_lo) * (w / total_enc_weight)
         enc_ranges[key] = (cur_p, nxt_p)
         cur_p = nxt_p
 
@@ -1134,7 +1222,7 @@ def cut_original_segment(
             ]
 
         rep_cnt = sum(1 for p in body_pkts if slo <= p.pts and (shi is None or p.pts < shi))
-        r_lo, r_hi = enc_ranges.get(f"r:{si}", (0.45, 0.85))
+        r_lo, r_hi = enc_ranges.get(f"r:{si}", (enc_lo, enc_hi))
         _run_encode_with_hw_fallback(
             _build_repair_cmd,
             video_meta,
@@ -1143,7 +1231,12 @@ def cut_original_segment(
             check_cancelled,
             on_progress=_make_cmd_progress(on_progress, r_lo, r_hi, expected_frames=rep_cnt),
         )
-        timing = _probe_ts_timing(ffprobe, ts_path, run)
+        rep_end_approx = float(
+            shi if shi is not None else (max(p.pts for p in body_pkts) if body_pkts else end_pts)
+        )
+        timing = _probe_ts_timing(
+            ffprobe, ts_path, run, approx_end_sec=rep_end_approx
+        )
         copy_timings[si] = timing
         span_ts_paths[si] = ts_path
         repaired_frames += rep_cnt
@@ -1212,7 +1305,7 @@ def cut_original_segment(
             invoke_ffmpeg_run(
                 run, _edge_command(edges, args),
                 on_progress=_make_cmd_progress(
-                    on_progress, enc_ranges["head"][0], 0.85, expected_frames=head_frames
+                    on_progress, enc_ranges["head"][0], enc_hi, expected_frames=head_frames
                 ),
             )
             edges.clear()
@@ -1229,9 +1322,43 @@ def cut_original_segment(
         )
 
     if on_progress is not None:
-        on_progress(0.85)
+        on_progress(enc_hi)
 
     combined_ts = _ts_concat_input(ordered_ts, seg_dir / "combined.ts", check_cancelled)
+    mode = "repaired_partial" if damaged_gops else "stream_copy"
+
+    if skip_mp4_mux:
+        next_after = min((p.pts for p in packets if p.pts > frames[-1]), default=None)
+        if next_after is not None and 0 < next_after - frames[-1] <= Fraction(1, 1):
+            last_step = next_after - frames[-1]
+        elif len(frames) >= 2:
+            steps = [b - a for a, b in zip(frames[-10:], frames[-9:]) if b > a]
+            last_step = min(steps) if steps else Fraction(1, 60)
+        else:
+            last_step = max(Fraction(1, 60), end_pts - frames[0])
+        exact_v_dur = (frames[-1] - frames[0]) + last_step
+        part_probe = {
+            "packets": len(frames),
+            "v_dur": float(exact_v_dur),
+            "v_dur_frac": exact_v_dur,
+            "dts_backwards": 0,
+            "dts_equal": 0,
+        }
+        if on_progress is not None:
+            on_progress(1.0)
+        return SegmentCutResult(
+            index=index,
+            part_path=part_out,
+            mode=mode,
+            copied_frames=copied_frames,
+            edge_frames=head_frames + tail_frames,
+            repaired_frames=repaired_frames,
+            damaged_gops=len(damaged_gops),
+            repaired_intervals=repaired_intervals,
+            part_probe=part_probe,
+            ts_concat_input=combined_ts,
+            ts_first_pts=frames[0],
+        )
 
     mux_tag = tag or ("hev1" if codec == "hevc" else "avc1")
     invoke_ffmpeg_run(
@@ -1247,7 +1374,9 @@ def cut_original_segment(
             "-an",
             str(part_out),
         ],
-        on_progress=_make_cmd_progress(on_progress, 0.86, 0.96, expected_frames=len(frames)),
+        on_progress=_make_cmd_progress(
+            on_progress, enc_hi, 0.98, expected_frames=len(frames)
+        ),
     )
 
     try:
