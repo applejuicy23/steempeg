@@ -801,6 +801,9 @@ class ThumbnailBatchThread(QThread):
             self._emit_if_current()
             return
 
+        if sys.platform == "win32":
+            preview_process.warm_up()
+
         batch_sec = min(float(self.duration_sec), float(MAX_BATCH_SEC))
         existing_files = glob.glob(os.path.join(self.thumb_dir, "thumb_*.jpg"))
         expected_count = max(1, int(batch_sec // self.interval))
@@ -816,8 +819,6 @@ class ThumbnailBatchThread(QThread):
         shutil.rmtree(self.thumb_dir, ignore_errors=True)
         _ensure_thumb_dir(self.thumb_dir)
 
-        if sys.platform == "win32":
-            preview_process.warm_up()
         # Steam DASH starts each fragment with a random access picture. For
         # arbitrary rendered files the GOP can be longer than a preview bucket.
         if self._cancelled:
