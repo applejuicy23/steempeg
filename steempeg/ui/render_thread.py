@@ -126,10 +126,12 @@ class RenderThread(QThread):
         gpu_decode=False,
         process_priority="normal",
         smart_renderer=True,
+        deep_verify=False,
     ):
         super().__init__()
         self.process_priority = process_priority
         self.smart_renderer = smart_renderer
+        self.deep_verify = bool(deep_verify)
         self._gpu_decode_enabled = bool(gpu_decode)
         self._nvdec_probed = False
         self._nvdec_color_suffix = ""
@@ -699,6 +701,7 @@ class RenderThread(QThread):
                 self.ffmpeg_exe,
                 ranges,
                 repair_damage=bool(self.smart_renderer),
+                deep_verify=bool(self.deep_verify),
                 mute_audio=bool(self.mute_audio),
                 audio_format=self.audio_format,
                 audio_bitrate=self.audio_bitrate_kbps,
@@ -824,7 +827,7 @@ class RenderThread(QThread):
                 map_str = " ".join(map_args)
                 cmd = (
                     f'"{self.ffmpeg_exe}" {inputs_str} '
-                    f'-filter_complex_script "{safe_fc}" {map_str} '
+                    f'-/filter_complex "{safe_fc}" {map_str} '
                     f'-vn {base_audio} -y "{temp_out}"'
                 )
             else:
@@ -863,7 +866,7 @@ class RenderThread(QThread):
                         p1_map = " ".join(v_only_maps)
                         pre_cmds.append(
                             f'"{self.ffmpeg_exe}" {device_args}{inputs_str} '
-                            f'-filter_complex_script "{safe_fc_p1}" {p1_map} '
+                            f'-/filter_complex "{safe_fc_p1}" {p1_map} '
                             f"{fps_arg}{v_extra}{rate_args}{pix_args}"
                             f"{pro.two_pass_args(encoder, 1, log_prefix)}-an -f null -"
                         )
@@ -873,7 +876,7 @@ class RenderThread(QThread):
 
                 cmd = (
                     f'"{self.ffmpeg_exe}" {device_args}{inputs_str} '
-                    f'-filter_complex_script "{safe_fc}" {map_str} '
+                    f'-/filter_complex "{safe_fc}" {map_str} '
                     f"{fps_arg}{v_extra}{rate_args}{pix_args}{pass2_extra}"
                     f'{base_audio} -y "{temp_out}"'
                 )
@@ -934,7 +937,9 @@ class RenderThread(QThread):
 
             is_mpd = safe_mpd.lower().endswith(".mpd")
             check_mp4 = (
-                is_mpd and len(self.mpd_paths) == 1 and ext.lower() == ".mp4"
+                (is_mpd or safe_mpd.lower().endswith(".mp4"))
+                and len(self.mpd_paths) == 1
+                and ext.lower() == ".mp4"
                 and self._is_original_video_export()
             )
             input_fix = "-fflags +igndts " if is_mpd else ""
@@ -983,7 +988,7 @@ class RenderThread(QThread):
                     )
                 else:
                     needs_final_remux = True
-                    if check_mp4:
+                    if check_mp4 and is_mpd:
                         # Do the final timestamp shift here. -shortest must wait
                         # until after DASH timestamp normalization, if needed.
                         copy_ts_fix += "-avoid_negative_ts make_zero "

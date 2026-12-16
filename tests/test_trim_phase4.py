@@ -891,6 +891,7 @@ class Phase4RealMediaIntegrationTests(unittest.TestCase):
                 audio_bitrate_kbps="192k",
                 trim_ranges=ranges,
                 smart_renderer=True,
+                deep_verify=True,
                 encode_speed="ultrafast",
             )
             self.assertTrue(ok_c, err_c)
@@ -924,6 +925,7 @@ class Phase4RealMediaIntegrationTests(unittest.TestCase):
                 audio_bitrate_kbps="192k",
                 trim_ranges=ranges,
                 smart_renderer=True,
+                deep_verify=True,
                 encode_speed="ultrafast",
             )
             self.assertTrue(ok_d, err_d)
@@ -1123,6 +1125,7 @@ class Phase4RealMediaIntegrationTests(unittest.TestCase):
                 audio_bitrate_kbps="192k",
                 trim_ranges=dmg_ranges,
                 smart_renderer=True,
+                deep_verify=True,
                 encode_speed="ultrafast",
             )
             self.assertTrue(ok_d, err_d)
@@ -1239,3 +1242,108 @@ class Phase4RealMediaIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 [f.name for f in Path(d).iterdir() if f.name.startswith("temp_")], []
             )
+
+    def test_healthy_original_single_trim_skips_deep_decode_faststart_and_part_mux(self) -> None:
+        from steempeg.render.smart_renderer import export_original_trimmed
+
+        seen_cmds: list[list[str]] = []
+
+        def spy_run(argv, *, env=None, on_frame=None, on_progress=None):
+            cmd = [str(x) for x in argv]
+            seen_cmds.append(cmd)
+            res = subprocess.run(cmd, capture_output=True, text=True, env=env)
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr or f"exit {res.returncode}")
+            return (res.stdout or "") + (res.stderr or "")
+
+        with tempfile.TemporaryDirectory() as d:
+            out_p = Path(d) / "fast_single_trim.mp4"
+            stats = export_original_trimmed(
+                [str(self.h264_gop)],
+                str(out_p),
+                self.ff,
+                [(1.2, 14.8)],
+                repair_damage=True,
+                deep_verify=False,
+                mute_audio=False,
+                audio_format="Copy",
+                audio_bitrate="192k",
+                preferred_encoder="libx264",
+                run=spy_run,
+                progress=lambda _msg: None,
+                check_cancelled=lambda: None,
+            )
+            self.assertGreater(stats["copied_frames"], 200)
+            self.assertEqual(stats["repaired_frames"], 0)
+            self.assertLess(abs(stats["av_diff_ms"]), 30.0)
+            self._assert_clean_video(out_p, stats["packets"], expect_audio=True)
+
+        self.assertFalse(any("-skip_loop_filter" in c for c in seen_cmds))
+        self.assertFalse(any("+faststart" in c for c in seen_cmds))
+        self.assertFalse(any(Path(c[-1]).name == "part_000.mp4" for c in seen_cmds))
+        join_cmds = [
+            c for c in seen_cmds
+            if Path(c[0]).stem == "ffmpeg" and Path(c[-1]).name == "joined.mp4"
+        ]
+        self.assertEqual(len(join_cmds), 1)
+        self.assertIn("-c:a", join_cmds[0])
+        self.assertEqual(join_cmds[0][join_cmds[0].index("-c:a") + 1], "copy")
+        self.assertNotIn("-/filter_complex", join_cmds[0])
+        self.assertNotIn("-filter_complex_script", join_cmds[0])
+
+        seen_cmds.clear()
+        with tempfile.TemporaryDirectory() as d:
+            out_aac = Path(d) / "fast_single_trim_ui_aac.mp4"
+            stats_aac = export_original_trimmed(
+                [str(self.h264_gop)],
+                str(out_aac),
+                self.ff,
+                [(1.2, 14.8)],
+                repair_damage=True,
+                deep_verify=False,
+                mute_audio=False,
+                audio_format="AAC",
+                audio_bitrate="192k",
+                preferred_encoder="libx264",
+                run=spy_run,
+                progress=lambda _msg: None,
+                check_cancelled=lambda: None,
+            )
+            self.assertLess(abs(stats_aac["av_diff_ms"]), 30.0)
+            self._assert_clean_video(out_aac, stats_aac["packets"], expect_audio=True)
+        join_aac = [
+            c for c in seen_cmds
+            if Path(c[0]).stem == "ffmpeg" and Path(c[-1]).name == "joined.mp4"
+        ]
+        self.assertEqual(len(join_aac), 1)
+        self.assertEqual(join_aac[0][join_aac[0].index("-c:a") + 1], "copy")
+        self.assertNotIn("-/filter_complex", join_aac[0])
+        self.assertNotIn("-filter_complex_script", join_aac[0])
+
+        seen_cmds.clear()
+        with tempfile.TemporaryDirectory() as d:
+            out_multi = Path(d) / "multi_trim_aac.mp4"
+            stats_multi = export_original_trimmed(
+                [str(self.h264_gop)],
+                str(out_multi),
+                self.ff,
+                [(1.2, 5.8), (8.2, 14.8)],
+                repair_damage=True,
+                deep_verify=False,
+                mute_audio=False,
+                audio_format="AAC",
+                audio_bitrate="192k",
+                preferred_encoder="libx264",
+                run=spy_run,
+                progress=lambda _msg: None,
+                check_cancelled=lambda: None,
+            )
+            self.assertLess(abs(stats_multi["av_diff_ms"]), 30.0)
+            self._assert_clean_video(out_multi, stats_multi["packets"], expect_audio=True)
+        join_multi = [
+            c for c in seen_cmds
+            if Path(c[0]).stem == "ffmpeg" and Path(c[-1]).name == "joined.mp4"
+        ]
+        self.assertEqual(len(join_multi), 1)
+        self.assertEqual(join_multi[0][join_multi[0].index("-c:a") + 1], "aac")
+        self.assertIn("-/filter_complex", join_multi[0])
