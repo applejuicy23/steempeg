@@ -221,6 +221,7 @@ from steempeg.ui.settings_prefs import (
     default_export_dir,
     default_screenshots_dir,
     ensure_usable_export_folder,
+    export_folder_to_store,
     is_outside_default_rendered,
     load_app_log_level,
     load_clock_format,
@@ -3979,11 +3980,12 @@ class SettingsDialog(SteempegDialog):
             notify_export_folder_fallback(
                 self, requested, folder, use_dialog=True
             )
-        pending[KEY_PERMANENT_EXPORT_FOLDER] = folder
+        stored = export_folder_to_store(folder)
+        pending[KEY_PERMANENT_EXPORT_FOLDER] = stored
         blob = prev.get("render_export_settings")
         if isinstance(blob, dict):
             export_blob = dict(blob)
-            export_blob["save_dir"] = folder
+            export_blob["save_dir"] = stored
             pending["render_export_settings"] = export_blob
         apply_export_folder(self._app, folder, persist=False)
         self._committed_export_folder = folder

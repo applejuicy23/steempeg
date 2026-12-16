@@ -829,6 +829,63 @@ class UiPolishTests(unittest.TestCase):
         )
         self.assertIn("6.11.2", wns._TESTED_QT_VERSIONS["linux"])
 
+    def test_default_export_folder_stores_empty_for_portability(self) -> None:
+        import tempfile
+
+        from steempeg.infra.paths import default_rendered_videos_dir, format_display_path
+        from steempeg.ui.settings_prefs import (
+            KEY_PERMANENT_EXPORT_FOLDER,
+            default_export_dir,
+            export_folder_to_store,
+            resolve_permanent_export_folder,
+            sync_export_folder_to_settings,
+        )
+
+        default_dir = default_rendered_videos_dir()
+        self.assertEqual(export_folder_to_store(None), "")
+        self.assertEqual(export_folder_to_store(default_dir), "")
+        self.assertEqual(export_folder_to_store(default_dir.replace("\\", "/")), "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            expected_custom = format_display_path(tmp)
+            self.assertEqual(export_folder_to_store(tmp), expected_custom)
+            self.assertEqual(
+                resolve_permanent_export_folder(
+                    {
+                        KEY_PERMANENT_EXPORT_FOLDER: "",
+                        "render_export_settings": {"save_dir": tmp},
+                    }
+                ),
+                default_export_dir(),
+            )
+            self.assertEqual(
+                resolve_permanent_export_folder({KEY_PERMANENT_EXPORT_FOLDER: tmp}),
+                expected_custom,
+            )
+
+            class _FakeApp:
+                def __init__(self) -> None:
+                    self.saved: dict[str, object] = {
+                        "render_export_settings": {"save_dir": tmp}
+                    }
+
+                def load_user_settings(self) -> dict[str, object]:
+                    return dict(self.saved)
+
+                def save_user_settings(self, key: str, value: object) -> None:
+                    self.saved[key] = value
+
+            fake = _FakeApp()
+            sync_export_folder_to_settings(fake, default_dir)
+            self.assertEqual(fake.saved[KEY_PERMANENT_EXPORT_FOLDER], "")
+            self.assertEqual(fake.saved["render_export_settings"], {"save_dir": ""})
+
+            sync_export_folder_to_settings(fake, tmp)
+            self.assertEqual(fake.saved[KEY_PERMANENT_EXPORT_FOLDER], expected_custom)
+            self.assertEqual(
+                fake.saved["render_export_settings"], {"save_dir": expected_custom}
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

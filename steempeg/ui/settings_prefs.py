@@ -457,33 +457,50 @@ def is_outside_default_rendered(folder: str) -> bool:
         return True
 
 
+def export_folder_to_store(folder: str | None) -> str:
+    """Return ``""`` for the default ``rendered_videos`` dir so installs stay portable."""
+    from steempeg.infra.paths import default_rendered_videos_dir
+
+    norm = normalize_export_folder(folder)
+    if not norm:
+        return ""
+    if _norm_export_path(norm) == _norm_export_path(default_rendered_videos_dir()):
+        return ""
+    return norm
+
+
 def resolve_permanent_export_folder(settings: dict | None) -> str:
     """Return a usable export dir from Main Settings (or migrate portable snapshot)."""
     settings = settings or {}
-    folder = normalize_export_folder(settings.get(KEY_PERMANENT_EXPORT_FOLDER))
-    if folder and export_folder_is_usable(folder):
-        return folder
-    blob = settings.get("render_export_settings")
-    if isinstance(blob, dict):
-        legacy = normalize_export_folder(blob.get("save_dir"))
-        if legacy and export_folder_is_usable(legacy):
-            return legacy
+    if KEY_PERMANENT_EXPORT_FOLDER in settings:
+        folder = normalize_export_folder(settings.get(KEY_PERMANENT_EXPORT_FOLDER))
+        if not folder:
+            safe, _fell = ensure_usable_export_folder(None)
+            return safe
+        if export_folder_is_usable(folder):
+            return folder
+    else:
+        blob = settings.get("render_export_settings")
+        if isinstance(blob, dict):
+            legacy = normalize_export_folder(blob.get("save_dir"))
+            if legacy and export_folder_is_usable(legacy):
+                return legacy
     safe, _fell = ensure_usable_export_folder(None)
     return safe
 
 
 def sync_export_folder_to_settings(app, folder: str) -> None:
     """Write permanent folder and keep render_export_settings.save_dir in sync."""
-    folder = normalize_export_folder(folder) or default_export_dir()
+    stored = export_folder_to_store(folder)
     if not hasattr(app, "save_user_settings"):
         return
-    app.save_user_settings(KEY_PERMANENT_EXPORT_FOLDER, folder)
+    app.save_user_settings(KEY_PERMANENT_EXPORT_FOLDER, stored)
     try:
         settings = app.load_user_settings() or {}
         blob = settings.get("render_export_settings")
         if isinstance(blob, dict):
             blob = dict(blob)
-            blob["save_dir"] = folder
+            blob["save_dir"] = stored
             app.save_user_settings("render_export_settings", blob)
     except Exception:
         logging.exception("Failed syncing render_export_settings.save_dir")
