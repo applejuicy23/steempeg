@@ -197,33 +197,95 @@ def probe_video_packets(
     include_extradata: bool = False,
 ) -> dict[str, Any]:
     """Probe video packets, DTS monotonicity, exact duration, and optional extradata hash."""
-    extra_stream_field = ",extradata_hash" if include_extradata else ""
-    entries = (
+    run_fn = run if run is not None else _default_probe_run
+    stream_entries = (
         "stream=codec_name,codec_tag_string,profile,level,pix_fmt,width,height,"
         "sample_aspect_ratio,time_base,r_frame_rate,avg_frame_rate,start_time,duration,"
-        f"color_range,color_space,color_transfer,color_primaries,extradata_size"
-        f"{extra_stream_field}:"
-        "packet=pts,dts,duration,flags:"
-        "format=duration"
+        "color_range,color_space,color_transfer,color_primaries,extradata_size"
     )
-    argv = [
-        str(ffprobe_exe),
-        "-v", "error",
-        "-select_streams", "v:0",
-        "-show_entries", entries,
-    ]
     if include_extradata:
         # -show_data hex-formats every packet payload even when the packet
         # field list excludes data. Only the codec configuration hash is used.
-        argv.extend(["-show_data_hash", "sha256"])
-    argv += ["-of", "json", str(media_path)]
-    raw = run(argv) if run is not None else _default_probe_run(argv)
-    data = json.loads(raw or "{}")
-    streams = data.get("streams") or []
-    if not streams:
-        raise RuntimeError(f"No video stream in {media_path}")
-    v = streams[0]
-    packets = data.get("packets") or []
+        argv = [
+            str(ffprobe_exe),
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries",
+            f"{stream_entries},extradata_hash:packet=pts,dts,duration,flags:format=duration",
+            "-show_data_hash", "sha256",
+            "-of", "json",
+            str(media_path),
+        ]
+        data = json.loads(run_fn(argv) or "{}")
+        streams = data.get("streams") or []
+        if not streams:
+            raise RuntimeError(f"No video stream in {media_path}")
+        v = streams[0]
+        fmt_dict = data.get("format") or {}
+        raw_packets = data.get("packets") or []
+        pkt_rows = [
+            (
+                pkt.get("pts"),
+                pkt.get("dts"),
+                pkt.get("duration"),
+                pkt.get("flags"),
+                pkt.get("pts_time"),
+            )
+            for pkt in raw_packets
+        ]
+    else:
+        hdr_argv = [
+            str(ffprobe_exe),
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", f"{stream_entries}:format=duration",
+            "-of", "json",
+            str(media_path),
+        ]
+        hdr = json.loads(run_fn(hdr_argv) or "{}")
+        streams = hdr.get("streams") or []
+        if not streams:
+            raise RuntimeError(f"No video stream in {media_path}")
+        v = streams[0]
+        fmt_dict = hdr.get("format") or {}
+        raw_pkts_out = run_fn(
+            [
+                str(ffprobe_exe),
+                "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "packet=pts,dts,duration,flags",
+                "-of", "csv=p=0",
+                str(media_path),
+            ]
+        )
+        pkt_rows = []
+        stripped_pkts = (raw_pkts_out or "").lstrip()
+        if stripped_pkts.startswith("{"):
+            for pkt in (json.loads(stripped_pkts)).get("packets") or []:
+                pkt_rows.append(
+                    (
+                        pkt.get("pts"),
+                        pkt.get("dts"),
+                        pkt.get("duration"),
+                        pkt.get("flags"),
+                        pkt.get("pts_time"),
+                    )
+                )
+        else:
+            for line in (raw_pkts_out or "").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                cols = line.split(",")
+                pkt_rows.append(
+                    (
+                        cols[0].strip() if len(cols) > 0 else None,
+                        cols[1].strip() if len(cols) > 1 else None,
+                        cols[2].strip() if len(cols) > 2 else None,
+                        cols[3].strip() if len(cols) > 3 else "",
+                        None,
+                    )
+                )
 
     tb = Fraction(v.get("time_base") or "1/90000")
     dts_list: list[int] = []
@@ -231,27 +293,25 @@ def probe_video_packets(
     pts_times: list[float] = []
     key_pts_times: list[float] = []
     dur_ticks = 0
-    have_all_pkt_durs = bool(packets)
+    have_all_pkt_durs = bool(pkt_rows)
 
-    for pkt in packets:
-        dts = pkt.get("dts")
-        if dts not in (None, "N/A"):
+    for pts, dts, p_dur, flags_raw, pts_time in pkt_rows:
+        flags = str(flags_raw or "")
+        if dts not in (None, "", "N/A"):
             dts_list.append(int(dts))
-        pts = pkt.get("pts")
-        if pts not in (None, "N/A"):
+        if pts not in (None, "", "N/A"):
             pts_val = int(pts)
             pts_list.append(pts_val)
             pt_sec = float(pts_val * tb)
             pts_times.append(pt_sec)
-            if "K" in (pkt.get("flags") or ""):
+            if "K" in flags:
                 key_pts_times.append(pt_sec)
-        elif pkt.get("pts_time") not in (None, "N/A"):
-            pt_sec = float(pkt["pts_time"])
+        elif pts_time not in (None, "", "N/A"):
+            pt_sec = float(pts_time)
             pts_times.append(pt_sec)
-            if "K" in (pkt.get("flags") or ""):
+            if "K" in flags:
                 key_pts_times.append(pt_sec)
-        p_dur = pkt.get("duration")
-        if p_dur not in (None, "N/A") and int(p_dur) > 0:
+        if p_dur not in (None, "", "N/A") and int(p_dur) > 0:
             dur_ticks += int(p_dur)
         else:
             have_all_pkt_durs = False
@@ -270,12 +330,12 @@ def probe_video_packets(
         last_step = min(b - a for a, b in zip(pts_sorted, pts_sorted[1:]) if b > a)
         exact_v_dur = Fraction((pts_sorted[-1] - pts_sorted[0]) + max(1, last_step)) * tb
     else:
-        raw_dur = (data.get("format") or {}).get("duration") or "0"
+        raw_dur = fmt_dict.get("duration") or "0"
         exact_v_dur = Fraction(str(raw_dur))
 
     return {
         "stream": v,
-        "format": data.get("format") or {},
+        "format": fmt_dict,
         "codec_name": v.get("codec_name") or "",
         "codec_tag": v.get("codec_tag_string") or "",
         "profile": v.get("profile") or "",
@@ -293,7 +353,7 @@ def probe_video_packets(
         "color_primaries": v.get("color_primaries") or "unknown",
         "extradata_size": int(v.get("extradata_size") or 0),
         "extradata_hash": v.get("extradata_hash") or "",
-        "packets": len(packets),
+        "packets": len(pkt_rows),
         "dts_list": dts_list,
         "dts_backwards": dts_backwards,
         "dts_equal": dts_equal,
