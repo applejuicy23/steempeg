@@ -14,6 +14,8 @@ import time
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
+from steempeg.ui.app_events import install_app_filter
+
 # A popup shown longer than this after the last press was opened some other way
 # (keyboard, timer) — it has no opener to guard.
 _OPENER_WINDOW_S = 0.6
@@ -79,5 +81,5 @@ class _PopupOpenerDismissFilter(QObject):
 
 def install_popup_opener_dismiss(app: QApplication) -> None:
     filt = _PopupOpenerDismissFilter(app)
-    app.installEventFilter(filt)
+    install_app_filter(app, filt, QEvent.Type.MouseButtonPress, QEvent.Type.Show)
     app._steempeg_popup_opener_dismiss = filt

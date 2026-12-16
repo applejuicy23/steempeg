@@ -11,6 +11,7 @@ from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
 from steempeg.infra.paths import get_resource_path
+from steempeg.ui.app_events import install_app_filter, remove_app_filter
 
 KEY_PRO_RED_ACCENTS = "pro_red_accents"
 KEY_PRO_RED_LOGO = "pro_red_logo"
@@ -241,12 +242,12 @@ class _AccentStyles(QObject):
         self._timer.timeout.connect(self._flush)
 
     def enable(self) -> None:
-        self._app.installEventFilter(self)
+        install_app_filter(self._app, self, QEvent.Type.StyleChange)
         for widget in self._app.allWidgets():
             self._apply(widget)
 
     def disable(self) -> None:
-        self._app.removeEventFilter(self)
+        remove_app_filter(self._app, self)
         self._timer.stop()
         self._pending.clear()
         for widget, (original, painted) in list(self._originals.items()):
