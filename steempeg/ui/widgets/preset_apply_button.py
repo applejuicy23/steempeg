@@ -60,6 +60,7 @@ class PresetApplyState:
             "combo_rate_control", "combo_pro_quality", "combo_pro_preset",
             "combo_pro_tune", "combo_pro_keyint", "check_audio_only",
             "check_mute_audio", "check_pro_two_pass", "check_pro_ten_bit",
+            "check_pro_deep_verify",
             "size_slider", "input_custom_fps", "input_custom_vbitrate",
             "input_custom_abitrate",
         )

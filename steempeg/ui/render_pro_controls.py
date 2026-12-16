@@ -40,6 +40,11 @@ class ProUiState:
     preset: str = ""
     tune: str = ""
     keyint_sec: float = 0.0
+    deep_verify: bool = False
+
+    @property
+    def deep_verify_active(self) -> bool:
+        return self.enabled and self.mode == MODE_ORIGINAL and self.deep_verify
 
     @property
     def video_encode(self) -> bool:
@@ -124,7 +129,7 @@ def read_pro_state(app) -> ProUiState:
     encoder = _ui_encoder(ui)
     rate = pro.RATE_BITRATE
     quality = -1
-    two_pass = ten_bit = False
+    two_pass = ten_bit = deep_verify = False
     preset = tune = ""
     keyint_sec = 0.0
     if hasattr(ui, "combo_rate_control"):
@@ -136,6 +141,8 @@ def read_pro_state(app) -> ProUiState:
         preset = str(ui.combo_pro_preset.currentData(Qt.UserRole) or "")
         tune = str(ui.combo_pro_tune.currentData(Qt.UserRole) or "")
         keyint_sec = float(ui.combo_pro_keyint.currentData(Qt.UserRole) or 0.0)
+        if hasattr(ui, "check_pro_deep_verify"):
+            deep_verify = ui.check_pro_deep_verify.isChecked()
     return ProUiState(
         enabled=pro_enabled(app) and hasattr(ui, "pro_encoding_box"),
         encoder=encoder,
@@ -147,6 +154,7 @@ def read_pro_state(app) -> ProUiState:
         preset=preset,
         tune=tune,
         keyint_sec=keyint_sec,
+        deep_verify=deep_verify,
     )
 
 
@@ -323,6 +331,26 @@ def refresh_pro_controls(app) -> None:
     )
     _set_enabled_with_tip((ui.combo_pro_keyint, ui.label_pro_keyint), video_encode, keyint_tip)
 
+    if hasattr(ui, "check_pro_deep_verify"):
+        sr_on = (
+            not hasattr(ui, "check_smart_renderer")
+            or ui.check_smart_renderer.isChecked()
+        )
+        deep_ok = state.mode == MODE_ORIGINAL and sr_on
+        if state.mode != MODE_ORIGINAL:
+            deep_tip = "Only for Original preset trims."
+        elif not sr_on:
+            deep_tip = "Turn on Smart Renderer to enable deep bitstream verification."
+        else:
+            deep_tip = (
+                "Decodes every Original Trim segment on CPU to catch silent mid-file "
+                "bitstream corruption even when timestamps look healthy. "
+                "Much slower on long clips."
+            )
+        _set_enabled_with_tip(
+            (ui.check_pro_deep_verify, ui.label_pro_deep_verify), deep_ok, deep_tip
+        )
+
     sync_bitrate_lock(app, state)
 
 
@@ -380,6 +408,7 @@ def snapshot_pro_fields(app) -> dict:
         "pro_preset": state.preset,
         "pro_tune": state.tune,
         "pro_keyint_sec": state.keyint_sec,
+        "pro_deep_verify": state.deep_verify,
     }
 
 
@@ -387,7 +416,7 @@ def apply_pro_fields_to_ui(app, settings: RenderJobSettings) -> None:
     ui = app.ui
     if not hasattr(ui, "combo_rate_control"):
         return
-    widgets = (
+    widgets = [
         ui.combo_rate_control,
         ui.combo_pro_quality,
         ui.check_pro_two_pass,
@@ -395,7 +424,9 @@ def apply_pro_fields_to_ui(app, settings: RenderJobSettings) -> None:
         ui.combo_pro_preset,
         ui.combo_pro_tune,
         ui.combo_pro_keyint,
-    )
+    ]
+    if hasattr(ui, "check_pro_deep_verify"):
+        widgets.append(ui.check_pro_deep_verify)
     for w in widgets:
         w.blockSignals(True)
     try:
@@ -412,6 +443,8 @@ def apply_pro_fields_to_ui(app, settings: RenderJobSettings) -> None:
         ui.combo_pro_quality.setProperty("pro_family", pro.pro_family(encoder))
         ui.check_pro_two_pass.setChecked(bool(settings.pro_two_pass))
         ui.check_pro_ten_bit.setChecked(bool(settings.pro_ten_bit))
+        if hasattr(ui, "check_pro_deep_verify"):
+            ui.check_pro_deep_verify.setChecked(bool(settings.pro_deep_verify))
         _fill_family_combos(ui, encoder, settings.pro_preset or "", settings.pro_tune or "")
         ui.combo_pro_preset.setProperty("pro_family", pro.pro_family(encoder))
         idx = ui.combo_pro_keyint.findData(float(settings.pro_keyint_sec or 0.0), Qt.UserRole)
@@ -440,4 +473,6 @@ def pro_summary_tags(app) -> list[str]:
         tags.append(f"tune {state.tune}")
     if state.keyint_active:
         tags.append(f"GOP {state.keyint_sec:g}s")
+    if state.deep_verify_active:
+        tags.append("deep verify")
     return tags

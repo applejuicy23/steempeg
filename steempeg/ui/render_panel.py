@@ -948,6 +948,13 @@ def _build_pro_encoding_section(ui) -> QWidget:
     row, ui.label_pro_ten_bit = _pro_toggle_row(ui.check_pro_ten_bit, "10-bit color")
     lay.addLayout(row)
 
+    ui.check_pro_deep_verify = ToggleSwitch()
+    ui.check_pro_deep_verify.setObjectName("check_pro_deep_verify")
+    row, ui.label_pro_deep_verify = _pro_toggle_row(
+        ui.check_pro_deep_verify, "Deep bitstream verification"
+    )
+    lay.addLayout(row)
+
     ui.pro_encoding_box = box
     box.hide()
     return box
