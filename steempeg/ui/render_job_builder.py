@@ -1023,4 +1023,5 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
         preset=str(s.pro_preset or ""),
         tune=str(s.pro_tune or ""),
         keyint_frames=keyint_frames(s.pro_keyint_sec, out_fps),
+        deep_verify=bool(s.pro_deep_verify),
     )

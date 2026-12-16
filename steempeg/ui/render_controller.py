@@ -8160,6 +8160,7 @@ class RenderMixin:
                 gpu_decode=gpu_decode,
                 process_priority=load_render_priority(self),
                 smart_renderer=params.smart_renderer,
+                deep_verify=params.deep_verify,
             )
             logging.info(
                 "PRO encode: rate=%s quality=%s two_pass=%s ten_bit=%s preset=%s tune=%s keyint=%s",

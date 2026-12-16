@@ -1,8 +1,12 @@
 if __name__ == "__main__":
     # Divert frozen Windows preview workers before loading Qt, mpv or the UI.
-    from multiprocessing import freeze_support
+    import sys as _sys
 
-    freeze_support()
+    if "--preview-worker" in _sys.argv[1:]:
+        from steempeg.core.preview_decoder import serve_stdio
+
+        serve_stdio()
+        _sys.exit(0)
 
 from time import perf_counter as _startup_perf_counter
 _STARTUP_ENTRY = _startup_perf_counter()
@@ -434,6 +438,8 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         ui.combo_pro_quality.currentIndexChanged.connect(_quality_changed)
         ui.check_pro_two_pass.toggled.connect(lambda *_: self.update_final_setup())
         ui.check_pro_ten_bit.toggled.connect(lambda *_: self.update_final_setup())
+        if hasattr(ui, "check_pro_deep_verify"):
+            ui.check_pro_deep_verify.toggled.connect(lambda *_: self.update_final_setup())
         ui.combo_pro_preset.currentIndexChanged.connect(_rate_changed)
         ui.combo_pro_tune.currentIndexChanged.connect(lambda *_: self.update_final_setup())
         ui.combo_pro_keyint.currentIndexChanged.connect(lambda *_: self.update_final_setup())
@@ -3149,7 +3155,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         
         # 2. Install the Global Radar to catch mouse moves and ESC
         self.fs_filter = FullscreenEventFilter(self)
-        QApplication.instance().installEventFilter(self.fs_filter)
+        self.fs_filter.install(QApplication.instance())
         self.install_video_surface_click_handler()
         
         # 3. Connect the Fullscreen button (make sure this name matches your Qt Designer button!)
@@ -3240,6 +3246,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         if hasattr(self.ui, 'check_mute_audio'):
             self.ui.check_mute_audio.toggled.connect(self.on_mute_audio_toggled)
         self.ui.check_smart_renderer.toggled.connect(lambda _: self._schedule_update_final_setup())
+        self.ui.check_smart_renderer.toggled.connect(self._refresh_pro_encoding_controls)
         if hasattr(self.ui, 'combo_audio_format'):
             self.ui.combo_audio_format.currentTextChanged.connect(self.update_final_setup)
             self.ui.combo_audio_format.currentTextChanged.connect(self._mark_output_preset_custom)
