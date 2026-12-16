@@ -668,7 +668,19 @@ class QueueHoverController(QObject):
             ui.installEventFilter(self)
         qapp = QApplication.instance()
         if qapp is not None:
-            qapp.installEventFilter(self)
+            self._install_input_filter(qapp)
+
+    def _install_input_filter(self, qapp):
+        from steempeg.ui.app_events import install_app_filter
+
+        # The host and shell already deliver geometry changes directly.
+        install_app_filter(
+            qapp, self, QEvent.Type.ApplicationStateChange,
+            QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+            QEvent.Type.MouseButtonDblClick, QEvent.Type.Wheel,
+            QEvent.Type.MouseMove, QEvent.Type.HoverMove, QEvent.Type.HoverEnter,
+            QEvent.Type.Leave, QEvent.Type.HoverLeave,
+        )
 
     def resize_grip_hidden(self) -> bool:
         """True when Settings hides splitter handles, so the hover tab stays off.
@@ -1015,7 +1027,8 @@ class QueueHoverController(QObject):
         host = _resolve_host(self._app)
         if host is None or host is self._host:
             return
-        if self._host is not None:
+        # Keep the shell's direct geometry filter when adopting a content wrap.
+        if self._host is not None and self._host is not getattr(self._app, "ui", None):
             try:
                 self._host.removeEventFilter(self)
             except RuntimeError:

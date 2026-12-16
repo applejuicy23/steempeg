@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QTextEdit,
 )
 
+from steempeg.ui.app_events import install_app_filter
+
 _PLAYER_INPUT_EVENTS = frozenset((
     QEvent.Type.ApplicationStateChange,
     QEvent.Type.KeyPress,
@@ -58,6 +60,9 @@ class FullscreenEventFilter(QObject):
     def __init__(self, app_instance):
         super().__init__()
         self.app_instance = app_instance
+
+    def install(self, app):
+        install_app_filter(app, self, *_PLAYER_INPUT_EVENTS)
 
     def eventFilter(self, obj, event):
         kind = event.type()
