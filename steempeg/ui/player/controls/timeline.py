@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
 )
 
 from steempeg.ui.pro_appearance import accent_qcolor
+from steempeg.ui.app_events import install_app_filter, remove_app_filter
 
 from steempeg.infra.paths import get_resource_path
 from steempeg.ui import design_tokens as tok
@@ -1343,7 +1344,7 @@ class TimelineCanvas(QWidget):
         app = QGuiApplication.instance()
         if app is None:
             return
-        app.installEventFilter(self)
+        install_app_filter(app, self, QEvent.Type.WindowDeactivate)
 
         def _on_state(state) -> None:
             if state != Qt.ApplicationState.ApplicationActive:
@@ -1357,7 +1358,7 @@ class TimelineCanvas(QWidget):
             except (RuntimeError, TypeError):
                 pass
             try:
-                app.removeEventFilter(self)
+                remove_app_filter(app, self)
             except (RuntimeError, TypeError):
                 pass
 
@@ -4471,6 +4472,12 @@ class ThumbnailPreviewWidget(QWidget):
         self._loading_overlay.stop()
 
     def start_loading(self):
+        pm = self.img_label.pixmap()
+        if pm is not None and not pm.isNull():
+            # Keep the previous frame visible until the new one replaces it.
+            self._loading_overlay.stop()
+            self._sniper_sensor.raise_()
+            return
         self.img_label.clear()
         self.img_label.setPixmap(QPixmap())
         self._loading_overlay.start()
