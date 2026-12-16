@@ -76,7 +76,9 @@ def install_deck_popup_hold(app: Any) -> None:
         return
     hold = _DeckPopupHold(qapp)
     qapp._steempeg_popup_hold = hold
-    qapp.installEventFilter(hold)
+    from steempeg.ui.app_events import install_app_filter
+
+    install_app_filter(qapp, hold, QEvent.Type.Show, QEvent.Type.MouseButtonPress)
 
 
 def _popup_window(widget: QObject) -> QWidget | None:

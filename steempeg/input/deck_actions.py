@@ -89,7 +89,9 @@ def _install_front_memory(app: Any) -> None:
     if qapp is None or getattr(app, "_deck_front_memory", None) is not None:
         return
     filt = _DeckFrontMemory(app)
-    qapp.installEventFilter(filt)
+    from steempeg.ui.app_events import install_app_filter
+
+    install_app_filter(qapp, filt, QEvent.Type.WindowActivate)
     app._deck_front_memory = filt
 
 
