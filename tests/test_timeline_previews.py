@@ -1,6 +1,7 @@
 """Timeline hover cache, cancellation and isolated keyframe decoding."""
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -14,16 +15,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication
 
-from steempeg.core.preview_decoder import _PreviewProcess, _start_windowless, WIDTH, HEIGHT
+from steempeg.core.preview_decoder import _PreviewProcess, _worker_command, WIDTH, HEIGHT
 from steempeg.infra import timeline_preview_cache as disk
 from steempeg.ui.player.thumbnails import PreviewSniperWorker, _SNIPER_CACHE_MAX
-
-
-def _report_console(connection):
-    import ctypes
-
-    with connection:
-        connection.send((Path(sys.executable).name.lower(), ctypes.windll.kernel32.GetConsoleWindow()))
 
 
 class TimelinePreviewTests(unittest.TestCase):
@@ -46,21 +40,29 @@ class TimelinePreviewTests(unittest.TestCase):
         self.assertTrue(self.worker.wait(3000))
 
     @unittest.skipUnless(sys.platform == "win32", "Windows preview subprocess")
-    def test_preview_spawn_has_no_console_and_restores_interpreter(self):
-        import multiprocessing
-        from multiprocessing.spawn import get_executable
+    def test_preview_worker_is_windowless_and_skips_app_import(self):
+        self.assertEqual(_worker_command(), [sys.executable, "-m", "steempeg.core.preview_decoder"])
+        probe = (
+            "import ctypes, json, sys, steempeg.core.preview_decoder; "
+            "print(json.dumps({"
+            "'app': 'steempeg.app' in sys.modules, "
+            "'qt': 'PySide6' in sys.modules, "
+            "'console': ctypes.windll.kernel32.GetConsoleWindow()"
+            "}))"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=10,
+        )
+        self.assertEqual(res.stdout.strip(), '{"app": false, "qt": false, "console": 0}')
 
-        original = get_executable()
-        ctx = multiprocessing.get_context("spawn")
-        reader, writer = ctx.Pipe(duplex=False)
-        with reader, writer:
-            proc = ctx.Process(target=_report_console, args=(writer,), daemon=True)
-            _start_windowless(proc)
-            self.assertEqual(get_executable(), original)
-            self.assertTrue(reader.poll(10))
-            self.assertEqual(reader.recv(), ("pythonw.exe", 0))
-            proc.join(5)
-            self.assertEqual(proc.exitcode, 0)
+        with patch("steempeg.app.main") as mocked_main:
+            runpy.run_module("steempeg", run_name="__mp_main__")
+            mocked_main.assert_not_called()
 
     def test_batch_is_promoted_to_ram_without_writing_a_second_jpeg(self):
         image = QImage(WIDTH, HEIGHT, QImage.Format_RGB32)
@@ -165,3 +167,23 @@ class TimelinePreviewTests(unittest.TestCase):
         self.assertNotEqual(first, last)
         self.assertEqual(pid, decoder._process.pid)
         os.remove(path)  # No lingering media handle on Windows.
+
+    def test_seamless_hover_keeps_previous_frame_until_new_frame_ready(self):
+        from steempeg.ui.player.controls.timeline import ThumbnailPreviewWidget
+
+        widget = ThumbnailPreviewWidget()
+        self.addCleanup(widget.deleteLater)
+        first = QPixmap(WIDTH, HEIGHT)
+        first.fill(Qt.green)
+        widget.set_preview_pixmap(first)
+        self.assertFalse(widget.img_label.pixmap().isNull())
+
+        widget.start_loading()
+        self.assertFalse(widget.img_label.pixmap().isNull())
+        self.assertFalse(widget._loading_overlay._spin.isActive())
+
+        widget.clear_for_new_media()
+        widget.start_loading()
+        self.assertTrue(widget.img_label.pixmap().isNull())
+        self.assertTrue(widget._loading_overlay._spin.isActive())
+        widget.clear_for_new_media()
