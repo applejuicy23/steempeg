@@ -8,6 +8,7 @@ state through self.
 import logging
 import os
 import sys
+from functools import lru_cache
 
 import psutil
 
@@ -33,6 +34,7 @@ from steempeg.version import APP_VERSION_STR
 from steempeg.ui.message_dialog import steempeg_information, steempeg_question, steempeg_warning
 
 
+@lru_cache(maxsize=16)
 def _crisp_icon(path, size, dpr=2.0):
     """Smoothly-scaled, HiDPI-aware icon so embedded logos aren't pixelated."""
     pix = QPixmap(path)
@@ -1024,7 +1026,7 @@ class LifecycleMixin:
             brand_lbl.setStyleSheet("background: transparent; border: none;")
             build_row.addWidget(brand_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        build_ver = QLabel(f"v{APP_VERSION_STR} on {plat.label}")
+        build_ver = QLabel(f"v{APP_VERSION_STR} on")
         build_ver.setObjectName("AboutDim")
         build_row.addWidget(build_ver, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -1036,6 +1038,10 @@ class LifecycleMixin:
                 plat_lbl.setToolTip(plat.label)
                 plat_lbl.setStyleSheet("background: transparent; border: none;")
                 build_row.addWidget(plat_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        plat_name = QLabel(plat.label)
+        plat_name.setObjectName("AboutDim")
+        build_row.addWidget(plat_name, 0, Qt.AlignmentFlag.AlignVCenter)
 
         btn_client_info = QPushButton()
         btn_client_info.setIcon(info_icon(14))

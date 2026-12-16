@@ -28,7 +28,7 @@ from steempeg.ui.widgets.vertical_scrollbar import (
     error_dialog_scrollbar_chrome,
 )
 
-_CHUPI_WIDTH = 240
+_CHUPI_WIDTH = 260
 _CHUPI_PIXMAP_CACHE: dict[float, QPixmap] = {}
 
 
@@ -78,7 +78,7 @@ class ClientInfoDialog(QDialog):
         self.setWindowTitle("Client Information")
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        w, h = scaled_dialog_size(780, 460, parent=parent)
+        w, h = scaled_dialog_size(900, 560, parent=parent)
         self.setFixedSize(w, h)
 
         shell = QWidget(self)
