@@ -514,24 +514,16 @@ class UpdaterMixin:
 
     def show_update_success(self, old_version, backup_folder):
         """Show highlights for the installed release and offer access to its backup."""
-        from PySide6.QtWidgets import QHBoxLayout
-        from steempeg.ui.release_communication import release_button
-
         dialog = self._installed_release_dialog(old_version)
         backup_path = None
         if backup_folder and backup_folder != "None":
             backup_path = os.path.abspath(os.path.join(get_save_directory(), backup_folder))
         if backup_path and os.path.isdir(backup_path):
-            actions = QHBoxLayout()
-
             def import_backup():
                 dialog.accept()
                 self._import_user_data_from_backup_path(backup_path, backup_folder)
 
-            release_button(actions, "Import from backup", import_backup)
-            release_button(actions, "Open backup folder", lambda: open_path_with_default_app(backup_path))
-            actions.addStretch()
-            dialog.content_layout.insertLayout(dialog.content_layout.count() - 1, actions)
+            dialog.add_backup_actions(import_backup, lambda: open_path_with_default_app(backup_path))
         try:
             dialog.exec()
         finally:

@@ -303,10 +303,16 @@ class WhatsNewDialog(SteempegDialog):
         actions = QHBoxLayout(footer)
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(12)
-        release_button(actions, "Full changelog", lambda: webbrowser.open(changelog_url))
+        self._release_actions = QHBoxLayout()
+        actions.addLayout(self._release_actions)
+        release_button(self._release_actions, "Full changelog", lambda: webbrowser.open(changelog_url))
         actions.addStretch()
         release_button(actions, "OK" if manual else "Continue", self.accept, primary=True)
         self.content_layout.addWidget(footer)
+
+    def add_backup_actions(self, import_backup, open_folder) -> None:
+        release_button(self._release_actions, "Import from backup", import_backup)
+        release_button(self._release_actions, "Open backup folder", open_folder)
 
     def _resolve_map_size(self) -> QSize:
         work_area = self.screen().availableGeometry()
