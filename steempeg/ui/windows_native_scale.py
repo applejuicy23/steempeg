@@ -15,6 +15,7 @@ from PySide6 import QtGui
 from PySide6.QtCore import QEvent, QLibraryInfo, QRect, Qt, qVersion
 from shiboken6 import isValid
 
+from steempeg.ui.app_events import install_app_filter, remove_app_filter
 from steempeg.ui.interface_scale import InterfaceScale, InterfaceScaleController
 
 _LOG = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ class WindowsNativeScale(InterfaceScaleController):
         self._enabled = True
         self.is_applying = False
         self.hold_video_for_scale = nullcontext
-        app.installEventFilter(self)
+        install_app_filter(app, self, QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
         _LOG.info("Native live DPI experiment active at %d%% (Qt %s)", self.scale.percent, qVersion())
 
     def eventFilter(self, obj, event):
@@ -134,7 +135,7 @@ class WindowsNativeScale(InterfaceScaleController):
             self._apply_native_factor(previous, target, windows, visible)
         except Exception:
             self._enabled = False
-            self._app.removeEventFilter(self)
+            remove_app_filter(self._app, self)
             _LOG.exception("Native live DPI failed at %d%%; disabling the experiment", target)
             try:
                 self._apply_native_factor(previous, previous, windows, visible, verify=False)

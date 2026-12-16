@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
+from weakref import WeakSet
 
 import ctypes
 from ctypes import POINTER, cast, wintypes
@@ -44,6 +45,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from steempeg.ui.app_events import install_app_filter
 from steempeg.ui.icon_utils import (
     app_logo_pixmap,
     apply_square_icon,
@@ -169,6 +171,11 @@ class _MSG(ctypes.Structure):
 _TRAFFIC_DOT_PX = 13
 
 
+# Track windows as their controls appear. topLevelWidgets() scans the entire
+# widget registry, including hidden menus and tool windows, on every mouse move.
+_chrome_windows = WeakSet()
+
+
 class _TrafficLight(QPushButton):
     """macOS-style window control dot with a thin painted glyph (no Unicode junk).
 
@@ -266,6 +273,7 @@ class _TrafficLight(QPushButton):
 
     def showEvent(self, event):
         super().showEvent(event)
+        _chrome_windows.add(self.window())
         # Park/unpark + minimize restore: underMouse/enter can lie — sync from cursor
         # after the widget is mapped (leaveEvent may have been skipped too).
         QTimer.singleShot(0, self._sync_hover_from_cursor)
@@ -1628,9 +1636,7 @@ def refresh_traffic_lights_under_cursor_all() -> None:
     if app is None:
         return
     any_hot = False
-    for w in app.topLevelWidgets():
-        if not _title_bars_for_window(w):
-            continue
+    for w in tuple(_chrome_windows):
         try:
             if not w.isVisible() or w.isMinimized():
                 continue
@@ -1720,7 +1726,7 @@ def _traffic_light_at_global(global_pos: QPoint) -> _TrafficLight | None:
     if app is None:
         return None
     matches: list[_TrafficLight] = []
-    for widget in app.topLevelWidgets():
+    for widget in tuple(_chrome_windows):
         try:
             if not widget.isVisible() or widget.isMinimized():
                 continue
@@ -1868,7 +1874,10 @@ def _ensure_traffic_light_hover_filter() -> None:
         return
     if _traffic_light_hover_filter is None:
         _traffic_light_hover_filter = _TrafficLightHoverFilter(app)
-        app.installEventFilter(_traffic_light_hover_filter)
+        install_app_filter(
+            app, _traffic_light_hover_filter, QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease, QEvent.Type.MouseMove, QEvent.Type.HoverMove,
+        )
 
 
 def _linux_refresh_traffic_lights(window: QWidget) -> None:
