@@ -29,6 +29,7 @@ from steempeg.render.multi_trim import (
 from steempeg.render.original_cut import (
     OriginalExportError,
     SegmentCutResult,
+    _TS_OFFSET,
     _build_codec_ts_args,
     _filter_decode_warnings,
     _make_cmd_progress,
@@ -38,6 +39,9 @@ from steempeg.render.original_cut import (
     invoke_ffmpeg_run,
 )
 from steempeg.render.output_formats import build_audio_args
+
+
+_MP4_COPY_AUDIO_CODECS = frozenset({"aac", "mp3", "alac", "ac3", "eac3", "opus"})
 
 
 def _resolve_executable(exe: str) -> str:
@@ -690,7 +694,7 @@ def hybrid_smart_renderer(
                 *ff,
                 "-f", "concat", "-safe", "0", "-i", str(concat_list),
                 "-i", str(staged),
-                "-filter_complex_script", str(audio_fc),
+                "-/filter_complex", str(audio_fc),
                 "-map", "0:v:0", "-map", "[aout]",
                 "-c:v", "copy", "-tag:v", common_tag,
                 *audio_args,
@@ -807,6 +811,7 @@ def export_original_trimmed(
     ranges,
     *,
     repair_damage: bool,
+    deep_verify: bool = False,
     mute_audio: bool,
     audio_format: str,
     audio_bitrate: str,
@@ -862,9 +867,9 @@ def export_original_trimmed(
         global_idx = 0
         smooth = _SmoothProgress(progress)
         has_mpd = any(Path(src_p).suffix.lower() == ".mpd" for src_p, _ in sliced)
-        stage_hi = 22.0 if has_mpd else 5.0
+        stage_hi = 32.0 if has_mpd else 5.0
         cut_lo = stage_hi
-        cut_hi = 82.0
+        cut_hi = 70.0
 
         for src_idx, (raw_src, local_ranges) in enumerate(sliced):
             check_cancelled()
@@ -964,6 +969,7 @@ def export_original_trimmed(
                         ffprobe, staged, run
                     )
             else:
+                jump = None
                 video_meta, audio_meta, staged_dur = _probe_original_source(ffprobe, staged, run)
                 stage_cb(1.0)
 
@@ -985,6 +991,8 @@ def export_original_trimmed(
                     "video_meta": video_meta,
                     "audio_meta": audio_meta,
                     "staged_dur": staged_dur,
+                    "fmt_start": fmt_start,
+                    "has_jump": jump is not None,
                     "audio_source_offset": audio_source_offset,
                     "audio_max_end": audio_max_end,
                     "codec": codec,
@@ -1047,6 +1055,8 @@ def export_original_trimmed(
                 ffprobe=ffprobe,
                 tag=src_info["tag"],
                 repair_damage=repair_damage,
+                deep_verify=bool(deep_verify or src_info["has_jump"]),
+                skip_mp4_mux=(len(seg_jobs) == 1),
                 preferred_encoder=preferred_encoder,
                 on_progress=_make_seg_progress(g_idx),
                 run=run,
@@ -1075,7 +1085,7 @@ def export_original_trimmed(
             else probe_video_packets(ffprobe, str(r.part_path), include_extradata=True)
             for r in ordered_results
         ]
-        smooth.set_percent(83.0)
+        smooth.set_percent(70.5)
         if len(ordered_parts) >= 2:
             logging.debug("Original export: checking stream-copy compatibility")
             ok, reason, common_tag = validate_parts_for_stream_copy(
@@ -1090,12 +1100,17 @@ def export_original_trimmed(
             common_tag = staged_sources[0]["tag"]
 
         check_cancelled()
-        smooth.set_percent(84.0)
+        smooth.set_percent(71.0)
         logging.debug("Original export: joining video & synced audio into %s", output_path)
         joined = work / "joined.mp4"
         all_have_audio = all(bool(staged_sources[j["src_idx"]]["audio_meta"]) for j in seg_jobs)
         has_audio = all_have_audio and not mute_audio
 
+        direct_ts_mux = (
+            len(ordered_results) == 1
+            and ordered_results[0].ts_concat_input is not None
+            and ordered_results[0].ts_first_pts is not None
+        )
         if len(ordered_parts) >= 2:
             concat_list = work / "concat.txt"
             concat_list.write_text(
@@ -1106,6 +1121,17 @@ def export_original_trimmed(
                 encoding="utf-8",
             )
             video_inputs = ["-f", "concat", "-safe", "0", "-i", str(concat_list)]
+        elif direct_ts_mux:
+            first_pts = ordered_results[0].ts_first_pts
+            assert first_pts is not None
+            shift = -(_TS_OFFSET + float(first_pts))
+            video_inputs = [
+                "-copyts",
+                "-itsoffset",
+                f"{shift:.6f}",
+                "-i",
+                str(ordered_results[0].ts_concat_input),
+            ]
         else:
             video_inputs = ["-i", str(ordered_parts[0])]
 
@@ -1113,56 +1139,127 @@ def export_original_trimmed(
         expected_v_dur = sum(float(p["v_dur"]) for p in part_probes)
 
         if has_audio:
-            audio_inputs: list[str] = []
-            for s_info in staged_sources:
-                audio_inputs += ["-i", str(s_info["staged"])]
-            fc_parts: list[str] = []
-            labels: list[str] = []
-            for idx, item in enumerate(seg_jobs):
-                s_info = staged_sources[item["src_idx"]]
-                q_row = compute_quantized_audio_ranges(
-                    [item["local_range"]],
-                    [part_probes[idx]],
-                    source_video_offset=float(s_info["audio_source_offset"]),
-                    source_duration=float(s_info["audio_max_end"]),
+            copy_audio_cmd_parts: tuple[list[str], str] | None = None
+            if direct_ts_mux and audio_format in {"Copy", "AAC"}:
+                item0 = seg_jobs[0]
+                s_info0 = staged_sources[item0["src_idx"]]
+                a_meta0 = s_info0["audio_meta"] or {}
+                a_codec0 = str(a_meta0.get("codec_name") or "").lower()
+                a_tb_raw = a_meta0.get("time_base")
+                q_row0 = compute_quantized_audio_ranges(
+                    [item0["local_range"]],
+                    [part_probes[0]],
+                    source_video_offset=float(s_info0["video_offset"]),
+                    source_duration=float(s_info0["fmt_start"]) + float(s_info0["audio_max_end"]),
                 )[0]
-                a_start, a_end, target_dur = q_row
-                a_inp = 1 + int(item["src_idx"])
-                chain = f"[{a_inp}:a]atrim=start={a_start:.6f}:end={a_end:.6f},asetpts=PTS-STARTPTS"
-                # atrim works on the input timeline, which already includes
-                # the audio start offset. Preserve any leading silence instead
-                # of advancing the soundtrack by that offset on every cut.
-                silence = float(s_info["audio_offset"]) - item["local_range"][0]
-                if silence > 0.001:
-                    chain += f",adelay={round(silence * 1000)}:all=1"
-                if silence > 0.001 or (a_end - a_start) < (target_dur - 0.002):
-                    chain += f",apad=whole_dur={target_dur:.6f}"
-                    chain += f",atrim=duration={target_dur:.6f}"
-                chain += f"[a{idx}]"
-                fc_parts.append(chain)
-                labels.append(f"[a{idx}]")
-            audio_fc = work / "audio_fc.txt"
-            if len(labels) == 1:
-                audio_fc.write_text(fc_parts[0].replace("[a0]", "[aout]"), encoding="utf-8")
-            else:
-                audio_fc.write_text(
-                    ";".join(fc_parts)
-                    + f";{''.join(labels)}concat=n={len(labels)}:v=0:a=1[aout]",
-                    encoding="utf-8",
+                a_start0, a_end0, target_dur0 = q_row0
+                silence0 = float(s_info0["audio_offset"]) - item0["local_range"][0]
+                if (
+                    a_codec0 in _MP4_COPY_AUDIO_CODECS
+                    and a_tb_raw not in (None, "", "N/A", "0/0")
+                    and silence0 <= 0.001
+                    and (a_end0 - a_start0) >= (target_dur0 - 0.002)
+                ):
+                    a_tb = Fraction(str(a_tb_raw))
+                    end_ticks = max(1, round(Fraction(str(target_dur0)) / a_tb))
+                    fmt_start_f = float(s_info0["fmt_start"])
+                    rel_seek = max(0.0, a_start0 - fmt_start_f - 1.0)
+                    rel_end = max(rel_seek + 1.0, (a_end0 - fmt_start_f) + 2.0)
+                    copy_audio_args = [
+                        "-vn",
+                        "-ss", f"{rel_seek:.6f}",
+                        "-to", f"{rel_end:.6f}",
+                        "-itsoffset", f"{-a_start0:.6f}",
+                        "-i", str(s_info0["staged"]),
+                    ]
+                    copy_bsf = f"noise=drop=lt(pts\\,0)+gte(pts\\,{end_ticks})"
+                    copy_audio_cmd_parts = (copy_audio_args, copy_bsf)
+
+            if copy_audio_cmd_parts is not None:
+                logging.info(
+                    "Original export: single-trim audio stream copy enabled (codec=%s)",
+                    a_codec0,
                 )
-            eff_audio_fmt = "AAC" if audio_format == "Copy" else audio_format
-            audio_args = build_audio_args(eff_audio_fmt, audio_bitrate, False).split()
-            join_cmd = [
-                *ff,
-                *video_inputs,
-                *audio_inputs,
-                "-filter_complex_script", str(audio_fc),
-                "-map", "0:v:0", "-map", "[aout]",
-                "-c:v", "copy", "-tag:v", common_tag,
-                *audio_args,
-                "-movflags", "+faststart",
-                str(joined),
-            ]
+                copy_audio_args, copy_bsf = copy_audio_cmd_parts
+                join_cmd = [
+                    *ff,
+                    *video_inputs,
+                    *copy_audio_args,
+                    "-map", "0:v:0", "-map", "1:a:0",
+                    "-c:v", "copy", "-tag:v", common_tag,
+                    "-c:a", "copy",
+                    "-bsf:a", copy_bsf,
+                    str(joined),
+                ]
+            else:
+                logging.debug(
+                    "Original export: re-encoding audio via filter_complex "
+                    "(format=%s, segments=%d)",
+                    audio_format,
+                    len(seg_jobs),
+                )
+                audio_inputs: list[str] = []
+                for s_info in staged_sources:
+                    audio_inputs += ["-i", str(s_info["staged"])]
+                fc_parts: list[str] = []
+                labels: list[str] = []
+                for idx, item in enumerate(seg_jobs):
+                    s_info = staged_sources[item["src_idx"]]
+                    a_src_offset = (
+                        float(s_info["video_offset"])
+                        if direct_ts_mux
+                        else float(s_info["audio_source_offset"])
+                    )
+                    a_src_dur = (
+                        float(s_info["fmt_start"]) + float(s_info["audio_max_end"])
+                        if direct_ts_mux
+                        else float(s_info["audio_max_end"])
+                    )
+                    q_row = compute_quantized_audio_ranges(
+                        [item["local_range"]],
+                        [part_probes[idx]],
+                        source_video_offset=a_src_offset,
+                        source_duration=a_src_dur,
+                    )[0]
+                    a_start, a_end, target_dur = q_row
+                    a_inp = 1 + int(item["src_idx"])
+                    chain = (
+                        f"[{a_inp}:a]atrim=start={a_start:.6f}:end={a_end:.6f},"
+                        "asetpts=PTS-STARTPTS"
+                    )
+                    # atrim works on the input timeline, which already includes
+                    # the audio start offset. Preserve any leading silence instead
+                    # of advancing the soundtrack by that offset on every cut.
+                    silence = float(s_info["audio_offset"]) - item["local_range"][0]
+                    if silence > 0.001:
+                        chain += f",adelay={round(silence * 1000)}:all=1"
+                    if silence > 0.001 or (a_end - a_start) < (target_dur - 0.002):
+                        chain += f",apad=whole_dur={target_dur:.6f}"
+                        chain += f",atrim=duration={target_dur:.6f}"
+                    chain += f"[a{idx}]"
+                    fc_parts.append(chain)
+                    labels.append(f"[a{idx}]")
+                audio_fc = work / "audio_fc.txt"
+                if len(labels) == 1:
+                    audio_fc.write_text(fc_parts[0].replace("[a0]", "[aout]"), encoding="utf-8")
+                else:
+                    audio_fc.write_text(
+                        ";".join(fc_parts)
+                        + f";{''.join(labels)}concat=n={len(labels)}:v=0:a=1[aout]",
+                        encoding="utf-8",
+                    )
+                eff_audio_fmt = "AAC" if audio_format == "Copy" else audio_format
+                audio_args = build_audio_args(eff_audio_fmt, audio_bitrate, False).split()
+                join_cmd = [
+                    *ff,
+                    *video_inputs,
+                    *audio_inputs,
+                    "-/filter_complex", str(audio_fc),
+                    "-map", "0:v:0", "-map", "[aout]",
+                    "-c:v", "copy", "-tag:v", common_tag,
+                    *audio_args,
+                    str(joined),
+                ]
         else:
             join_cmd = [
                 *ff,
@@ -1170,14 +1267,13 @@ def export_original_trimmed(
                 "-map", "0:v:0",
                 "-c:v", "copy", "-tag:v", common_tag,
                 "-an",
-                "-movflags", "+faststart",
                 str(joined),
             ]
         invoke_ffmpeg_run(
             run,
             join_cmd,
             on_progress=_make_cmd_progress(
-                smooth.subrange(84.0, 96.0),
+                smooth.subrange(71.0, 96.0),
                 0.0,
                 1.0,
                 expected_frames=expected_packets,
