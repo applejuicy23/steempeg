@@ -47,13 +47,15 @@ def _meta_label_style(font_px: int) -> str:
 
 
 from steempeg.ui.design_tokens import CARD_PRESS_DURATION_MS, CARD_PRESS_SCALE
+from steempeg.ui.widgets.press_feedback import repaint_widget_margin
 from steempeg.ui.widgets.thumb_loading_overlay import ThumbLoadingOverlay
 
 _QUEUE_BADGE_CYCLE_MS = 1000
 # Small ClipCard: hover thumb this long → fade game icon / CLIP / queue / health.
 _THUMB_PEEK_DELAY_MS = 2000
 _THUMB_PEEK_FADE_MS = 220
-_THUMB_REVEAL_MS = 160
+_THUMB_REVEAL_MS = 220
+_CARD_REVEAL_MS = 220
 
 
 class _ThumbnailLabel(qtw.QLabel):
@@ -62,6 +64,10 @@ class _ThumbnailLabel(qtw.QLabel):
     def __init__(self, parent):
         super().__init__(parent)
         self._reveal: Optional[qtc.QVariantAnimation] = None
+        self._plate: Optional[qtg.QPixmap] = None
+
+    def is_revealing(self) -> bool:
+        return self._reveal is not None
 
     def reveal(self, plate: qtg.QPixmap, delay_ms: int = 0) -> None:
         if self._reveal is not None:
@@ -82,6 +88,7 @@ class _ThumbnailLabel(qtw.QLabel):
             )
         else:
             animation.start()
+        self.update()
 
     def _finish_reveal(self) -> None:
         animation = self._reveal
@@ -98,44 +105,183 @@ class _ThumbnailLabel(qtw.QLabel):
         if animation is None:
             super().paintEvent(event)
             return
+        target = qtc.QRectF(0.0, 0.0, float(self.width()), float(self.height()))
         painter = qtg.QPainter(self)
-        painter.drawPixmap(0, 0, self._plate)
-        painter.setOpacity(animation.currentValue() or 0.0)
-        painter.drawPixmap(0, 0, self.pixmap())
+        painter.setRenderHint(qtg.QPainter.RenderHint.SmoothPixmapTransform, True)
+        if self._plate is not None and not self._plate.isNull():
+            painter.drawPixmap(target, self._plate, qtc.QRectF(self._plate.rect()))
+        pix = self.pixmap()
+        if not pix.isNull():
+            painter.setOpacity(animation.currentValue() or 0.0)
+            painter.drawPixmap(target, pix, qtc.QRectF(pix.rect()))
+
+
+class _CardRevealVeil(qtw.QWidget):
+    """Lightweight painted dissolve veil so new ClipCards avoid QGraphicsOpacityEffect."""
+
+    def __init__(self, parent, *, on_finished=None) -> None:
+        super().__init__(parent)
+        self._opacity: float = 1.0
+        self._anim: Optional[qtc.QVariantAnimation] = None
+        self._on_finished = on_finished
+        self.setAttribute(qtc.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(qtc.Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+    def is_revealing(self) -> bool:
+        return self._anim is not None
+
+    def start(self, delay_ms: int = 0) -> None:
+        if self._anim is not None:
+            return
+        self._opacity = 1.0
+        anim = qtc.QVariantAnimation(self)
+        anim.setDuration(_CARD_REVEAL_MS)
+        anim.setStartValue(1.0)
+        anim.setEndValue(0.0)
+        anim.setEasingCurve(qtc.QEasingCurve.Type.OutCubic)
+        anim.valueChanged.connect(self._on_value_changed)
+        anim.finished.connect(self.finish)
+        self._anim = anim
+        if delay_ms > 0:
+            qtc.QTimer.singleShot(
+                int(delay_ms),
+                anim,
+                lambda: anim.start() if self._anim is anim else None,
+            )
+        else:
+            anim.start()
+        self.update()
+
+    def _on_value_changed(self, value) -> None:
+        self._opacity = float(value or 0.0)
+        self.update()
+
+    def finish(self) -> None:
+        anim = self._anim
+        if anim is not None:
+            self._anim = None
+            anim.stop()
+            anim.deleteLater()
+        self._opacity = 0.0
+        self.hide()
+        cb = self._on_finished
+        self._on_finished = None
+        if cb is not None:
+            cb(self)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        alpha = round(255.0 * self._opacity)
+        if alpha <= 0:
+            return
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return
+        parent = self.parent()
+        radii = parent._corner_radii() if hasattr(parent, "_corner_radii") else (0, 0, 0, 0)
+        tl, tr, br, bl = radii
+        color = qtg.QColor(_ut.active_palette().bg_elevated)
+        color.setAlpha(max(0, min(255, alpha)))
+        path = _asymmetric_round_rect(w, h, tl, tr, br, bl)
+        painter = qtg.QPainter(self)
+        painter.setRenderHint(qtg.QPainter.RenderHint.Antialiasing, True)
+        painter.fillPath(path, color)
+
+
+class _CardBorderOverlay(qtw.QWidget):
+    """QPainter border ring — avoids Qt QSS fractional-DPI right-edge clipping."""
+
+    def __init__(self, parent) -> None:
+        super().__init__(parent)
+        self._border_width: float = 2.0
+        self._border_color: str = "#383838"
+        self._radii: tuple[int, int, int, int] = (12, 12, 12, 12)
+        self.setAttribute(qtc.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(qtc.Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+    def set_border(
+        self, width: float, color: str, radii: tuple[int, int, int, int]
+    ) -> None:
+        state = (float(width), str(color), tuple(int(r) for r in radii))
+        if (self._border_width, self._border_color, self._radii) == state:
+            return
+        self._border_width, self._border_color, self._radii = state
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0 or self._border_width <= 0:
+            return
+        tl, tr, br, bl = self._radii
+        inset = self._border_width / 2.0
+        path = _asymmetric_round_rect(
+            float(w), float(h), tl, tr, br, bl, inset=inset
+        )
+        painter = qtg.QPainter(self)
+        painter.setRenderHint(qtg.QPainter.RenderHint.Antialiasing, True)
+        pen = qtg.QPen(
+            qtg.QColor(self._border_color),
+            self._border_width,
+            qtc.Qt.PenStyle.SolidLine,
+            qtc.Qt.PenCapStyle.FlatCap,
+            qtc.Qt.PenJoinStyle.MiterJoin,
+        )
+        painter.setPen(pen)
+        painter.setBrush(qtc.Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
 
 
 def _asymmetric_round_rect(
-    w: float, h: float, tl: float, tr: float, br: float, bl: float
+    w: float,
+    h: float,
+    tl: float,
+    tr: float,
+    br: float,
+    bl: float,
+    *,
+    inset: float = 0.0,
 ) -> qtg.QPainterPath:
     """Clockwise path with independent corner radii (CSS-style tl/tr/br/bl)."""
     path = qtg.QPainterPath()
-    if w <= 0 or h <= 0:
+    x0 = float(inset)
+    y0 = float(inset)
+    rw = float(w) - 2.0 * x0
+    rh = float(h) - 2.0 * y0
+    if rw <= 0.0 or rh <= 0.0:
         return path
-    tl = max(0.0, min(float(tl), w / 2.0, h / 2.0))
-    tr = max(0.0, min(float(tr), w / 2.0, h / 2.0))
-    br = max(0.0, min(float(br), w / 2.0, h / 2.0))
-    bl = max(0.0, min(float(bl), w / 2.0, h / 2.0))
-    path.moveTo(tl, 0.0)
-    path.lineTo(w - tr, 0.0)
+
+    def _r(val: float) -> float:
+        r = float(val)
+        if r <= 0.0:
+            return 0.0
+        return max(0.0, min(r - x0, rw / 2.0, rh / 2.0))
+
+    tl = _r(tl)
+    tr = _r(tr)
+    br = _r(br)
+    bl = _r(bl)
+    x1 = x0 + rw
+    y1 = y0 + rh
+    path.moveTo(x0 + tl, y0)
+    path.lineTo(x1 - tr, y0)
     if tr > 0:
-        path.arcTo(w - 2.0 * tr, 0.0, 2.0 * tr, 2.0 * tr, 90.0, -90.0)
+        path.arcTo(x1 - 2.0 * tr, y0, 2.0 * tr, 2.0 * tr, 90.0, -90.0)
     else:
-        path.lineTo(w, 0.0)
-    path.lineTo(w, h - br)
+        path.lineTo(x1, y0)
+    path.lineTo(x1, y1 - br)
     if br > 0:
-        path.arcTo(w - 2.0 * br, h - 2.0 * br, 2.0 * br, 2.0 * br, 0.0, -90.0)
+        path.arcTo(x1 - 2.0 * br, y1 - 2.0 * br, 2.0 * br, 2.0 * br, 0.0, -90.0)
     else:
-        path.lineTo(w, h)
-    path.lineTo(bl, h)
+        path.lineTo(x1, y1)
+    path.lineTo(x0 + bl, y1)
     if bl > 0:
-        path.arcTo(0.0, h - 2.0 * bl, 2.0 * bl, 2.0 * bl, 270.0, -90.0)
+        path.arcTo(x0, y1 - 2.0 * bl, 2.0 * bl, 2.0 * bl, 270.0, -90.0)
     else:
-        path.lineTo(0.0, h)
-    path.lineTo(0.0, tl)
+        path.lineTo(x0, y1)
+    path.lineTo(x0, y0 + tl)
     if tl > 0:
-        path.arcTo(0.0, 0.0, 2.0 * tl, 2.0 * tl, 180.0, -90.0)
+        path.arcTo(x0, y0, 2.0 * tl, 2.0 * tl, 180.0, -90.0)
     else:
-        path.lineTo(0.0, 0.0)
+        path.lineTo(x0, y0)
     path.closeSubpath()
     return path
 
@@ -166,18 +312,20 @@ def _clip_pixmap_to_corners(
     dpr = source.devicePixelRatio()
     pixel_w, pixel_h = round(w * dpr), round(h * dpr)
     cropped = _cover_crop_pixmap(source, pixel_w, pixel_h)
-    if tl <= 0 and tr <= 0 and br <= 0 and bl <= 0:
-        return cropped
     out = qtg.QPixmap(pixel_w, pixel_h)
     out.setDevicePixelRatio(dpr)
     out.fill(qtc.Qt.GlobalColor.transparent)
-    path = _asymmetric_round_rect(float(w), float(h), tl, tr, br, bl)
+    path = _asymmetric_round_rect(float(w), float(h), tl, tr, br, bl, inset=1.0)
     painter = qtg.QPainter(out)
     painter.setRenderHint(qtg.QPainter.RenderHint.Antialiasing, True)
     painter.setRenderHint(qtg.QPainter.RenderHint.SmoothPixmapTransform, True)
     painter.setClipPath(path)
     painter.fillPath(path, qtg.QColor(_clip_plate_color()))
-    painter.drawPixmap(0, 0, cropped)
+    painter.drawPixmap(
+        qtc.QRectF(0.0, 0.0, float(w), float(h)),
+        cropped,
+        qtc.QRectF(cropped.rect()),
+    )
     painter.end()
     return out
 
@@ -272,6 +420,8 @@ class ClipCard(qtw.QWidget):
         self._edge_role = "mid"
         self._thumb_raw: Optional[qtg.QPixmap] = None
         self._thumbnail_revealed = False
+        self._reveal_veil: Optional[_CardRevealVeil] = None
+        self._card_revealed = False
 
         if thumb_image is not None or thumb_path:
             pixmap = (qtg.QPixmap.fromImage(thumb_image) if thumb_image is not None
@@ -445,7 +595,7 @@ class ClipCard(qtw.QWidget):
         # mouse, so QListWidget::item:hover never fires, and a border on the card widget
         # is hidden behind the thumbnail/text children. This transparent overlay draws
         # the whole border (default / hover / selected) on top of everything instead.
-        self._border_overlay = qtw.QFrame(self)
+        self._border_overlay = _CardBorderOverlay(self)
         self._border_overlay.setGeometry(0, 0, cw, ch)
 
         # Clicks must hit the card, not child labels — viewport filters never see child events.
@@ -608,10 +758,14 @@ class ClipCard(qtw.QWidget):
 
     def _thumbnail_plate(self) -> qtg.QPixmap:
         tw, th = self._tw, self._th
+        dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
         ttl, ttr, tbr, tbl = self._radius_plan()["thumb"]
-        plate = qtg.QPixmap(tw, th)
+        plate = qtg.QPixmap(round(tw * dpr), round(th * dpr))
+        plate.setDevicePixelRatio(dpr)
         plate.fill(qtc.Qt.GlobalColor.transparent)
-        path = _asymmetric_round_rect(tw, th, ttl, ttr, tbr, tbl)
+        path = _asymmetric_round_rect(
+            float(tw), float(th), ttl, ttr, tbr, tbl, inset=1.0
+        )
         painter = qtg.QPainter(plate)
         painter.setRenderHint(qtg.QPainter.RenderHint.Antialiasing)
         painter.fillPath(path, qtg.QColor(_clip_plate_color()))
@@ -625,6 +779,42 @@ class ClipCard(qtw.QWidget):
 
     def finish_thumbnail_reveal(self) -> None:
         self.thumb_label._finish_reveal()
+
+    def reveal_card(self, delay_ms: int = 0) -> None:
+        if self._card_revealed:
+            return
+        self._card_revealed = True
+        veil = _CardRevealVeil(self, on_finished=self._on_card_reveal_finished)
+        veil.setGeometry(0, 0, self._cw, self._ch)
+        veil.show()
+        veil.raise_()
+        self._reveal_veil = veil
+        veil.start(delay_ms)
+
+    def finish_card_reveal(self) -> None:
+        veil = getattr(self, "_reveal_veil", None)
+        if veil is not None:
+            veil.finish()
+
+    def _on_card_reveal_finished(self, veil: _CardRevealVeil) -> None:
+        if getattr(self, "_reveal_veil", None) is veil:
+            self._reveal_veil = None
+        try:
+            veil.hide()
+            veil.deleteLater()
+        except RuntimeError:
+            pass
+
+    def is_revealing(self) -> bool:
+        veil = getattr(self, "_reveal_veil", None)
+        return bool(
+            self.thumb_label.is_revealing()
+            or (veil is not None and veil.is_revealing())
+        )
+
+    def finish_reveals(self) -> None:
+        self.finish_thumbnail_reveal()
+        self.finish_card_reveal()
 
     def set_queue_badge(
         self,
@@ -833,11 +1023,19 @@ class ClipCard(qtw.QWidget):
                 border.raise_()
         else:
             veil.hide()
+        reveal_veil = getattr(self, "_reveal_veil", None)
+        if reveal_veil is not None:
+            reveal_veil.raise_()
+        repaint_widget_margin(self)
         # Never leave an opacity effect (legacy) — it ghosts the sort-key text.
         if self.graphicsEffect() is not None:
             self.setGraphicsEffect(None)
         if getattr(self, "_context_lit", False):
             self._sync_context_chrome()
+        reveal_veil = getattr(self, "_reveal_veil", None)
+        if reveal_veil is not None:
+            reveal_veil.raise_()
+        repaint_widget_margin(self)
 
     def set_selected(self, selected: bool) -> None:
         selected = bool(selected)
@@ -885,10 +1083,20 @@ class ClipCard(qtw.QWidget):
         if dirty or self._selected:
             self._apply_selection_style()
 
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        rect = self.rect()
+        for attr in ("_border_overlay", "_dim_veil", "_reveal_veil"):
+            overlay = getattr(self, attr, None)
+            if overlay is not None:
+                overlay.setGeometry(rect)
+
     def hideEvent(self, event) -> None:  # noqa: N802
         if self._pressed:
             self._finish_press()
+        self.finish_reveals()
         self.clear_chrome_hover()
+        repaint_widget_margin(self)
         super().hideEvent(event)
 
     def has_thumbnail(self) -> bool:
@@ -942,6 +1150,7 @@ class ClipCard(qtw.QWidget):
         if getattr(self, "_thumb_peek_enabled", False):
             self._set_thumb_hover(False)
         self._apply_selection_style()
+        repaint_widget_margin(self)
         super().leaveEvent(event)
 
     def mouseMoveEvent(self, event: qtc.QMouseEvent) -> None:
@@ -1052,6 +1261,10 @@ class ClipCard(qtw.QWidget):
             return
         self._context_blink = blinking
         self._sync_context_chrome()
+        reveal_veil = getattr(self, "_reveal_veil", None)
+        if reveal_veil is not None:
+            reveal_veil.raise_()
+        repaint_widget_margin(self)
 
     def _stop_context_blink(self) -> None:
         """Restore the border without changing the card's contents."""
@@ -1089,27 +1302,27 @@ class ClipCard(qtw.QWidget):
         border.raise_()
 
     def _apply_selection_style(self) -> None:
+        from steempeg.ui.pro_appearance import accent_color
+
         _, _, idle_border = _ut.clip_card_chrome()
         if getattr(self, "_context_lit", False):
-            border = "3px solid #ffffff" if self._selected else "3px solid #b29ae7"
+            border_w = 3.0
+            border_color = "#ffffff" if self._selected else accent_color("#b29ae7")
         elif self._selected:
-            border = "3px solid #b29ae7"
+            border_w = 3.0
+            border_color = accent_color("#b29ae7")
         elif self._hovered:
-            border = "2px solid #7a6aa8"
+            border_w = 2.0
+            border_color = accent_color("#7a6aa8")
         else:
-            border = f"2px solid {idle_border}"
-        tl, tr, br, bl = self._corner_radii()
-        _ut.set_stylesheet_if_changed(self._border_overlay, f"""
-            QFrame {{
-                background: transparent;
-                border: {border};
-                border-top-left-radius: {tl}px;
-                border-top-right-radius: {tr}px;
-                border-bottom-right-radius: {br}px;
-                border-bottom-left-radius: {bl}px;
-            }}
-        """)
+            border_w = 2.0
+            border_color = accent_color(idle_border)
+        self._border_overlay.set_border(border_w, border_color, self._corner_radii())
         self._sync_context_chrome()
+        reveal_veil = getattr(self, "_reveal_veil", None)
+        if reveal_veil is not None:
+            reveal_veil.raise_()
+        repaint_widget_margin(self)
 
     def mousePressEvent(self, event: qtc.QMouseEvent) -> None:
         if event.button() == qtc.Qt.MouseButton.RightButton and self._on_right_click is not None:
@@ -1154,7 +1367,11 @@ class ClipCard(qtw.QWidget):
                 p.translate(cx, cy)
                 p.scale(scale, scale)
                 p.translate(-cx, -cy)
-            p.drawPixmap(0, 0, snap)
+            p.drawPixmap(
+                qtc.QRectF(0.0, 0.0, float(self.width()), float(self.height())),
+                snap,
+                qtc.QRectF(snap.rect()),
+            )
             p.end()
             return
         super().paintEvent(event)
@@ -1171,6 +1388,7 @@ class ClipCard(qtw.QWidget):
                 child.setVisible(False)
         self._press_hidden_children = hidden
         self.update()
+        repaint_widget_margin(self)
 
     def _end_press_paint_mode(self) -> None:
         self._press_snapshot = None
@@ -1182,9 +1400,11 @@ class ClipCard(qtw.QWidget):
         self._press_hidden_children = []
         self._sync_unavailable_dim()
         self.update()
+        repaint_widget_margin(self)
 
     def _begin_press(self, modifiers=qtc.Qt.NoModifier) -> None:
         # Mirror ScreenshotPhoto: animate 1.0 → CARD_PRESS_SCALE (no snap / min-peek).
+        self.finish_reveals()
         self._pressed = True
         self._press_modifiers = modifiers
         self._press_inside = True
@@ -1232,6 +1452,7 @@ class ClipCard(qtw.QWidget):
     def _on_press_scale(self, value) -> None:
         self._press_scale = float(value)
         self.update()
+        repaint_widget_margin(self)
 
     def _on_press_anim_finished(self) -> None:
         self._press_anim = None
