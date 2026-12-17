@@ -50,27 +50,28 @@ def nested_steam_session_folders(folder_path: str) -> List[tuple[str, str]]:
 
     Used to link a saved CLIP package to its source FG/BG (and any top-level copy).
     """
-    if not folder_path or not os.path.isdir(folder_path):
+    if not folder_path:
         return []
     found: List[tuple[str, str]] = []
     seen: set[str] = set()
     for sub in ("video", "clips"):
         sub_path = os.path.join(folder_path, sub)
-        if not os.path.isdir(sub_path):
-            continue
         try:
-            entries = os.listdir(sub_path)
+            with os.scandir(sub_path) as it:
+                for entry in it:
+                    key = steam_session_key(entry.name)
+                    if not key or key in seen:
+                        continue
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        continue
+                    if not is_dir:
+                        continue
+                    seen.add(key)
+                    found.append((key, entry.path))
         except OSError:
             continue
-        for item in entries:
-            key = steam_session_key(item)
-            if not key or key in seen:
-                continue
-            full = os.path.join(sub_path, item)
-            if not os.path.isdir(full):
-                continue
-            seen.add(key)
-            found.append((key, full))
     return found
 
 
@@ -81,18 +82,31 @@ def steam_media_signature(folder_path: str) -> dict[str, int]:
     so a salvaged folder still compares equal to an untouched copy.
     """
     signature: dict[str, int] = {}
-    if not folder_path or not os.path.isdir(folder_path):
+    if not folder_path:
         return signature
-    for root, _dirs, files in os.walk(folder_path):
-        for name in files:
-            if not name.endswith(".m4s") or "salvage" in name:
-                continue
-            if not name.startswith(("chunk-stream", "init-stream")):
-                continue
-            try:
-                signature[name] = os.path.getsize(os.path.join(root, name))
-            except OSError:
-                continue
+    stack = [folder_path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                            continue
+                    except OSError:
+                        continue
+                    name = entry.name
+                    if not name.endswith(".m4s") or "salvage" in name:
+                        continue
+                    if not name.startswith(("chunk-stream", "init-stream")):
+                        continue
+                    try:
+                        signature[name] = entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return signature
 
 
@@ -104,14 +118,25 @@ def is_same_steam_recording(folder_a: str, folder_b: str) -> bool:
 
 def folder_has_video_chunks(folder_path: str) -> bool:
     """True when the tree contains at least one video DASH chunk."""
-    if not folder_path or not os.path.isdir(folder_path):
+    if not folder_path:
         return False
-    for root, _dirs, files in os.walk(folder_path):
-        if any(
-            name.startswith("chunk-stream0-") and name.endswith(".m4s")
-            for name in files
-        ):
-            return True
+    stack = [folder_path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                            continue
+                    except OSError:
+                        continue
+                    name = entry.name
+                    if name.startswith("chunk-stream0-") and name.endswith(".m4s"):
+                        return True
+        except OSError:
+            continue
     return False
 
 
