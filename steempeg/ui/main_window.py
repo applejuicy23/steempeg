@@ -133,14 +133,25 @@ class MainWindow(_WindowBase):
         if host is not None and hasattr(host, "on_main_window_resized"):
             host.on_main_window_resized()
 
-    def refresh_live_scale_minimum(self, screen) -> None:
+    def compute_live_scale_minimum(self, screen, *, max_bounds=None) -> tuple[int, int]:
         from steempeg.ui.layout_defaults import desktop_shell_minimum_size
 
-        self.setMinimumSize(*desktop_shell_minimum_size(
+        mw, mh = desktop_shell_minimum_size(
             screen.availableGeometry(),
             screen=screen,
             portable=getattr(self._app_host, "_portable_shell", False),
-        ))
+        )
+        if max_bounds is not None:
+            bw = int(max_bounds.width()) if hasattr(max_bounds, "width") else 0
+            bh = int(max_bounds.height()) if hasattr(max_bounds, "height") else 0
+            if bw > 0:
+                mw = min(mw, bw)
+            if bh > 0:
+                mh = min(mh, bh)
+        return int(mw), int(mh)
+
+    def refresh_live_scale_minimum(self, screen, *, max_bounds=None) -> None:
+        self.setMinimumSize(*self.compute_live_scale_minimum(screen, max_bounds=max_bounds))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
