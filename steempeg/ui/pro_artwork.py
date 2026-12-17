@@ -3,14 +3,15 @@ from __future__ import annotations
 
 from colorsys import hsv_to_rgb, rgb_to_hsv
 from functools import lru_cache
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PIL import Image, ImageFilter
-
 
 @lru_cache(maxsize=1)
-def _tint_lut(color: str) -> ImageFilter.Color3DLUT:
+def _tint_lut(color: str):
+    from PIL import ImageFilter
+
     target = tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
     target_hue, target_saturation, target_value = rgb_to_hsv(*target)
 
@@ -30,25 +31,64 @@ def _tint_lut(color: str) -> ImageFilter.Color3DLUT:
 
 
 def save_tinted_artwork(source: str | Path, destination: str | Path, color: str) -> None:
+    from PIL import Image
+
+    dest_path = Path(destination)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest_path.with_name(f".tmp_{os.getpid()}_{dest_path.name}")
     with Image.open(source) as original:
         rgba = original.convert("RGBA")
         result = rgba.convert("RGB").filter(_tint_lut(color))
         result.putalpha(rgba.getchannel("A"))
-        if original.format == "ICO":
-            result.save(destination, sizes=sorted(original.ico.sizes()))
-        else:
-            result.save(destination)
+        save_kwargs = (
+            {"sizes": sorted(original.ico.sizes())} if original.format == "ICO" else {}
+        )
+        try:
+            result.save(tmp_path, **save_kwargs)
+            os.replace(tmp_path, dest_path)
+        except OSError:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+            result.save(dest_path, **save_kwargs)
 
 
 @lru_cache(maxsize=1)
-def _artwork_directory() -> TemporaryDirectory:
-    # QIcon and the Win32 icon loader can open these paths after the picker closes.
+def _temp_artwork_directory() -> TemporaryDirectory:
+    # Fallback temp storage if user cache directory cannot be created.
     return TemporaryDirectory(prefix="steempeg-pro-")
+
+
+def _artwork_directory_path() -> Path:
+    try:
+        from steempeg.infra.paths import get_save_directory
+
+        base = get_save_directory()
+        if base:
+            cache_dir = Path(base) / "cache" / "pro_artwork"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            return cache_dir
+    except OSError:
+        pass
+    except Exception:
+        pass
+    return Path(_temp_artwork_directory().name)
 
 
 def tinted_asset_path(source: str, color: str) -> str:
     path = Path(source)
-    destination = Path(_artwork_directory().name) / f"{path.stem}_{color[1:]}{path.suffix}"
-    if not destination.is_file():
+    try:
+        st = path.stat()
+        sig = f"{st.st_size:x}_{st.st_mtime_ns:x}"
+    except OSError:
+        sig = "0"
+    destination = _artwork_directory_path() / f"{path.stem}_{color[1:]}_{sig}{path.suffix}"
+    try:
+        cached_ok = destination.is_file() and destination.stat().st_size > 0
+    except OSError:
+        cached_ok = False
+    if not cached_ok:
         save_tinted_artwork(path, destination, color)
     return str(destination)

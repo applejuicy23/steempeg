@@ -914,6 +914,36 @@ def playinfo_icon(size: int = 16) -> QIcon:
     return playinfo_icons(size)[0]
 
 
+def _cropped_theater_pixmap(closed: bool) -> QPixmap:
+    key = bool(closed)
+    cached = _THEATER_CROPPED_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    name = "theatremodeclosed.png" if key else "theatremode.png"
+    path = get_resource_path(name)
+    src = QPixmap(path)
+    if src.isNull():
+        return src
+
+    cropped = src
+    try:
+        from PIL import Image
+
+        with Image.open(path) as im:
+            rgba = im.convert("RGBA")
+            bbox = rgba.getchannel("A").point(_THEATER_ALPHA_LUT).getbbox()
+        if bbox:
+            cropped = src.copy(
+                bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]
+            )
+    except Exception:
+        cropped = src
+
+    _THEATER_CROPPED_CACHE[key] = cropped
+    return cropped
+
+
 def theater_mode_icon(size: int = 22, *, closed: bool = False) -> QIcon:
     """Theatre chrome icon matched to fullscreen *height*, full plate visible.
 
@@ -926,33 +956,9 @@ def theater_mode_icon(size: int = 22, *, closed: bool = False) -> QIcon:
     if cached is not None:
         return cached
 
-    name = "theatremodeclosed.png" if closed else "theatremode.png"
-    src = QPixmap(get_resource_path(name))
-    if src.isNull():
+    cropped = _cropped_theater_pixmap(bool(closed))
+    if cropped.isNull():
         return QIcon()
-
-    img = src.toImage().convertToFormat(QImage.Format.Format_ARGB32)
-    w, h = img.width(), img.height()
-    min_x, min_y, max_x, max_y = w, h, -1, -1
-    for y in range(h):
-        for x in range(w):
-            if img.pixelColor(x, y).alpha() < 16:
-                continue
-            if x < min_x:
-                min_x = x
-            if y < min_y:
-                min_y = y
-            if x > max_x:
-                max_x = x
-            if y > max_y:
-                max_y = y
-
-    if max_x >= min_x and max_y >= min_y:
-        cropped = QPixmap.fromImage(
-            img.copy(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
-        )
-    else:
-        cropped = src
 
     cw = max(1, cropped.width())
     ch = max(1, cropped.height())
@@ -969,6 +975,8 @@ def theater_mode_icon(size: int = 22, *, closed: bool = False) -> QIcon:
     return icon
 
 
+_THEATER_ALPHA_LUT = [0 if i < 16 else 255 for i in range(256)]
+_THEATER_CROPPED_CACHE: dict[bool, QPixmap] = {}
 _THEATER_ICON_CACHE: dict[tuple[bool, int], QIcon] = {}
 
 
