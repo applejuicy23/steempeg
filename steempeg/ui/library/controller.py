@@ -102,8 +102,8 @@ _CLIP_HEALTH_ISSUES_ROLE = Qt.UserRole + 3
 _CLIP_CURED_ROLE = Qt.UserRole + 4
 _CLIP_CARD_FADE_OUT_MS = 200
 _CLIP_CARD_FADE_IN_MS = 220
-_CLIP_CARD_CASCADE_STEP_MS = 18
-_CLIP_CARD_CASCADE_MAX_MS = 220
+_CLIP_CARD_CASCADE_STEP_MS = 16
+_CLIP_CARD_CASCADE_MAX_MS = 140
 _CLIP_CARD_CASCADE_WINDOW_S = 0.25
 _CLIP_SCROLL_IDLE_MS = 120
 # Creating real cards still needs the GUI thread. Keep each batch short.
@@ -1417,7 +1417,8 @@ class LibraryMixin:
             and card.isVisible()
             and grid.viewport().rect().intersects(grid.visualItemRect(item))
         )
-        delay = self._clip_card_cascade_delay_ms() if animate else 0
+        scrolling = bool(getattr(self, "_clips_scroll_active", False))
+        delay = 0 if (not animate or scrolling) else self._clip_card_cascade_delay_ms()
         if isinstance(thumbnail, QImage):
             card.set_thumbnail_image(thumbnail, animate=animate, delay_ms=delay)
         else:
@@ -3299,10 +3300,7 @@ class LibraryMixin:
         """Freshly printed on-screen cards appear in a short cascade instead of popping."""
         # Scan inserts arrive throughout the fade. Keep the first painted shelf
         # opaque while Full / Quick is still appending rows behind it.
-        if (getattr(self, "_clips_scan_active", False)
-                or getattr(self, "_clips_scroll_active", False)):
-            return
-        if getattr(self, "_clips_progressive_active", False):
+        if getattr(self, "_clips_scan_active", False):
             return
         grid = getattr(self, "grid_clips", None)
         if grid is None or not grid.isVisible():
@@ -3311,6 +3309,16 @@ class LibraryMixin:
             if not grid.viewport().rect().intersects(grid.visualItemRect(item)):
                 return
         except RuntimeError:
+            return
+        scrolling = bool(getattr(self, "_clips_scroll_active", False))
+        if getattr(self, "_clips_progressive_active", False):
+            delay = 0 if scrolling else self._clip_card_cascade_delay_ms()
+            card.reveal_card(delay)
+            reveals = getattr(self, "_clips_revealing_thumbnails", None)
+            if reveals is not None:
+                reveals.add(card)
+            return
+        if scrolling:
             return
         delay = self._clip_card_cascade_delay_ms()
 
@@ -5096,9 +5104,14 @@ class LibraryMixin:
         if title_item is not None and not title_item.data(_CLIP_CURED_ROLE):
             level = title_item.data(_CLIP_HEALTH_ROLE)
             is_dead = level == health.ClipHealth.DEAD.value
-        if getattr(self, "_scan_snapshot_restore", False) and not getattr(
-            self, "_clips_progressive_active", False
-        ):
+        progressive_ready = (
+            getattr(self, "_clips_progressive_active", False)
+            and not getattr(self, "_clips_scan_active", False)
+        )
+        if (
+            getattr(self, "_scan_snapshot_restore", False)
+            and not getattr(self, "_clips_progressive_active", False)
+        ) or progressive_ready:
             card.set_unavailable(dead=is_dead, no_preview=False)
         else:
             card.set_unavailable(dead=is_dead, no_preview=not card.has_thumbnail())
@@ -6296,10 +6309,10 @@ class LibraryMixin:
         self._clips_scroll_offset = offset
         if not getattr(self, "_clips_progressive_active", False):
             return
-        for card in self._clips_revealing_thumbnails:
-            card.finish_thumbnail_reveal()
-        self._clips_revealing_thumbnails.clear()
-        self._card_fade_burst = (0.0, 0)
+        was_scrolling = bool(getattr(self, "_clips_scroll_active", False))
+        self._prune_offscreen_clip_reveals(grid)
+        if not was_scrolling:
+            self._card_fade_burst = (0.0, 0)
         bar = grid.verticalScrollBar()
         if (grid.isVisible() and not getattr(self, "_clips_scan_active", False)
                 and (bar.isSliderDown() or self._clips_viewport_resize_filter.wheel_input.isActive())):
@@ -6323,8 +6336,32 @@ class LibraryMixin:
 
     def _clips_on_scroll_idle(self) -> None:
         self._clips_scroll_active = False
+        self._prune_offscreen_clip_reveals(getattr(self, "grid_clips", None))
         self._clips_viewport_timer.stop()
         self._schedule_clips_viewport_refresh(0)
+
+    def _prune_offscreen_clip_reveals(self, grid) -> None:
+        """Finish reveals scrolled off-screen; keep visible fades smooth during wheel ticks."""
+        revealing = getattr(self, "_clips_revealing_thumbnails", None)
+        if not revealing:
+            return
+        if grid is None:
+            revealing.clear()
+            return
+        vp = grid.viewport()
+        vp_rect = vp.rect() if vp is not None else QRect()
+        for card in list(revealing):
+            try:
+                still_running = card.is_revealing()
+                on_screen = card.isVisible() and vp_rect.intersects(card.geometry())
+            except RuntimeError:
+                revealing.discard(card)
+                continue
+            if not still_running:
+                revealing.discard(card)
+            elif not on_screen:
+                card.finish_reveals()
+                revealing.discard(card)
 
     def _reset_clips_seen(self) -> None:
         self._clips_seen_pending = {}
@@ -6673,21 +6710,49 @@ class LibraryMixin:
                     QTimer.singleShot(50, self._clips_refresh_viewport)
             return
         scan_active = getattr(self, "_clips_scan_active", False)
+        buffer_items = []
         if scan_active or not grid.isVisible():
             items = self._clips_shelf_items(slots)
         else:
             items = self._clips_visible_items()
+            view = vp.rect()
+            row_height = _clips_card_cell_size(self).height() + grid.spacing()
+            direction = getattr(self, "_clips_scroll_direction", 1)
+            ahead_y = (view.bottom() + 1) if direction > 0 else (view.top() - 3 * row_height)
+            ahead_poster_rect = QRect(0, ahead_y, view.width(), 3 * row_height)
+            behind_y = (view.top() - row_height) if direction > 0 else (view.bottom() + 1)
+            behind_rect = QRect(0, behind_y, view.width(), row_height)
+            visible_ids = {id(it) for it in items}
+            nearby = [
+                it
+                for it in self._clips_visible_items([ahead_poster_rect, behind_rect])
+                if id(it) not in visible_ids
+            ]
             if not getattr(self, "_clips_eager_cards_pending", False):
-                view = vp.rect()
-                row_height = _clips_card_cell_size(self).height() + grid.spacing()
-                direction = getattr(self, "_clips_scroll_direction", 1)
-                y = view.bottom() + 1 if direction > 0 else view.top() - row_height
-                nearby = self._clips_visible_items([QRect(0, y, view.width(), row_height)])
                 self._clips_posters().set_view(
                     self._clips_missing_poster_paths(items),
                     self._clips_missing_poster_paths(nearby),
                 )
-        pending = [item for item in items if grid.itemWidget(item) is None]
+            if not startup and row_height > 0:
+                ahead_card_y = (
+                    (view.bottom() + 1) if direction > 0 else (view.top() - 2 * row_height)
+                )
+                ahead_card_rect = QRect(0, ahead_card_y, view.width(), 2 * row_height)
+                ahead_cards = []
+                behind_cards = []
+                for it in nearby:
+                    idx = grid.indexFromItem(it)
+                    if not idx.isValid():
+                        continue
+                    rect = grid.visualRect(idx)
+                    if ahead_card_rect.intersects(rect):
+                        ahead_cards.append(it)
+                    elif behind_rect.intersects(rect):
+                        behind_cards.append(it)
+                buffer_items = ahead_cards + behind_cards
+        pending = [item for item in items if grid.itemWidget(item) is None] + [
+            item for item in buffer_items if grid.itemWidget(item) is None
+        ]
         deadline = time.perf_counter() + _CLIP_VIEWPORT_BUDGET_S
         built = False
         for item in pending:
