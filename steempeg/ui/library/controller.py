@@ -1803,10 +1803,11 @@ class LibraryMixin:
         menu.addAction(title_act)
         menu.addSeparator()
 
+        from steempeg.ui.player.clip_health_chrome import add_health_issue_row
+
         if display.issues:
             for issue in display.issues:
-                act = menu.addAction(f"• {issue}")
-                act.setEnabled(False)
+                add_health_issue_row(menu, issue, report_level=display.level)
         else:
             act = menu.addAction("Duration metadata looks consistent.")
             act.setEnabled(False)
