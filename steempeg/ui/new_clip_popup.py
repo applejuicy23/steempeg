@@ -477,6 +477,15 @@ class NewClipPopupStack:
                 popup.apply_game_face(game_name, icon_path)
                 return
 
+    def dismiss_clip(self, clip_path: str) -> None:
+        """Closes any active card for *clip_path* (e.g. deleted temporary Steam export)."""
+        target = os.path.normcase(os.path.normpath(clip_path or ""))
+        if not target:
+            return
+        for popup in list(self._popups):
+            if os.path.normcase(os.path.normpath(popup.clip_path)) == target:
+                popup.dismiss()
+
     def _remove_popup(self, popup: NewClipPopup) -> None:
         """Drops a closing card and slides the cards above it down."""
         if popup in self._popups:
