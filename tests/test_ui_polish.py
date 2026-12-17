@@ -1197,6 +1197,524 @@ class UiPolishTests(unittest.TestCase):
                 fake.saved["render_export_settings"], {"save_dir": expected_custom}
             )
 
+    def test_playinfo_icons_and_folder_icon_hidpi(self) -> None:
+        from PySide6.QtCore import QSize
+        from PySide6.QtGui import QColor
+
+        from steempeg.ui.icon_assets import folder_icon, playinfo_icons
+
+        idle, hot = playinfo_icons(16)
+        self.assertFalse(idle.isNull())
+        self.assertFalse(hot.isNull())
+        self.assertGreaterEqual(idle.pixmap(QSize(16, 16), 2.0).width(), 32)
+        self.assertGreaterEqual(hot.pixmap(QSize(16, 16), 2.0).width(), 32)
+
+        f1 = folder_icon(14, "#e8e8ec")
+        f2 = folder_icon(14, QColor("#e8e8ec"))
+        self.assertFalse(f1.isNull())
+        self.assertFalse(f2.isNull())
+        self.assertGreaterEqual(f1.pixmap(QSize(14, 14), 2.0).width(), 28)
+
+    def test_screenshot_toast_uses_modern_chrome_and_no_emojis(self) -> None:
+        import tempfile
+
+        from PySide6.QtWidgets import QApplication, QWidget
+
+        from steempeg.ui.player.controller import PlayerMixin
+        from steempeg.ui.widgets.chrome_buttons import AlignedIconTextButton
+
+        class _ToastHost(PlayerMixin):
+            def __init__(self) -> None:
+                self.ui = QWidget()
+
+            def _main_shell_is_minimized(self) -> bool:
+                return False
+
+            def _install_screenshot_toast_clickaway(self) -> None:
+                pass
+
+            def _hide_screenshot_toast(self) -> None:
+                pass
+
+        host = _ToastHost()
+        with tempfile.TemporaryDirectory() as tmp:
+            host._show_screenshot_toast(tmp)
+            try:
+                self.assertEqual(host._screenshot_toast_title.text(), "Screenshot saved")
+                self.assertIsInstance(host._screenshot_toast_btn, AlignedIconTextButton)
+                self.assertIsInstance(
+                    host._screenshot_toast_open_btn, AlignedIconTextButton
+                )
+                for text in (
+                    host._screenshot_toast_title.text(),
+                    host._screenshot_toast_label.text(),
+                    host._screenshot_toast_btn.text(),
+                    host._screenshot_toast_open_btn.text(),
+                ):
+                    for bad in ("📸", "📋", "📂", "✓"):
+                        self.assertNotIn(bad, text)
+                self.assertEqual(host._screenshot_toast_btn.text(), "Copy path")
+                self.assertEqual(host._screenshot_toast_open_btn.text(), "Open folder")
+                self.assertFalse(host._screenshot_toast_btn.icon().isNull())
+                self.assertFalse(host._screenshot_toast_open_btn.icon().isNull())
+
+                host._copy_screenshot_dir()
+                self.assertEqual(host._screenshot_toast_btn.text(), "Copied")
+                self.assertEqual(QApplication.clipboard().text(), os.path.normpath(tmp))
+            finally:
+                host._screenshot_toast_timer.stop()
+                host._screenshot_toast.close()
+                host.ui.close()
+
+    def test_original_help_popup_modern_card_and_dismiss(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QLabel, QMenu, QPushButton, QWidget
+
+        from steempeg.ui.render_controller import RenderMixin
+        from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
+
+        class _PopupHost(RenderMixin):
+            def __init__(self) -> None:
+                self.ui = QWidget()
+                self.ui.btn_quality_original_help = QPushButton(self.ui)
+                self.ui.btn_quality_original_help.setProperty("warning_dismissed", False)
+                self.saved: dict[str, object] = {}
+
+            def save_user_settings(self, key: str, value: object) -> None:
+                self.saved[key] = value
+
+        host = _PopupHost()
+        captured_menus: list[QMenu] = []
+
+        class _CaptureMenu(QMenu):
+            def exec(self, *args, **kwargs):  # noqa: D401, A003
+                captured_menus.append(self)
+                return None
+
+        try:
+            with patch("PySide6.QtWidgets.QMenu", _CaptureMenu):
+                host.show_original_help_popup()
+
+            self.assertEqual(len(captured_menus), 1)
+            menu = captured_menus[0]
+            labels = [lbl.text() for lbl in menu.findChildren(QLabel)]
+            self.assertIn("Original preset warning", labels)
+            self.assertIn("Stream Copy", labels)
+            checks = menu.findChildren(SteempegCheckBox)
+            self.assertEqual(len(checks), 1)
+            self.assertFalse(checks[0].isChecked())
+            checks[0].setChecked(True)
+            self.assertEqual(
+                host.saved.get("original_preset_warning_dismissed"), True
+            )
+            self.assertTrue(host.ui.btn_quality_original_help.isHidden())
+        finally:
+            for m in captured_menus:
+                m.close()
+            host.ui.close()
+
+    def test_new_settings_and_start_render_icons_load_and_normalize(self) -> None:
+        from PySide6.QtCore import QSize
+
+        from steempeg.ui import icon_assets as ia
+
+        for icon in (
+            ia.preview_settings_icon(16),
+            ia.render_settings_icon(18),
+            ia.marker_settings_icon(22),
+            ia.queue_resume_icon(18),
+            ia.queue_leave_icon(18),
+        ):
+            self.assertFalse(icon.isNull())
+
+        # Shaded PNGs must retain multiple luminance levels rather than flat fill.
+        for icon, sz in (
+            (ia.preview_settings_icon(16), 16),
+            (ia.render_settings_icon(18), 18),
+        ):
+            img = icon.pixmap(QSize(sz, sz), 2.0).toImage()
+            lumas = {
+                (img.pixelColor(x, y).red() + img.pixelColor(x, y).green()) // 2
+                for y in range(img.height())
+                for x in range(img.width())
+                if img.pixelColor(x, y).alpha() >= 200
+            }
+            self.assertGreater(len(lumas), 4)
+
+        def _opaque_y_bounds(icon) -> tuple[int, int, int, int]:
+            pix = icon.pixmap(QSize(18, 18), 2.0)
+            self.assertEqual(pix.size(), QSize(36, 36))
+            img = pix.toImage()
+            coords = [
+                (x, y)
+                for y in range(img.height())
+                for x in range(img.width())
+                if img.pixelColor(x, y).alpha() >= 24
+            ]
+            self.assertTrue(coords)
+            xs = [x for x, _ in coords]
+            ys = [y for _, y in coords]
+            return min(xs), max(xs), min(ys), max(ys)
+
+        spans: list[tuple[str, int, int]] = []
+        for mode in ("deep_verify", "original", "cpu", "hw", "queue"):
+            icon = ia.start_render_mode_icon(mode, 18)
+            self.assertFalse(icon.isNull())
+            min_x, max_x, min_y, max_y = _opaque_y_bounds(icon)
+            spans.append((mode, max_x - min_x + 1, max_y - min_y + 1))
+        for mode, gw, gh in spans:
+            self.assertGreaterEqual(max(gw, gh), 26, (mode, gw, gh))
+            self.assertLessEqual(gh, 31, (mode, gw, gh))
+
+        # Icons shift down onto capital-letter vertical center without bottom clipping.
+        heights: dict[str, int] = {}
+        for name, icon in (
+            ("render_settings", ia.render_settings_icon(18)),
+            ("pause", ia.pause_render_icon(18)),
+            ("cancel", ia.cancel_render_icon(18)),
+            ("queue_resume", ia.queue_resume_icon(18)),
+            ("start_original", ia.start_render_mode_icon("original", 18)),
+        ):
+            _, _, min_y, max_y = _opaque_y_bounds(icon)
+            self.assertLess(max_y, 36, (name, min_y, max_y))
+            self.assertGreater((min_y + max_y) / 2.0, 17.5, (name, min_y, max_y))
+            heights[name] = max_y - min_y + 1
+        self.assertLess(heights["pause"], heights["render_settings"])
+        self.assertLess(heights["queue_resume"], heights["render_settings"])
+
+    def test_start_render_icon_mode_priority_rules(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QPushButton, QWidget
+
+        from steempeg.ui.render_controller import RenderMixin
+
+        class _ModeHost(RenderMixin):
+            def __init__(self) -> None:
+                self.ui = QWidget()
+                self.ui.btn_start = QPushButton(self.ui)
+                self.ui.combo_quality = QComboBox(self.ui)
+                self.ui.combo_quality.addItems(
+                    ["Original (Lossless, 1440p)", "1440p (2K)", "1080p (FHD)"]
+                )
+                self.ui.combo_encoder = QComboBox(self.ui)
+                self.ui.combo_encoder.addItem("NVENC (NVIDIA GPU)", "h264_nvenc")
+                self.ui.combo_encoder.addItem("CPU (Software)", "libx264")
+                self.ui.check_pro_deep_verify = QCheckBox(self.ui)
+
+            def _queue_drives_start_cta(self) -> bool:
+                return False
+
+            def _queue_pending_count(self) -> int:
+                return 0
+
+        host = _ModeHost()
+        try:
+            with patch("steempeg.ui.render_pro_controls.pro_enabled", return_value=True):
+                # Pending queue takes precedence over render mode icons.
+                self.assertEqual(host._start_render_icon_mode(pending_queue=2), "queue")
+
+                # PRO Deep bitstream verification overrides both Original and Re-encode.
+                host.ui.check_pro_deep_verify.setChecked(True)
+                host.ui.combo_quality.setCurrentIndex(0)
+                self.assertEqual(host._start_render_icon_mode(pending_queue=0), "deep_verify")
+                host.ui.combo_quality.setCurrentIndex(1)
+                self.assertEqual(host._start_render_icon_mode(pending_queue=0), "deep_verify")
+
+                # Without deep verify: Original -> rocket; HW -> bolt; CPU -> slow_motion.
+                host.ui.check_pro_deep_verify.setChecked(False)
+                host.ui.combo_quality.setCurrentIndex(0)
+                self.assertEqual(host._start_render_icon_mode(pending_queue=0), "original")
+
+                host.ui.combo_quality.setCurrentIndex(1)
+                host.ui.combo_encoder.setCurrentIndex(0)
+                self.assertEqual(host._start_render_icon_mode(pending_queue=0), "hw")
+
+                host.ui.combo_encoder.setCurrentIndex(1)
+                self.assertEqual(host._start_render_icon_mode(pending_queue=0), "cpu")
+
+                host._sync_start_render_icon(pending_queue=0, force=True)
+                self.assertFalse(host.ui.btn_start.icon().isNull())
+        finally:
+            host.ui.close()
+
+    def test_result_header_and_completion_dialogs_show_yellow_pause_time(self) -> None:
+        from steempeg.render.queue import JobStatus, RenderJob, RenderJobSettings
+        from steempeg.ui.batch_complete_dialog import BatchCompleteDialog
+        from steempeg.ui.render_complete_dialog import RenderCompleteDialog
+        from steempeg.ui.render_result_widgets import ResultHeader
+
+        hdr_with_pause = ResultHeader(
+            "Clip exported",
+            "Ready",
+            elapsed_seconds=42.0,
+            pause_seconds=15.0,
+        )
+        hdr_no_pause = ResultHeader(
+            "Clip exported",
+            "Ready",
+            elapsed_seconds=42.0,
+            pause_seconds=None,
+        )
+        hdr_zero_pause = ResultHeader(
+            "Clip exported",
+            "Ready",
+            elapsed_seconds=42.0,
+            pause_seconds=0.0,
+        )
+        try:
+            self.assertEqual(hdr_with_pause.elapsed.text(), "Render time: 42 s")
+            self.assertEqual(hdr_with_pause.pause_elapsed.text(), "Pause Time: 15 s")
+            self.assertFalse(hdr_with_pause.pause_elapsed.isHidden())
+            self.assertIn("#ffcc00", hdr_with_pause.pause_elapsed.styleSheet().lower())
+
+            self.assertTrue(hdr_no_pause.pause_elapsed.isHidden())
+            self.assertTrue(hdr_zero_pause.pause_elapsed.isHidden())
+        finally:
+            hdr_with_pause.close()
+            hdr_no_pause.close()
+            hdr_zero_pause.close()
+
+        job = RenderJob(
+            clip_path="clip_test",
+            game_name="Test Game",
+            clip_date="2026-12-17",
+            clip_time="22:00",
+            game_icon_path="",
+            settings=RenderJobSettings(output_preset="Original"),
+            status=JobStatus.COMPLETED,
+            output_file="out.mp4",
+        )
+        single_dlg = RenderCompleteDialog(
+            job,
+            "out.mp4",
+            elapsed_seconds=69.0,
+            pause_seconds=25.0,
+        )
+        batch_dlg = BatchCompleteDialog(
+            [job],
+            elapsed_seconds=120.0,
+            pause_seconds=30.0,
+        )
+        try:
+            self.assertEqual(single_dlg._result_header.elapsed.text(), "Render time: 1m 09s")
+            self.assertEqual(single_dlg._result_header.pause_elapsed.text(), "Pause Time: 25 s")
+            self.assertFalse(single_dlg._result_header.pause_elapsed.isHidden())
+
+            self.assertEqual(batch_dlg._result_header.elapsed.text(), "Render time: 2m 00s")
+            self.assertEqual(batch_dlg._result_header.pause_elapsed.text(), "Pause Time: 30 s")
+            self.assertFalse(batch_dlg._result_header.pause_elapsed.isHidden())
+        finally:
+            single_dlg.close()
+            batch_dlg.close()
+
+    def test_queue_history_persists_elapsed_and_pause_seconds_and_subtracts_in_controller(
+        self,
+    ) -> None:
+        import os
+        import tempfile
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QWidget
+
+        from steempeg.render.queue import JobStatus, RenderJob, RenderJobSettings, RenderQueue
+        from steempeg.render.queue_history import (
+            RenderBatchRecord,
+            append_batch,
+            load_history,
+            snapshot_completed_job,
+            snapshot_queue_batch,
+        )
+        from steempeg.ui.render_controller import RenderMixin
+
+        job = RenderJob(
+            clip_path="clip_1",
+            game_name="Game",
+            clip_date="2026-12-17",
+            clip_time="22:00",
+            game_icon_path="",
+            settings=RenderJobSettings(output_preset="Original"),
+            status=JobStatus.COMPLETED,
+            output_file="out.mp4",
+        )
+        single_rec = snapshot_completed_job(
+            job, "out.mp4", elapsed_seconds=65.4321, pause_seconds=12.5
+        )
+        self.assertAlmostEqual(single_rec.elapsed_seconds or 0.0, 65.4321)
+        self.assertAlmostEqual(single_rec.pause_seconds or 0.0, 12.5)
+
+        q = RenderQueue()
+        q.add(job)
+        batch_rec = snapshot_queue_batch(
+            q, started_at="2026-12-17T20:00:00+00:00", elapsed_seconds=90.0, pause_seconds=5.25
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hist_path = os.path.join(tmpdir, "render_queue_history.json")
+            append_batch(hist_path, batch_rec)
+            append_batch(hist_path, single_rec)
+            loaded = load_history(hist_path)
+            self.assertEqual(len(loaded), 2)
+            self.assertAlmostEqual(loaded[0].elapsed_seconds or 0.0, 65.432)
+            self.assertAlmostEqual(loaded[0].pause_seconds or 0.0, 12.5)
+            self.assertAlmostEqual(loaded[1].elapsed_seconds or 0.0, 90.0)
+            self.assertAlmostEqual(loaded[1].pause_seconds or 0.0, 5.25)
+
+        legacy = RenderBatchRecord.from_dict(
+            {"id": "old", "started_at": "", "finished_at": "", "cancelled": False, "jobs": []}
+        )
+        self.assertIsNotNone(legacy)
+        self.assertIsNone(legacy.elapsed_seconds)
+        self.assertIsNone(legacy.pause_seconds)
+
+        class _FinishHost(RenderMixin):
+            def __init__(self) -> None:
+                self.ui = QWidget()
+                self.render_thread = type("_T", (), {"paused_seconds": lambda _self: 15.0})()
+                self._render_started_monotonic = 100.0
+                self._queue_batch_active = True
+                self._batch_pause_elapsed_sec = 3.0
+
+            def _sync_queue_job_render_status(self, *args, **kwargs) -> None:
+                pass
+
+            def refresh_render_queue_panel(self) -> None:
+                pass
+
+            def update_playback_badge(self) -> None:
+                pass
+
+            def _persist_render_queue(self) -> None:
+                pass
+
+            def process_next_in_queue(self) -> None:
+                pass
+
+        host = _FinishHost()
+        try:
+            host._active_render_job = job
+            with (
+                patch("steempeg.ui.render_controller.time.monotonic", return_value=165.0),
+                patch.object(host, "_save_render_companion_meta"),
+            ):
+                RenderMixin.on_render_finished(host, True, "", "out.mp4")
+            self.assertAlmostEqual(host._last_render_elapsed_sec or 0.0, 50.0)
+            self.assertAlmostEqual(host._last_render_pause_sec or 0.0, 15.0)
+            self.assertAlmostEqual(host._batch_pause_elapsed_sec, 18.0)
+
+            host._batch_started_monotonic = 50.0
+            with (
+                patch("steempeg.ui.render_controller.time.monotonic", return_value=168.0),
+                patch.object(host, "_restore_render_performance_prefs"),
+                patch("steempeg.ui.render_controller.set_settings_panel_locked"),
+                patch.object(host, "_repaint_render_status_frame"),
+                patch.object(host, "_update_start_button_label"),
+                patch.object(host, "_release_idle_queue_preview_stamp"),
+                patch.object(host, "_sync_queue_player_and_dash_chrome"),
+                patch.object(host, "_archive_batch_to_history"),
+                patch.object(host, "update_status_indicator"),
+                patch.object(host, "update_final_setup"),
+                patch.object(host, "_notify_render_outcome"),
+                patch.object(host, "_show_batch_complete_dialog"),
+            ):
+                host.render_queue = q
+                RenderMixin._finish_queue_batch(host)
+            self.assertAlmostEqual(host._last_batch_elapsed_sec or 0.0, 100.0)
+            self.assertAlmostEqual(host._last_batch_pause_sec or 0.0, 18.0)
+        finally:
+            host.ui.close()
+
+    def test_clip_health_menu_uses_severity_icons_and_wrench(self) -> None:
+        from PySide6.QtWidgets import QWidget, QWidgetAction
+
+        from steempeg.core.dash.health import ClipHealth, ClipHealthReport
+        from steempeg.ui.icon_assets import (
+            health_issue_critical_pixmap,
+            health_issue_info_pixmap,
+            health_issue_warning_pixmap,
+            health_issue_wrench_pixmap,
+        )
+        from steempeg.ui.player.clip_health_chrome import (
+            build_clip_health_menu,
+            classify_health_issue,
+        )
+
+        # All four health-issue pixmap helpers render non-blank HiDPI glyphs.
+        def _opaque_colors(pix):
+            img = pix.toImage()
+            return [
+                img.pixelColor(x, y)
+                for y in range(img.height())
+                for x in range(img.width())
+                if img.pixelColor(x, y).alpha() >= 80
+            ]
+
+        crit_cols = _opaque_colors(health_issue_critical_pixmap(15, dpr=2.0))
+        warn_cols = _opaque_colors(health_issue_warning_pixmap(15, dpr=2.0))
+        info_cols = _opaque_colors(health_issue_info_pixmap(15, dpr=2.0))
+        wrench_cols = _opaque_colors(health_issue_wrench_pixmap(15, dpr=2.0))
+        self.assertTrue(crit_cols and warn_cols and info_cols and wrench_cols)
+        self.assertGreater(
+            sum(c.red() for c in crit_cols) / len(crit_cols),
+            sum(c.green() for c in crit_cols) / len(crit_cols) + 50,
+        )
+        self.assertGreater(
+            sum(c.red() + c.green() for c in warn_cols) / len(warn_cols),
+            sum(c.blue() for c in warn_cols) / len(warn_cols) * 2,
+        )
+        self.assertTrue(all(c.red() >= 220 and c.blue() >= 220 for c in info_cols))
+        self.assertTrue(all(c.red() >= 220 and c.blue() >= 220 for c in wrench_cols))
+
+        # Classification covers all requested issue categories.
+        self.assertEqual(
+            classify_health_issue("Reconstructed manifest only (no original session.mpd)"),
+            "reconstructed",
+        )
+        self.assertEqual(classify_health_issue("No audio track on disk"), "info")
+        self.assertEqual(
+            classify_health_issue("Audio/video start offset 2.3s (video ~0.0s, audio ~2.3s)"),
+            "warning",
+        )
+        self.assertEqual(
+            classify_health_issue("Corrupt decode timeline jump: 37s between first fragments"),
+            "warning",
+        )
+        self.assertEqual(
+            classify_health_issue("Empty or unreadable folder", report_level=ClipHealth.DEAD),
+            "critical",
+        )
+
+        # Popup menu adds padded QWidgetAction rows without leading "• " bullets.
+        host = QWidget()
+        try:
+            report = ClipHealthReport(
+                ClipHealth.DEGRADED,
+                [
+                    "Reconstructed manifest only (no original session.mpd)",
+                    "No audio track on disk",
+                    "Audio/video start offset 2.3s (video ~0.0s, audio ~2.3s)",
+                ],
+            )
+            menu = build_clip_health_menu(host, report)
+            issue_rows = [
+                act.defaultWidget()
+                for act in menu.actions()
+                if isinstance(act, QWidgetAction)
+                and act.defaultWidget() is not None
+                and act.defaultWidget().property("health_issue_kind") is not None
+            ]
+            self.assertEqual(len(issue_rows), 3)
+            self.assertEqual(
+                [w.property("health_issue_kind") for w in issue_rows],
+                ["reconstructed", "info", "warning"],
+            )
+            for row_widget in issue_rows:
+                self.assertGreaterEqual(row_widget.layout().spacing(), 8)
+                text = row_widget.property("health_issue_text") or ""
+                self.assertFalse(text.startswith("•"))
+        finally:
+            host.close()
+
 
 if __name__ == "__main__":
     unittest.main()
