@@ -17,8 +17,9 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
-from steempeg.core.dash.discovery import find_mpd_paths, parse_duration_seconds
+from steempeg.core.dash.discovery import find_mpd_paths_readonly, parse_duration_seconds
 from steempeg.core.games import game_icon_cache_path
+from steempeg.core.steam_recording_metadata import is_temporary_steam_clip
 
 _log = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ def clip_is_complete(clip_path: str) -> bool:
     """Checks that Steam has written the clip descriptor and a playable manifest."""
     if not os.path.isfile(os.path.join(clip_path, "clip.pb")):
         return False
-    return bool(find_mpd_paths(clip_path))
+    return bool(find_mpd_paths_readonly(clip_path))
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,7 @@ class NewClipInfo:
 
 def read_clip_duration_sec(clip_path: str) -> float | None:
     """Reads the clip length from its first manifest, or None when it has none."""
-    for mpd in find_mpd_paths(clip_path):
+    for mpd in find_mpd_paths_readonly(clip_path):
         try:
             with open(mpd, encoding="utf-8", errors="replace") as handle:
                 seconds = parse_duration_seconds(handle.read())
@@ -160,15 +161,18 @@ class NewClipWatcher(QObject):
     """Emits ``new_clip_ready(path)`` once per clip saved after ``start()``."""
 
     new_clip_ready = Signal(str)
+    clip_removed = Signal(str)
 
     def __init__(self, parent: QObject | None = None):
         """Creates an idle watcher; nothing is watched until ``start()``."""
         super().__init__(parent)
         self._fs = QFileSystemWatcher(self)
         self._fs.directoryChanged.connect(self._on_container_changed)
-        self._known: set[str] = set()
-        self._pending: dict[str, dict] = {}
+        self._known: dict[str, str] = {}
+        self._container_keys: dict[str, set[str]] = {}
+        self._ignored_temp_keys: set[str] = set()
         self._paused = False
+        self._pending: dict[str, dict] = {}
         self._poll = QTimer(self)
         self._poll.setInterval(POLL_MS)
         self._poll.timeout.connect(self._check_pending)
@@ -182,7 +186,10 @@ class NewClipWatcher(QObject):
                 if container not in containers:
                     containers.append(container)
         for container in containers:
-            self._known |= set(list_clip_folders(container))
+            ckey = os.path.normcase(os.path.normpath(container))
+            folders = list_clip_folders(container)
+            self._known.update(folders)
+            self._container_keys[ckey] = set(folders.keys())
         if containers:
             self._fs.addPaths(containers)
         _log.info(
@@ -198,6 +205,8 @@ class NewClipWatcher(QObject):
             self._fs.removePaths(watched)
         self._poll.stop()
         self._known.clear()
+        self._container_keys.clear()
+        self._ignored_temp_keys.clear()
         self._pending.clear()
 
     def is_paused(self) -> bool:
@@ -212,13 +221,39 @@ class NewClipWatcher(QObject):
             self._poll.stop()
         _log.info("New-clip watcher: %s", "paused" if self._paused else "resumed")
 
+    def _forget_clip(self, clip_path: str) -> None:
+        key = os.path.normcase(os.path.normpath(clip_path))
+        self._known.pop(key, None)
+        self._ignored_temp_keys.discard(key)
+        for keys in self._container_keys.values():
+            keys.discard(key)
+
     def _on_container_changed(self, container: str) -> None:
-        """Queues clip folders that appeared in a container since the last look."""
+        """Queues clip folders that appeared and emits removals for deleted ones."""
         now = time.monotonic()
-        for key, path in list_clip_folders(container).items():
+        ckey = os.path.normcase(os.path.normpath(container))
+        current = list_clip_folders(container)
+        prev_keys = self._container_keys.get(ckey, set())
+        for old_key in list(prev_keys):
+            if old_key in current:
+                continue
+            old_path = self._known.pop(old_key, None)
+            was_ignored_temp = old_key in self._ignored_temp_keys
+            self._ignored_temp_keys.discard(old_key)
+            if old_path:
+                self._pending.pop(old_path, None)
+                if not was_ignored_temp and not self._paused:
+                    self.clip_removed.emit(old_path)
+        self._container_keys[ckey] = set(current.keys())
+
+        for key, path in current.items():
             if key in self._known:
                 continue
-            self._known.add(key)
+            self._known[key] = path
+            if is_temporary_steam_clip(path):
+                self._ignored_temp_keys.add(key)
+                _log.debug("New-clip watcher: ignoring temporary Steam clip %s", path)
+                continue
             if self._paused:
                 continue
             self._pending[path] = {"since": now, "print": None, "stable_at": now}
@@ -236,6 +271,12 @@ class NewClipWatcher(QObject):
         for clip, state in list(self._pending.items()):
             if not os.path.isdir(clip):
                 self._pending.pop(clip, None)
+                self._forget_clip(clip)
+                continue
+            if is_temporary_steam_clip(clip):
+                self._pending.pop(clip, None)
+                self._ignored_temp_keys.add(os.path.normcase(os.path.normpath(clip)))
+                _log.info("New-clip watcher: ignoring temporary Steam clip %s", clip)
                 continue
             if now - state["since"] > GIVE_UP_SEC:
                 from steempeg.services.new_clip_trace import trace

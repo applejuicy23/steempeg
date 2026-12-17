@@ -42,7 +42,7 @@ def start_file_snapshots(path: str) -> None:
     _snapshots_started.add(key)
 
     def run():
-        from steempeg.core.dash.discovery import find_mpd_paths
+        from steempeg.core.dash.discovery import find_mpd_paths_readonly
         from steempeg.library.scan import clip_folder_recorded_at
 
         started = time.monotonic()
@@ -51,7 +51,7 @@ def start_file_snapshots(path: str) -> None:
             probe_start = time.monotonic()
             try:
                 manifests = []
-                for manifest in find_mpd_paths(path)[:16]:
+                for manifest in find_mpd_paths_readonly(path)[:16]:
                     try:
                         stat = os.stat(manifest)
                         with open(manifest, encoding="utf-8", errors="replace") as handle:
