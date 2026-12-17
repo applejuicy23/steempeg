@@ -39,6 +39,7 @@ class RenderCompleteDialog(SteempegDialog):
         always_clear_queue: bool = True,
         cache_dir: str | None = None,
         elapsed_seconds: float | None = None,
+        pause_seconds: float | None = None,
     ):
         # Legacy cleanup arguments are accepted for older callers; the choice
         # is no longer shown and completion always removes its queue entries.
@@ -52,8 +53,12 @@ class RenderCompleteDialog(SteempegDialog):
         self._choice = RenderCompleteChoice.OK
         self._output_file = output_file or (job.output_file or "").strip()
 
-        self._result_header = ResultHeader("Clip exported successfully", "Your video is ready",
-                                           elapsed_seconds=elapsed_seconds)
+        self._result_header = ResultHeader(
+            "Clip exported successfully",
+            "Your video is ready",
+            elapsed_seconds=elapsed_seconds,
+            pause_seconds=pause_seconds,
+        )
         self.content_layout.addWidget(self._result_header)
         out_path = self._output_file or format_job_output(job)
         self._result_card = ExportResultCard(job, output_file=out_path, cache_dir=cache_dir,

@@ -63,6 +63,7 @@ class BatchCompleteDialog(SteempegDialog):
         always_clear_queue: bool = True,
         cache_dir: str | None = None,
         elapsed_seconds: float | None = None,
+        pause_seconds: float | None = None,
     ):
         # Retain the legacy keyword for older callers, without an opt-out UI.
         super().__init__("Batch render complete", parent, bar_color=bar_color, bg_color=bg_color)
@@ -78,8 +79,13 @@ class BatchCompleteDialog(SteempegDialog):
         done = sum(1 for j in jobs if j.status == JobStatus.COMPLETED)
         heading_text, summary_text = _batch_heading_summary(jobs)
 
-        self._result_header = ResultHeader(heading_text, summary_text, success=done > 0,
-                                           elapsed_seconds=elapsed_seconds)
+        self._result_header = ResultHeader(
+            heading_text,
+            summary_text,
+            success=done > 0,
+            elapsed_seconds=elapsed_seconds,
+            pause_seconds=pause_seconds,
+        )
         self.content_layout.addWidget(self._result_header)
 
         scroll = QScrollArea()

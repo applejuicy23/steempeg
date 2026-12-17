@@ -70,7 +70,7 @@ def format_render_elapsed(seconds):
 
 
 class ResultHeader(QWidget):
-    def __init__(self, title, summary, *, success=True, elapsed_seconds=None):
+    def __init__(self, title, summary, *, success=True, elapsed_seconds=None, pause_seconds=None):
         super().__init__()
         self.setObjectName("renderResultHeader")
         row = QHBoxLayout(self)
@@ -101,6 +101,18 @@ class ResultHeader(QWidget):
         self.elapsed = _label(f"Render time: {elapsed}" if elapsed else "", 13, bold=True)
         self.elapsed.setVisible(bool(elapsed))
         text.addWidget(self.elapsed)
+        pause_text = (
+            format_render_elapsed(pause_seconds)
+            if (pause_seconds is not None and math.isfinite(pause_seconds) and pause_seconds > 0)
+            else ""
+        )
+        self.pause_elapsed = _label(
+            f"Pause Time: {pause_text}" if pause_text else "",
+            13,
+            bold=True,
+        )
+        self.pause_elapsed.setVisible(bool(pause_text))
+        text.addWidget(self.pause_elapsed)
         text.addWidget(self.summary)
         row.addWidget(self.mascot)
         row.addLayout(text, 1)
@@ -109,6 +121,7 @@ class ResultHeader(QWidget):
     def apply_theme(self):
         self.heading.setStyleSheet(f"background: transparent; color: {tok.TEXT_TITLE}; border: none;")
         self.elapsed.setStyleSheet("background: transparent; color: #bda4f0; border: none;")
+        self.pause_elapsed.setStyleSheet("background: transparent; color: #ffcc00; border: none;")
         self.summary.setStyleSheet(f"background: transparent; color: {tok.TEXT_MUTED}; border: none;")
 
 
