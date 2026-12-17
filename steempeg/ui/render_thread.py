@@ -167,6 +167,8 @@ class RenderThread(QThread):
         
         self.is_cancelled = False
         self.is_paused = False
+        self._pause_started_monotonic: float | None = None
+        self._paused_seconds: float = 0.0
         self.current_process = None
         self._active_processes = set()
         self._process_lock = Lock()
@@ -473,6 +475,11 @@ class RenderThread(QThread):
         with self._process_lock:
             self.is_cancelled = True
             self._can_pause_process = False
+            if self._pause_started_monotonic is not None:
+                self._paused_seconds += max(
+                    0.0, time.monotonic() - self._pause_started_monotonic
+                )
+                self._pause_started_monotonic = None
             processes = list(self._active_processes)
             if self.current_process is not None and self.current_process not in processes:
                 processes.append(self.current_process)
@@ -497,6 +504,14 @@ class RenderThread(QThread):
         except OSError as exc:
             logging.warning("Could not remove partial output %s: %s", self.output_file, exc)
 
+    def paused_seconds(self) -> float:
+        """Total accumulated pause time (seconds), excluding active render work."""
+        with self._process_lock:
+            total = self._paused_seconds
+            if self._pause_started_monotonic is not None:
+                total += max(0.0, time.monotonic() - self._pause_started_monotonic)
+            return total
+
     def toggle_pause(self):
         """Pause or resume active FFmpeg encodes, while they still accept Pause."""
         with self._process_lock:
@@ -515,6 +530,7 @@ class RenderThread(QThread):
             if not self.is_paused and not self._can_pause_process:
                 return False
             paused = not self.is_paused
+            pause_start = time.monotonic() if paused else None
             for process in live:
                 try:
                     target = psutil.Process(process.pid)
@@ -524,6 +540,13 @@ class RenderThread(QThread):
                         target.resume()
                 except psutil.Error:
                     logging.debug("Could not toggle pause for FFmpeg PID %s", process.pid)
+            if paused:
+                self._pause_started_monotonic = pause_start
+            elif self._pause_started_monotonic is not None:
+                self._paused_seconds += max(
+                    0.0, time.monotonic() - self._pause_started_monotonic
+                )
+                self._pause_started_monotonic = None
             self.is_paused = paused
             return paused
 
