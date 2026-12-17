@@ -62,6 +62,317 @@ class UiPolishTests(unittest.TestCase):
         finally:
             canvas.close()
 
+    def test_short_clip_eof_snap_and_restart_no_500ms_stall(self) -> None:
+        from steempeg.ui.player.controls.timeline import TimelineCanvas
+
+        canvas = TimelineCanvas()
+        try:
+            canvas.fps_timer.stop()
+
+            # 1) Active playback reaching EOF with a frame-PTS gap must glide smoothly
+            # to duration_ms rather than teleporting in a single frame.
+            canvas.set_duration(2_300)
+            canvas.is_playing = True
+            canvas.visual_ms = 2_240.0
+            canvas.target_ms = 2_240.0
+            canvas.set_vlc_time(2_280.0, False, at_eof=True)
+            self.assertTrue(canvas._eof_gliding)
+            self.assertEqual(canvas.target_ms, 2_300.0)
+            self.assertEqual(canvas.visual_ms, 2_240.0)
+
+            # Repeated EOF polls during the glide must not teleport visual_ms.
+            canvas.set_vlc_time(2_300.0, False, at_eof=True)
+            self.assertTrue(canvas._eof_gliding)
+            self.assertEqual(canvas.visual_ms, 2_240.0)
+
+            # Advance in 20ms slices at 1.0x until parked cleanly at exact duration_ms.
+            canvas.last_frame_time = time.perf_counter() - 0.020
+            canvas.process_60fps_frame()
+            self.assertGreaterEqual(canvas.visual_ms, 2_255.0)
+            self.assertLessEqual(canvas.visual_ms, 2_275.0)
+            self.assertTrue(canvas._eof_gliding)
+
+            canvas.last_frame_time = time.perf_counter() - 0.020
+            canvas.process_60fps_frame()
+            self.assertGreaterEqual(canvas.visual_ms, 2_275.0)
+            self.assertLessEqual(canvas.visual_ms, 2_295.0)
+            self.assertTrue(canvas._eof_gliding)
+
+            canvas.last_frame_time = time.perf_counter() - 0.020
+            canvas.process_60fps_frame()
+            self.assertEqual(canvas.visual_ms, 2_300.0)
+            self.assertFalse(canvas._eof_gliding)
+
+            # A 120ms frame spike during EOF glide must be capped (<= ~25ms step), not teleport.
+            canvas.is_playing = True
+            canvas.visual_ms = 2_240.0
+            canvas.target_ms = 2_240.0
+            canvas.set_vlc_time(2_280.0, False, at_eof=True)
+            self.assertTrue(canvas._eof_gliding)
+            canvas.last_frame_time = time.perf_counter() - 0.120
+            canvas.process_60fps_frame()
+            self.assertLessEqual(canvas.visual_ms, 2_266.0)
+            self.assertTrue(canvas._eof_gliding)
+
+            # Already-paused or large-gap EOF (> 500ms * speed) must snap immediately.
+            canvas._eof_gliding = False
+            canvas.is_playing = False
+            canvas.visual_ms = 2_240.0
+            canvas.target_ms = 2_240.0
+            canvas.set_vlc_time(2_280.0, False, at_eof=True)
+            self.assertEqual(canvas.visual_ms, 2_300.0)
+            self.assertFalse(canvas._eof_gliding)
+
+            canvas.is_playing = True
+            canvas.visual_ms = 1_500.0
+            canvas.target_ms = 1_500.0
+            canvas.set_vlc_time(2_280.0, False, at_eof=True)
+            self.assertEqual(canvas.visual_ms, 2_300.0)
+            self.assertFalse(canvas._eof_gliding)
+
+            # force_jump must cancel any active EOF glide immediately.
+            canvas.is_playing = True
+            canvas.visual_ms = 2_250.0
+            canvas.target_ms = 2_250.0
+            canvas.set_vlc_time(2_280.0, False, at_eof=True)
+            self.assertTrue(canvas._eof_gliding)
+            canvas.force_jump(0.0, seek=False)
+            self.assertFalse(canvas._eof_gliding)
+            self.assertEqual(canvas.visual_ms, 0.0)
+
+            # Normal mid-clip manual pause must still preserve frozen visual_ms.
+            canvas.is_playing = True
+            canvas.visual_ms = 1_150.0
+            canvas.target_ms = 1_150.0
+            canvas.set_vlc_time(1_100.0, False, at_eof=False)
+            self.assertEqual(canvas.visual_ms, 1_150.0)
+
+            # 2) Non-user seek (EOF restart / clip open) releases on first playing sample.
+            canvas.force_jump(0.0, seek=False)
+            canvas.user_seek_lock_time = 0.0
+            canvas.is_playing = True
+            canvas.notify_player_seeking()
+            self.assertTrue(canvas._seek_hold_active)
+            self.assertFalse(canvas._seek_hold_user_initiated)
+            canvas.set_vlc_time(33.0, True)
+            self.assertFalse(canvas._seek_hold_active)
+            self.assertEqual(canvas.visual_ms, 33.0)
+
+            # 3) Fresh clip open starting at 0 snaps to first playing sample even <500ms.
+            canvas.set_duration(0)
+            canvas.set_duration(2_300)
+            canvas.is_playing = False
+            canvas.set_vlc_time(180.0, True)
+            self.assertEqual(canvas.visual_ms, 180.0)
+        finally:
+            canvas.close()
+
+    def test_eof_restart_unblocks_first_valid_position_within_grace(self) -> None:
+        from types import SimpleNamespace
+        from steempeg.ui.player.controller import PlayerMixin
+        from steempeg.ui.player.controls.timeline import CustomTimelineWidget
+
+        timeline = CustomTimelineWidget()
+        try:
+            timeline.setEnabled(True)
+            player = SimpleNamespace(
+                seeking=False,
+                eof_reached=True,
+                time_pos=2.28,
+                pause=False,
+                dwidth=320,
+            )
+            host = SimpleNamespace(
+                _is_switching=False,
+                _awaiting_first_frame=False,
+                player=player,
+                custom_timeline=timeline,
+                _ignore_vlc_until=time.time() + 10.0,
+                _restart_from_eof=True,
+                _restart_from_eof_target_ms=0.0,
+                _last_video_width=320,
+                _preview_clip_path=None,
+                _pending_trim_restore=None,
+                _remux_quality_hold_active=False,
+                _playback_loading_active=False,
+                ui=SimpleNamespace(),
+                _playback_duration_sec=lambda: 2.3,
+                _get_trim_preview_controller=lambda: SimpleNamespace(
+                    in_manual_gap_mode=False
+                ),
+                _sync_play_button_icon=lambda *, paused=True: None,
+                _apply_video_border=lambda _active: None,
+                _update_playback_loading_state=lambda: None,
+            )
+            timeline.set_duration(2_300)
+            timeline.force_jump(0.0, seek=False)
+            timeline.canvas.user_seek_lock_time = 0.0
+
+            # Stale eof_reached=True right after restart must be ignored.
+            PlayerMixin.update_ui_from_vlc(host)
+            self.assertEqual(timeline.canvas.visual_ms, 0.0)
+            self.assertTrue(host._restart_from_eof)
+
+            # Stale time_pos near old EOF with eof_reached=False must also be ignored.
+            player.eof_reached = False
+            player.time_pos = 2.28
+            PlayerMixin.update_ui_from_vlc(host)
+            self.assertEqual(timeline.canvas.visual_ms, 0.0)
+            self.assertTrue(host._restart_from_eof)
+
+            # Real restarted frame near 0:00 must apply immediately despite grace window.
+            player.time_pos = 0.033
+            PlayerMixin.update_ui_from_vlc(host)
+            self.assertFalse(host._restart_from_eof)
+            self.assertAlmostEqual(timeline.canvas.visual_ms, 33.0, places=3)
+        finally:
+            timeline.close()
+
+    def test_remove_preview_vf_noop_when_empty_and_finish_switch_idempotent(self) -> None:
+        from types import SimpleNamespace
+        from steempeg.ui.player import preview_quality as pq
+        from steempeg.ui.player.controller import PlayerMixin
+
+        class _FakePlayer:
+            def __init__(self, vf):
+                self.props = {"vf": vf}
+                self.commands = []
+                self.writes = []
+
+            def __getitem__(self, key):
+                return self.props[key]
+
+            def __setitem__(self, key, val):
+                self.writes.append((key, val))
+                self.props[key] = val
+
+            def command(self, *args):
+                self.commands.append(args)
+                if args[:2] == ("vf", "remove"):
+                    self.props["vf"] = []
+
+        # Empty vf must not issue any vf remove commands or property writes.
+        empty_player = _FakePlayer([])
+        pq.remove_preview_vf(empty_player)
+        self.assertEqual(empty_player.commands, [])
+        self.assertEqual(empty_player.writes, [])
+
+        # Existing @steempeg_preview filter must still be removed cleanly.
+        tagged_player = _FakePlayer([{"label": pq.VF_LABEL, "enabled": True}])
+        pq.remove_preview_vf(tagged_player)
+        self.assertTrue(tagged_player.commands)
+        self.assertEqual(tagged_player.props["vf"], [])
+
+        # _finish_preview_switch must only run once per _media_switch_gen.
+        flushes: list[int] = []
+        host = SimpleNamespace(
+            _media_switch_gen=7,
+            _preview_switch_finished_gen=None,
+            _awaiting_first_frame=False,
+            _is_switching=True,
+            _pending_trim_restore=None,
+            _pending_open_seek=None,
+            _open_seek_timer_armed=False,
+            _first_frame_probe_pending=lambda _g: False,
+            _kick_linux_embed_surface=lambda: None,
+            _flush_deferred_clip_open_work=lambda g: flushes.append(g),
+        )
+        PlayerMixin._finish_preview_switch(host, 7)
+        PlayerMixin._finish_preview_switch(host, 7)
+        self.assertEqual(flushes, [7])
+        self.assertFalse(host._is_switching)
+
+    def test_eof_avoids_blocking_pause_and_rubberband_only_off_1x(self) -> None:
+        from types import SimpleNamespace
+        from steempeg.ui.player.controller import PlayerMixin
+        from steempeg.ui.player.controls.timeline import CustomTimelineWidget
+
+        class _TrackingPlayer:
+            def __init__(self) -> None:
+                self.seeking = False
+                self.eof_reached = True
+                self.time_pos = 2.25
+                self.dwidth = 320
+                self.speed = 1.0
+                self._pause = False
+                self.pause_writes: list[bool] = []
+                self.props: dict[str, object] = {}
+                self.af_writes: list[object] = []
+
+            @property
+            def pause(self) -> bool:
+                return self._pause
+
+            @pause.setter
+            def pause(self, val: bool) -> None:
+                self.pause_writes.append(bool(val))
+                self._pause = bool(val)
+
+            def __getitem__(self, key: str):
+                return self.props.get(key)
+
+            def __setitem__(self, key: str, val: object) -> None:
+                if key == "af":
+                    self.af_writes.append(val)
+                self.props[key] = val
+
+        timeline = CustomTimelineWidget()
+        try:
+            timeline.setEnabled(True)
+            timeline.canvas.fps_timer.stop()
+            player = _TrackingPlayer()
+            synced_icons: list[bool] = []
+            host = SimpleNamespace(
+                _is_switching=False,
+                _awaiting_first_frame=False,
+                player=player,
+                custom_timeline=timeline,
+                _ignore_vlc_until=0.0,
+                _restart_from_eof=False,
+                _restart_from_eof_target_ms=0.0,
+                _last_video_width=320,
+                _preview_clip_path=None,
+                _pending_trim_restore=None,
+                _remux_quality_hold_active=False,
+                _playback_loading_active=False,
+                ui=SimpleNamespace(),
+                _playback_duration_sec=lambda: 2.3,
+                _get_trim_preview_controller=lambda: SimpleNamespace(
+                    in_manual_gap_mode=False
+                ),
+                _sync_play_button_icon=lambda *, paused=True: synced_icons.append(paused),
+                _apply_video_border=lambda _active: None,
+                _update_playback_loading_state=lambda: None,
+                _mpv_has_media=lambda: True,
+                _sync_mpv_pitch_filter=lambda s: PlayerMixin._sync_mpv_pitch_filter(host, s),
+            )
+            timeline.set_duration(2_300)
+            timeline.canvas.is_playing = True
+            timeline.canvas.visual_ms = 2_250.0
+            timeline.canvas.target_ms = 2_250.0
+
+            # EOF must not synchronously write player.pause = True (blocks Qt UI on WASAPI).
+            PlayerMixin.update_ui_from_vlc(host)
+            self.assertEqual(player.pause_writes, [])
+            self.assertEqual(synced_icons, [True])
+            self.assertTrue(timeline.canvas._eof_gliding)
+
+            # Pressing the timeline at EOF must not resume playback on release.
+            PlayerMixin.on_timeline_press(host)
+            self.assertFalse(host.was_playing_before_drag)
+
+            # rubberband is attached only when speed != 1.0x and cleared back at 1.0x.
+            PlayerMixin.set_vlc_speed(host, 10)
+            self.assertEqual(player.af_writes, [])
+            PlayerMixin.set_vlc_speed(host, 15)
+            self.assertEqual(player.af_writes, ["rubberband"])
+            PlayerMixin.set_vlc_speed(host, 20)
+            self.assertEqual(player.af_writes, ["rubberband"])
+            PlayerMixin.set_vlc_speed(host, 10)
+            self.assertEqual(player.af_writes, ["rubberband", ""])
+        finally:
+            timeline.close()
+
     def test_trim_advanced_table_uses_marker_settings_host_qss(self) -> None:
         from steempeg.ui import ui_theme as ut
         from steempeg.ui.player.controls.timeline import TimelineCanvas
