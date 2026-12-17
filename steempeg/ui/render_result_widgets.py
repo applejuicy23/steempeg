@@ -59,14 +59,15 @@ class StatusPill(QFrame):
 def format_render_elapsed(seconds):
     if seconds is None or not math.isfinite(seconds) or seconds < 0:
         return ""
-    if seconds < 1:
-        return f"{seconds:.1f} s"
-    total = round(seconds)
-    hours, rest = divmod(total, 3600)
+    tenths = round(seconds * 10)
+    total_secs, frac = divmod(tenths, 10)
+    hours, rest = divmod(total_secs, 3600)
     minutes, secs = divmod(rest, 60)
     if hours:
-        return f"{hours}h {minutes:02}m {secs:02}s"
-    return f"{minutes}m {secs:02}s" if minutes else f"{secs} s"
+        return f"{hours}h {minutes:02d}m {secs:02d}.{frac}s"
+    if minutes:
+        return f"{minutes}m {secs:02d}.{frac}s"
+    return f"{secs}.{frac} s"
 
 
 class ResultHeader(QWidget):
