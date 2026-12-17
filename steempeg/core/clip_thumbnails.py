@@ -36,28 +36,41 @@ def find_clip_thumbnail(clip_path: str) -> str:
         if os.path.isfile(candidate):
             return candidate
 
+    subdirs: list[str] = []
     try:
-        for entry in os.listdir(clip_path):
-            lower = entry.lower()
-            if lower.endswith(_IMAGE_EXTS):
-                return os.path.join(clip_path, entry)
+        with os.scandir(clip_path) as it:
+            for entry in it:
+                name = entry.name
+                if name.lower().endswith(_IMAGE_EXTS):
+                    try:
+                        if entry.is_file():
+                            return entry.path
+                    except OSError:
+                        pass
+                try:
+                    if entry.is_dir():
+                        subdirs.append(entry.path)
+                except OSError:
+                    continue
     except OSError:
         return ""
 
-    try:
-        for entry in os.listdir(clip_path):
-            sub = os.path.join(clip_path, entry)
-            if not os.path.isdir(sub):
-                continue
-            for name in _THUMB_NAMES:
-                candidate = os.path.join(sub, name)
-                if os.path.isfile(candidate):
-                    return candidate
-            for sub_entry in os.listdir(sub):
-                if sub_entry.lower().endswith(_IMAGE_EXTS):
-                    return os.path.join(sub, sub_entry)
-    except OSError:
-        pass
+    for sub in subdirs:
+        for name in _THUMB_NAMES:
+            candidate = os.path.join(sub, name)
+            if os.path.isfile(candidate):
+                return candidate
+        try:
+            with os.scandir(sub) as sub_it:
+                for sub_entry in sub_it:
+                    if sub_entry.name.lower().endswith(_IMAGE_EXTS):
+                        try:
+                            if sub_entry.is_file():
+                                return sub_entry.path
+                        except OSError:
+                            pass
+        except OSError:
+            continue
 
     return ""
 
@@ -177,6 +190,9 @@ def extract_clip_poster_frame(
     out_path = clip_poster_cache_path(cache_dir, clip_path)
     if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
         return out_path
+    fail_marker = f"{out_path}.failed"
+    if os.path.isfile(fail_marker):
+        return ""
 
     mpd_path = _find_poster_mpd(clip_path)
     if not mpd_path or not os.path.isfile(mpd_path):
@@ -230,6 +246,12 @@ def extract_clip_poster_frame(
     finally:
         try:
             os.unlink(partial)
+        except OSError:
+            pass
+    if cancelled is None or not cancelled.is_set():
+        try:
+            with open(fail_marker, "wb"):
+                pass
         except OSError:
             pass
     return ""
