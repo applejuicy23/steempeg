@@ -83,8 +83,10 @@ class SteamScreenshotsScanWorker(QThread):
             self.finished_ok.emit(0)
             return
 
-        total = 0
-        batch: list[dict] = []
+        # Pre-sort newest first off-UI so the grid receives a single ready-ordered batch.
+        entries.sort(key=lambda e: float(e.get("mtime") or 0.0), reverse=True)
+
+        rows: list[dict] = []
         for entry in entries:
             if self.isInterruptionRequested():
                 break
@@ -94,12 +96,9 @@ class SteamScreenshotsScanWorker(QThread):
             row = dict(entry)
             aid = str(row.get("app_id") or "").strip()
             row["game_name"] = self._name_for_app_id(aid) if aid else "Unknown"
-            batch.append(row)
-            if len(batch) >= self._batch_size:
-                total += len(batch)
-                self.batch_ready.emit(batch)
-                batch = []
-        if batch and not self.isInterruptionRequested():
-            total += len(batch)
-            self.batch_ready.emit(batch)
+            rows.append(row)
+        total = 0
+        if rows and not self.isInterruptionRequested():
+            total = len(rows)
+            self.batch_ready.emit(rows)
         self.finished_ok.emit(total)
