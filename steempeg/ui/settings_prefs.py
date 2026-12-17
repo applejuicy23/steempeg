@@ -1308,7 +1308,7 @@ DEFAULT_LIBRARY_ALLOW_LIST_VIEW = False
 
 KEY_SCREENSHOTS_FOLDER = "screenshots_folder"
 
-# Screenshots shelf: plant placeholders fully after launch (v50) vs as you scroll.
+# Legacy no-op key (Screenshots now always loads the full shelf lazily on tab open).
 KEY_SCREENSHOTS_SHELF_LOAD = "screenshots_shelf_load"
 SHOTS_SHELF_SCROLL = "scroll"
 SHOTS_SHELF_FULL = "full"

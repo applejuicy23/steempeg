@@ -190,7 +190,6 @@ from steempeg.ui.settings_prefs import (
     KEY_REMEMBER_LIBRARY_TAB,
     KEY_LIBRARY_ALLOW_LIST_VIEW,
     KEY_SCREENSHOTS_FOLDER,
-    KEY_SCREENSHOTS_SHELF_LOAD,
     KEY_QUEUE_HOVER,
     KEY_DESKTOP_SHELL_TOOLS_IN_TITLE_BAR,
     KEY_SHELL_SIDE_LAYOUT,
@@ -210,7 +209,6 @@ from steempeg.ui.settings_prefs import (
     DESKTOP_RENDER_LAYOUT_LABELS,
     RENDER_TAB_LABELS,
     SHELL_SIDE_LAYOUT_LABELS,
-    SCREENSHOTS_SHELF_LOAD_LABELS,
     STARTUP_SCAN_LABELS,
     TRIM_BUTTON_LABELS,
     TZ_SYSTEM,
@@ -251,7 +249,6 @@ from steempeg.ui.settings_prefs import (
     load_mpv_log_level,
     load_remember_library_tab,
     load_library_allow_list_view,
-    load_screenshots_shelf_load,
     load_queue_hover,
     load_desktop_shell_tools_in_title_bar,
     load_shell_side_layout,
@@ -278,7 +275,6 @@ from steempeg.ui.settings_prefs import (
     normalize_media_cache_limit_gb,
     normalize_render_tab,
     normalize_screenshots_folder,
-    normalize_screenshots_shelf_load,
     normalize_queue_hover,
     normalize_shell_side_layout,
     normalize_startup_library_scan,
@@ -1957,27 +1953,6 @@ class SettingsDialog(SteempegDialog):
         shot_row.addWidget(btn_browse_shots, 0)
         shot_row.addWidget(btn_reset_shots, 0)
         a.addLayout(shot_row)
-
-        shelf_row = QHBoxLayout()
-        shelf_row.setSpacing(8)
-        shelf_lbl = QLabel("Library shelf")
-        shelf_lbl.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
-        self._combo_shots_shelf = QComboBox()
-        for value, label in SCREENSHOTS_SHELF_LOAD_LABELS:
-            self._combo_shots_shelf.addItem(label, value)
-        cur_shelf = load_screenshots_shelf_load(settings)
-        shelf_idx = self._combo_shots_shelf.findData(cur_shelf)
-        self._combo_shots_shelf.setCurrentIndex(max(0, shelf_idx))
-        self._committed_shots_shelf = cur_shelf
-        shelf_row.addWidget(shelf_lbl)
-        shelf_row.addWidget(self._combo_shots_shelf, 1)
-        a.addLayout(shelf_row)
-        a.addWidget(
-            self._hint(
-                "Full shelf plants every placeholder after launch, so the scrollbar "
-                "fills sooner. The UI may hitch while they land."
-            )
-        )
 
         a.addWidget(self._section("Preview decode"))
         hw_row = QHBoxLayout()
@@ -4248,15 +4223,6 @@ class SettingsDialog(SteempegDialog):
         if hasattr(self._app, "screenshots_dir"):
             self._app.screenshots_dir = shots
 
-        pending[KEY_SCREENSHOTS_SHELF_LOAD] = normalize_screenshots_shelf_load(
-            self._combo_shots_shelf.currentData()
-        )
-        new_shelf = pending[KEY_SCREENSHOTS_SHELF_LOAD]
-        if new_shelf != getattr(self, "_committed_shots_shelf", None):
-            self._committed_shots_shelf = new_shelf
-            if hasattr(self._app, "reset_screenshots_shelf_for_load_mode"):
-                deferred.append(self._app.reset_screenshots_shelf_for_load_mode)
-
         pending[KEY_HWDEC_PREVIEW] = normalize_hwdec_preview(self._combo_hwdec.currentData())
 
         dev_mode = normalize_dev_mode(self._chk_dev_mode.isChecked())
@@ -4531,9 +4497,9 @@ class _SettingsWarmup(QObject):
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._step)
 
-    def schedule(self) -> None:
+    def schedule(self, delay_ms: int = 750) -> None:
         QApplication.instance().installEventFilter(self)
-        self.timer.start(750)
+        self.timer.start(max(0, int(delay_ms)))
 
     def eventFilter(self, watched, event):  # noqa: N802
         if event.type() in self._INPUT_EVENTS:
@@ -4598,7 +4564,7 @@ class _SettingsWarmup(QObject):
                              self.slowest_step * 1000)
                 self._stop()
             else:
-                self.timer.start(32)
+                self.timer.start(16)
         except Exception:
             self._stop()
             self._discard()
@@ -4658,6 +4624,15 @@ def prepare_settings_at_startup(app, *, between_steps=None) -> None:
     warmup = app._settings_warmup = _SettingsWarmup(app)
     warmup.dialog = warmup.build_for_opening(between_steps=between_steps)
     logging.info("Settings startup warmup: all pages ready")
+
+
+def schedule_settings_warmup(app, *, initial_delay_ms: int = 250) -> None:
+    """Warm Settings pages in short idle slices after the main window is shown."""
+    warmup = getattr(app, "_settings_warmup", None)
+    if warmup is None:
+        warmup = app._settings_warmup = _SettingsWarmup(app)
+    if warmup.dialog is None:
+        warmup.schedule(delay_ms=initial_delay_ms)
 
 
 def show_settings_dialog(app, *, settings_layout: str | None = None) -> None:
