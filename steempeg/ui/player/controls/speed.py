@@ -6,7 +6,7 @@ open to reveal a slider; the owning player connects to ``self.slider`` for speed
 """
 import os
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QSize, Qt
 from PySide6.QtGui import QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
@@ -20,6 +20,7 @@ from steempeg.ui.player_boost import (
     get_speed_boost_ceiling,
 )
 from steempeg.ui.widgets import SmartSliderFilter
+from steempeg.ui.widgets.press_feedback import repaint_widget_margin
 from steempeg.ui.widgets.gradient_slider import (
     LEVEL_LABEL_GAP,
     LEVEL_LABEL_W,
@@ -126,7 +127,9 @@ class SpeedControlWidget(QWidget):
         self.anim_max = QPropertyAnimation(self, b"maximumWidth")
         self.anim_max.setDuration(200)
         self.anim_max.setEasingCurve(QEasingCurve.OutCubic)
+        self.anim_max.valueChanged.connect(self._repaint_width_transition)
         self.anim_max.finished.connect(self.hide_items)
+        self._last_painted_w = self.width()
 
         self.slider.valueChanged.connect(self.update_text)
         self.slider.sliderReleased.connect(self.on_slider_released)
@@ -262,14 +265,29 @@ class SpeedControlWidget(QWidget):
             self.anim.start()
             self.anim_max.start()
 
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._repaint_width_transition()
+
+    def _repaint_width_transition(self, *_args) -> None:
+        cur_w = self.width()
+        span_w = max(int(getattr(self, "_last_painted_w", cur_w)), cur_w)
+        self._last_painted_w = cur_w
+        repaint_widget_margin(self, pad=4, extra_rect=QRect(0, 0, span_w, self.height()))
+
     def hide_items(self):
         if self.anim_max.endValue() == getattr(self, "_collapsed_w", 44):
             self.slider.hide()
             self.lbl_percent.hide()
-            # Repaint the area exposed by the transparent control as it shrinks.
-            parent = self.parentWidget()
-            if parent is not None:
-                parent.update()
+            # Repaint the full expanded span + margin so fractional-DPI slivers clear.
+            cur_w = self.width()
+            span_w = max(
+                int(getattr(self, "_last_painted_w", cur_w)),
+                int(getattr(self, "_expand_w", cur_w)),
+                cur_w,
+            )
+            self._last_painted_w = cur_w
+            repaint_widget_margin(self, pad=4, extra_rect=QRect(0, 0, span_w, self.height()))
 
     def _layout_strip(self, btn_size: int) -> None:
         """Place strip + label so the groove hugs the speed circle like old builds."""
