@@ -72,6 +72,23 @@ def saved_clip_timeline_window(
         return None
 
 
+def is_temporary_steam_clip(clip_path: str | os.PathLike | None) -> bool:
+    """Return True when ``clip.pb`` marks the clip folder as temporary (field 8 == 1)."""
+    if not clip_path:
+        return False
+    pb_path = Path(clip_path) / "clip.pb"
+    if not pb_path.is_file():
+        return False
+    try:
+        fields = _metadata_fields(pb_path)
+    except (OSError, ValueError, IndexError):
+        return False
+    return any(
+        number == 8 and wire == 0 and bool(value)
+        for number, wire, value in fields
+    )
+
+
 def recording_timelines(path):
     """Return (timeline JSON basename, recording ID, zero offset) tuples.
 
