@@ -315,10 +315,11 @@ class PlayerMixin(VideoSurfaceInput):
             if volume_control is not None:
                 # The slider can change before Linux creates its first MPV core.
                 self.set_vlc_volume(volume_control.slider.value())
-            try:
-                self.player["af"] = "rubberband"
-            except Exception as exc:
-                logging.warning("mpv rubberband af unavailable: %s", exc)
+            self._mpv_rubberband_player = self.player
+            self._mpv_rubberband_active = False
+            speed_control = getattr(self, "speed_control", None)
+            if speed_control is not None and speed_control.slider.value() != 10:
+                self.set_vlc_speed(speed_control.slider.value())
             self._install_linux_mpv_pointer_bindings()
             self._linux_mpv_vo_attached = True
             if hasattr(self, "_apply_saved_preview_quality_to_player"):
@@ -963,7 +964,11 @@ class PlayerMixin(VideoSurfaceInput):
             self._set_playback_loading(False)
             return
 
-        if getattr(self.player, 'pause', True) or getattr(self, '_force_pause', False):
+        if (
+            getattr(self.player, 'pause', True)
+            or getattr(self, '_force_pause', False)
+            or getattr(self.player, 'eof_reached', False)
+        ):
             self._set_playback_loading(False)
             self._playback_last_time_pos = None
             return
@@ -1093,7 +1098,7 @@ class PlayerMixin(VideoSurfaceInput):
                     pos = player.time_pos if player is not None else None
                     alive = pos is not None and float(pos) >= 0
                     ready = bool(width) and alive
-                    if ready or alive or time.monotonic() >= deadline:
+                    if ready or time.monotonic() >= deadline:
                         break
                     time.sleep(0.016)
             except Exception:
@@ -1193,7 +1198,9 @@ class PlayerMixin(VideoSurfaceInput):
             return
         if paused is None:
             try:
-                paused = bool(getattr(self.player, "pause", True))
+                paused = bool(getattr(self.player, "pause", True)) or bool(
+                    getattr(self.player, "eof_reached", False)
+                )
             except Exception:
                 paused = True
         icon = playback_transport_icon("icon_play.png" if paused else "icon_pause.png")
@@ -1245,6 +1252,7 @@ class PlayerMixin(VideoSurfaceInput):
                         ):
                             start_ms = float(segs[0].start_ms)
                             start_sec = start_ms / 1000.0
+                            restarted_dash = False
                             if (
                                 at_end
                                 and str(path).lower().rsplit(",", 2)[0].endswith(".mpd")
@@ -1253,7 +1261,7 @@ class PlayerMixin(VideoSurfaceInput):
                             ):
                                 logging.debug("Restarting DASH Multi-Trim preview after EOF")
                                 self.player.play(path)
-                                self._ignore_vlc_until = time.time() + 0.75
+                                restarted_dash = True
                                 if sys.platform.startswith("linux"):
                                     self._kick_linux_embed_surface()
                                 if start_sec > 0.05:
@@ -1262,7 +1270,8 @@ class PlayerMixin(VideoSurfaceInput):
                                 return
                             if at_end:
                                 self._restart_from_eof = True
-                            self._ignore_playback_stall(0.5)
+                                self._restart_from_eof_target_ms = float(start_ms)
+                            self._ignore_playback_stall(0.75 if restarted_dash else 0.5)
                             preview.notify_restart_preview(start_ms, 0)
                             self.custom_timeline.force_jump(start_ms, seek=False)
                             canvas.is_playing = True
@@ -1271,6 +1280,7 @@ class PlayerMixin(VideoSurfaceInput):
                             multi_restarted = True
 
                 if at_end and not multi_restarted:
+                    restarted_dash = False
                     if (
                         str(path).lower().rsplit(",", 2)[0].endswith(".mpd")
                         and not getattr(self, "_is_switching", False)
@@ -1279,13 +1289,14 @@ class PlayerMixin(VideoSurfaceInput):
                         # The DASH demuxer can return EOF again after a seek.
                         logging.debug("Restarting DASH preview after EOF")
                         self.player.play(path)
-                        self._ignore_vlc_until = time.time() + 0.75
+                        restarted_dash = True
                         if sys.platform.startswith("linux"):
                             self._kick_linux_embed_surface()
                     elif not self._safe_mpv_seek(0):
                         return
                     self._restart_from_eof = True
-                    self._ignore_playback_stall(0.5)
+                    self._restart_from_eof_target_ms = 0.0
+                    self._ignore_playback_stall(0.75 if restarted_dash else 0.5)
                     self.custom_timeline.force_jump(0, seek=False)
                     if canvas is not None:
                         canvas.is_playing = True
@@ -1373,12 +1384,31 @@ class PlayerMixin(VideoSurfaceInput):
                 pass
 
             self.player.volume = perceived_volume
+    def _sync_mpv_pitch_filter(self, speed_float: float) -> None:
+        """Attach rubberband only off 1.0x; at 1.0x it adds ~160ms latency and EOF drain stall."""
+        player = getattr(self, "player", None)
+        if not player:
+            return
+        want_rb = abs(float(speed_float) - 1.0) > 1e-3
+        tracked_player = getattr(self, "_mpv_rubberband_player", None)
+        if tracked_player is not player:
+            self._mpv_rubberband_player = player
+            self._mpv_rubberband_active = False
+        if bool(getattr(self, "_mpv_rubberband_active", False)) == want_rb:
+            return
+        try:
+            player["af"] = "rubberband" if want_rb else ""
+            self._mpv_rubberband_active = want_rb
+        except Exception as exc:
+            logging.warning("mpv rubberband af update failed: %s", exc)
+
     def set_vlc_speed(self, value):
         """ Passes the speed value to MPV (MPV handles pitch correction automatically) """
         if hasattr(self, 'player') and self.player:
             # Slider units are tenths (10 = 1.0x); ceiling may be 50 / 80 / 100.
             speed_float = value / 10.0
             self.player.speed = speed_float
+            self._sync_mpv_pitch_filter(speed_float)
             # Keep the timeline's playhead interpolation in sync with the real rate,
             # otherwise the playhead jitters at non-1x speeds (e.g. 0.1x when zoomed in).
             if hasattr(self, 'custom_timeline') and hasattr(self.custom_timeline, 'canvas'):
@@ -3360,7 +3390,10 @@ class PlayerMixin(VideoSurfaceInput):
             self.was_playing_before_drag = False
             return
         try:
-            self.was_playing_before_drag = not self.player.pause
+            self.was_playing_before_drag = (
+                not self.player.pause
+                and not bool(getattr(self.player, "eof_reached", False))
+            )
             self.player.pause = True
         except Exception:
             self.was_playing_before_drag = False
@@ -3470,6 +3503,8 @@ class PlayerMixin(VideoSurfaceInput):
     def _begin_preview_switch(self) -> int:
         """Pause MPV and stop background workers before loading another file."""
         self._media_switch_gen = getattr(self, "_media_switch_gen", 0) + 1
+        self._preview_switch_finished_gen = None
+        self._thumb_batch_started_key = None
         self._stop_timeline_markers_worker()
         self._clear_timeline_clip_overlays()
 
@@ -3510,7 +3545,7 @@ class PlayerMixin(VideoSurfaceInput):
                     canvas.visual_ms = 0.0
                     canvas.target_ms = 0.0
                     canvas.is_playing = False
-                    canvas.vlc_last_update_time = time.time()
+                    canvas.vlc_last_update_time = time.perf_counter()
                 else:
                     self.custom_timeline.set_vlc_time(0, False)
             except Exception:
@@ -3523,10 +3558,14 @@ class PlayerMixin(VideoSurfaceInput):
 
     def _finish_preview_switch(self, switch_gen: int | None = None) -> None:
         """Clear the switching gate and apply deferred trim once duration is ready."""
-        if switch_gen is not None and switch_gen != getattr(self, "_media_switch_gen", 0):
+        current_gen = getattr(self, "_media_switch_gen", 0)
+        if switch_gen is not None and switch_gen != current_gen:
             return
-        if self._first_frame_probe_pending(getattr(self, "_media_switch_gen", 0)):
+        if self._first_frame_probe_pending(current_gen):
             return  # The 800ms safety callback must not restart synchronous polling.
+        if getattr(self, "_preview_switch_finished_gen", None) == current_gen:
+            return
+        self._preview_switch_finished_gen = current_gen
         was_awaiting = bool(getattr(self, "_awaiting_first_frame", False))
         # Soft 800ms finish (and watchdog) must clear BOTH gates — awaiting alone
         # still blocks seeks, same-clip spam guards, and related-clip open.
@@ -3809,6 +3848,18 @@ class PlayerMixin(VideoSurfaceInput):
         if (thread is not None and thread.isRunning() and thread.mpd_path == abs_path
                 and thread.duration_sec == duration_sec and not thread._cancelled):
             return
+        batch_key = (
+            getattr(self, "_media_switch_gen", 0),
+            abs_path,
+            round(float(duration_sec), 3),
+        )
+        if (
+            getattr(self, "_thumb_batch_started_key", None) == batch_key
+            and thread is not None
+            and not getattr(thread, "_cancelled", False)
+        ):
+            return
+        self._thumb_batch_started_key = batch_key
         self._stop_timeline_thumb_batch()
 
         self.thumb_thread = ThumbnailBatchThread(abs_path, duration_sec, interval=3)
@@ -5447,13 +5498,26 @@ class PlayerMixin(VideoSurfaceInput):
                     canvas.notify_player_seeking()
                 return
             at_end = bool(self.player.eof_reached)
-            if ignoring_stale and (at_end or getattr(self, "_restart_from_eof", False)):
+            if ignoring_stale and at_end:
                 return
             duration_sec = self._playback_duration_sec()
             if duration_sec is None or duration_sec <= 0:
                 return
-                
+
             time_sec = self.player.time_pos
+            if ignoring_stale and getattr(self, "_restart_from_eof", False):
+                if time_sec is None:
+                    return
+                target_sec = (
+                    float(getattr(self, "_restart_from_eof_target_ms", 0.0) or 0.0) / 1000.0
+                )
+                if (
+                    duration_sec > 0.8
+                    and target_sec < duration_sec - 0.5
+                    and float(time_sec) >= duration_sec - 0.35
+                ):
+                    return
+                self._restart_from_eof = False
             canvas = getattr(getattr(self, "custom_timeline", None), "canvas", None)
             if canvas is not None:
                 if not getattr(self, "_pending_trim_restore", None) and canvas.set_repeat_clip(
@@ -5509,8 +5573,9 @@ class PlayerMixin(VideoSurfaceInput):
             if at_end:
                 self._restart_from_eof = False
                 if not user_scrubbing and not multi_repeat_eof:
-                    if not self.player.pause:
-                        self.player.pause = True
+                    # keep_open="yes" auto-pauses mpv once audio finishes draining;
+                    # synchronous pause=True here blocks the Qt GUI thread (~60-170ms) on
+                    # WASAPI drain/reset and makes the playhead freeze then teleport at EOF.
                     self._sync_play_button_icon(paused=True)
                     if duration_ms > 0:
                         current_ms = float(duration_ms)
@@ -5573,7 +5638,11 @@ class PlayerMixin(VideoSurfaceInput):
             # freezing here left the stick at 0 until grace ended, then teleported).
             if hasattr(self, 'custom_timeline'):
                 self.custom_timeline.set_duration(duration_ms)
-                self.custom_timeline.set_vlc_time(current_ms, is_playing)
+                self.custom_timeline.set_vlc_time(
+                    current_ms,
+                    is_playing,
+                    at_eof=bool(at_end and not user_scrubbing and not multi_repeat_eof),
+                )
 
             # --- UPDATE TEXT TIMERS (00:00 / 00:00) ---
             def format_time(ms):
