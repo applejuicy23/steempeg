@@ -5,12 +5,14 @@ Small ≈ Clips Small (thumb logo + marquee title + info). List → v51.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import os
 from typing import Callable, Optional
 
 from PySide6.QtCore import (
     QEasingCurve,
     QPoint,
+    QPointF,
     QRect,
     QRectF,
     QSize,
@@ -37,6 +39,7 @@ from steempeg.ui.library.card_sizes import (
     screenshot_card_size_spec,
 )
 from steempeg.ui.widgets.overflow_marquee import OverflowMarqueeLabel
+from steempeg.ui.widgets.press_feedback import repaint_widget_margin
 
 # ClipCard accent family
 _ACCENT = QColor("#b29ae7")
@@ -77,7 +80,64 @@ _SOURCE_ICON_GAP = 4
 _DRAG_SLOP = 6
 _INFO_PX = 14
 
+_THUMB_FADE_MS = 140
+_GAME_ICON_CACHE_MAX = 256
+_THUMB_PIXMAP_CACHE_MAX = 200
+
 _source_icon_cache: dict[str, QPixmap] = {}
+_game_icon_cache: OrderedDict[tuple[str, int, float, str], QPixmap] = OrderedDict()
+_thumb_pixmap_cache: OrderedDict[tuple[str, int, int, float], QPixmap] = OrderedDict()
+
+
+def clear_screenshot_photo_caches() -> None:
+    """Clear bounded icon/thumbnail pixmap caches (used by tests and theme reloads)."""
+    _source_icon_cache.clear()
+    _game_icon_cache.clear()
+    _thumb_pixmap_cache.clear()
+
+
+def _scaled_thumb_cache_put(key: tuple[str, int, int, float], pix: QPixmap) -> None:
+    _thumb_pixmap_cache[key] = pix
+    _thumb_pixmap_cache.move_to_end(key)
+    while len(_thumb_pixmap_cache) > _THUMB_PIXMAP_CACHE_MAX:
+        _thumb_pixmap_cache.popitem(last=False)
+
+
+def _game_icon_cache_put(key: tuple[str, int, float, str], pix: QPixmap) -> None:
+    _game_icon_cache[key] = pix
+    _game_icon_cache.move_to_end(key)
+    while len(_game_icon_cache) > _GAME_ICON_CACHE_MAX:
+        _game_icon_cache.popitem(last=False)
+
+
+def _build_scaled_thumb_pixmap(
+    source: QPixmap,
+    logical_w: int,
+    logical_h: int,
+    dpr: float,
+) -> QPixmap:
+    """Cover-scale and center-crop a thumbnail once at physical widget DPR."""
+    if source.isNull() or logical_w <= 0 or logical_h <= 0:
+        return QPixmap()
+    dpr_val = round(max(1.0, float(dpr or 1.0)), 2)
+    phys_w = max(1, int(round(logical_w * dpr_val)))
+    phys_h = max(1, int(round(logical_h * dpr_val)))
+    scaled = source.scaled(
+        phys_w,
+        phys_h,
+        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    if scaled.isNull():
+        return QPixmap()
+    if scaled.width() != phys_w or scaled.height() != phys_h:
+        cx = max(0, (scaled.width() - phys_w) // 2)
+        cy = max(0, (scaled.height() - phys_h) // 2)
+        scaled = scaled.copy(
+            QRect(cx, cy, min(phys_w, scaled.width()), min(phys_h, scaled.height()))
+        )
+    scaled.setDevicePixelRatio(dpr_val)
+    return scaled
 
 
 def _load_source_icon(source: str, dpr: float = 1.0) -> QPixmap:
@@ -148,7 +208,13 @@ class ScreenshotPhoto(QWidget):
         self._img_h = int(self._spec.thumb_h)
         self._footer_h = int(self._spec.footer_h)
         self._pix = QPixmap()
+        self._thumb_path = ""
+        self._scaled_pix = QPixmap()
+        self._scaled_key: tuple[str, int, int, float] | None = None
+        self._thumb_alpha = 1.0
+        self._thumb_fade_anim: QVariantAnimation | None = None
         self._icon = QPixmap()
+        self._icon_path = ""
         self._info_pix = QPixmap()
         self._title_marquee: OverflowMarqueeLabel | None = None
         self._info_btn: QLabel | None = None
@@ -255,41 +321,162 @@ class ScreenshotPhoto(QWidget):
     def source_key(self) -> str:
         return self._source
 
-    def set_thumbnail(self, thumb_path: str) -> None:
-        if thumb_path and os.path.isfile(thumb_path):
-            pix = QPixmap(thumb_path)
-            if not pix.isNull():
-                self._pix = pix
-                self.update()
+    def _stop_thumb_fade(self) -> None:
+        anim = getattr(self, "_thumb_fade_anim", None)
+        if anim is not None:
+            anim.stop()
+            anim.deleteLater()
+            self._thumb_fade_anim = None
+        self._thumb_alpha = 1.0
+
+    def _start_thumb_fade(self) -> None:
+        self._stop_thumb_fade()
+        self._thumb_alpha = 0.0
+        anim = QVariantAnimation(self)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setDuration(_THUMB_FADE_MS)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.valueChanged.connect(self._on_thumb_fade_value)
+        anim.finished.connect(self._on_thumb_fade_finished)
+        self._thumb_fade_anim = anim
+        anim.start()
+        self.update()
+
+    def _on_thumb_fade_value(self, value) -> None:
+        self._thumb_alpha = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    def _on_thumb_fade_finished(self) -> None:
+        self._thumb_fade_anim = None
+        self._thumb_alpha = 1.0
+        self.update()
+
+    def _thumb_well_dims(self) -> tuple[int, int, float]:
+        img_w = max(1, int(round(self._w - 3.0)))
+        img_h = max(1, int(self._img_h))
+        dpr_val = round(max(1.0, float(self.devicePixelRatioF() or 1.0)), 2)
+        return img_w, img_h, dpr_val
+
+    def _ensure_scaled_thumb(self) -> QPixmap:
+        if not self._thumb_path:
+            return QPixmap()
+        img_w, img_h, dpr_val = self._thumb_well_dims()
+        key = (self._thumb_path, img_w, img_h, dpr_val)
+        if self._scaled_key == key and not self._scaled_pix.isNull():
+            return self._scaled_pix
+        cached = _thumb_pixmap_cache.get(key)
+        if cached is not None and not cached.isNull():
+            _thumb_pixmap_cache.move_to_end(key)
+            self._scaled_pix = cached
+            self._scaled_key = key
+            return cached
+        src = self._pix
+        if src.isNull() and os.path.isfile(self._thumb_path):
+            src = QPixmap(self._thumb_path)
+            self._pix = src
+        scaled = _build_scaled_thumb_pixmap(src, img_w, img_h, dpr_val)
+        if not scaled.isNull():
+            _scaled_thumb_cache_put(key, scaled)
+            self._scaled_pix = scaled
+            self._scaled_key = key
+            return scaled
+        return QPixmap()
+
+    def set_thumbnail(self, thumb_path: str, *, animate: bool = False) -> None:
+        had_thumb = not self._pix.isNull() or not self._scaled_pix.isNull()
+        norm_path = str(thumb_path or "")
+        if norm_path and norm_path == self._thumb_path and not self._scaled_pix.isNull():
+            return
+        if norm_path:
+            img_w, img_h, dpr_val = self._thumb_well_dims()
+            key = (norm_path, img_w, img_h, dpr_val)
+            cached = _thumb_pixmap_cache.get(key)
+            if cached is not None and not cached.isNull():
+                _thumb_pixmap_cache.move_to_end(key)
+                self._thumb_path = norm_path
+                self._pix = cached
+                self._scaled_pix = cached
+                self._scaled_key = key
+                if animate and not had_thumb and self.isVisible():
+                    self._start_thumb_fade()
+                else:
+                    self._stop_thumb_fade()
+                    self.update()
                 return
+            if os.path.isfile(norm_path):
+                pix = QPixmap(norm_path)
+                if not pix.isNull():
+                    scaled = _build_scaled_thumb_pixmap(pix, img_w, img_h, dpr_val)
+                    if not scaled.isNull():
+                        _scaled_thumb_cache_put(key, scaled)
+                    self._thumb_path = norm_path
+                    self._pix = pix
+                    self._scaled_pix = scaled
+                    self._scaled_key = key
+                    if animate and not had_thumb and self.isVisible():
+                        self._start_thumb_fade()
+                    else:
+                        self._stop_thumb_fade()
+                        self.update()
+                    return
+        self._thumb_path = ""
         self._pix = QPixmap()
+        self._scaled_pix = QPixmap()
+        self._scaled_key = None
+        self._stop_thumb_fade()
         self.update()
 
     def set_game_icon(self, icon_path: str) -> None:
         """Optional ClipCard-style game logo in the footer (local path only)."""
         icon_px = int(self._spec.icon_px)
-        if icon_path and os.path.isfile(icon_path):
+        norm_path = str(icon_path or "")
+        if norm_path and norm_path == self._icon_path and not self._icon.isNull():
+            return
+        if norm_path and os.path.isfile(norm_path):
+            dpr_val = round(max(1.0, float(self.devicePixelRatioF() or 1.0)), 2)
             try:
-                from steempeg.ui.icon_shape import shaped_game_icon_pixmap
+                from steempeg.ui.icon_shape import get_icon_shape, shaped_game_icon_pixmap
 
-                src = QPixmap(icon_path)
-                if not src.isNull():
-                    shaped = shaped_game_icon_pixmap(src, icon_px)
+                shape = get_icon_shape()
+            except Exception:
+                shaped_game_icon_pixmap = None  # type: ignore[assignment]
+                shape = "soft"
+            cache_key = (norm_path, icon_px, dpr_val, shape)
+            cached = _game_icon_cache.get(cache_key)
+            if cached is not None and not cached.isNull():
+                _game_icon_cache.move_to_end(cache_key)
+                self._icon_path = norm_path
+                self._icon = cached
+                self.update()
+                return
+            try:
+                src = QPixmap(norm_path)
+                if not src.isNull() and shaped_game_icon_pixmap is not None:
+                    shaped = shaped_game_icon_pixmap(src, icon_px, dpr=dpr_val)
                     if shaped is not None and not shaped.isNull():
+                        _game_icon_cache_put(cache_key, shaped)
+                        self._icon_path = norm_path
                         self._icon = shaped
                         self.update()
                         return
             except Exception:
-                pix = QPixmap(icon_path)
+                pix = QPixmap(norm_path)
                 if not pix.isNull():
-                    self._icon = pix.scaled(
-                        icon_px,
-                        icon_px,
+                    phys = max(1, int(round(icon_px * dpr_val)))
+                    fallback = pix.scaled(
+                        phys,
+                        phys,
                         Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation,
                     )
+                    fallback.setDevicePixelRatio(dpr_val)
+                    _game_icon_cache_put(cache_key, fallback)
+                    self._icon_path = norm_path
+                    self._icon = fallback
                     self.update()
                     return
+        self._icon_path = ""
         if not self._icon.isNull():
             self._icon = QPixmap()
             self.update()
@@ -323,9 +510,12 @@ class ScreenshotPhoto(QWidget):
         if self._pressed and self.mouseGrabber() is not self:
             self._finish_press(activate=False)
         self.update()
+        repaint_widget_margin(self)
         super().leaveEvent(event)
 
     def hideEvent(self, event) -> None:  # noqa: N802
+        if getattr(self, "_thumb_fade_anim", None) is not None:
+            self._stop_thumb_fade()
         if self._pressed:
             self._finish_press(activate=False)
         super().hideEvent(event)
@@ -346,6 +536,8 @@ class ScreenshotPhoto(QWidget):
         self._begin_press(self.mapFromGlobal(global_pos), modifiers)
 
     def _begin_press(self, local_pos: QPoint, modifiers=Qt.NoModifier) -> None:
+        if getattr(self, "_thumb_fade_anim", None) is not None:
+            self._stop_thumb_fade()
         self._pressed = True
         self._press_modifiers = modifiers
         self._press_inside = True
@@ -403,6 +595,7 @@ class ScreenshotPhoto(QWidget):
             self._scale = target
             self._sync_info_footer_widgets()
             self.update()
+            repaint_widget_margin(self)
             return
         anim = QVariantAnimation(self)
         anim.setStartValue(start)
@@ -420,11 +613,13 @@ class ScreenshotPhoto(QWidget):
         self._scale = float(value)
         self._sync_info_footer_widgets()
         self.update()
+        repaint_widget_margin(self)
 
     def _on_scale_anim_finished(self) -> None:
         self._anim = None
         self._sync_info_footer_widgets()
         self.update()
+        repaint_widget_margin(self)
 
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(self._w, self._h)
@@ -469,16 +664,16 @@ class ScreenshotPhoto(QWidget):
         p.save()
         p.setClipPath(img_path.intersected(card))
         p.fillRect(img, img_bg)
-        if not self._pix.isNull():
-            target = self._pix.scaled(
-                max(1, int(round(img.width()))),
-                max(1, int(round(img.height()))),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            x = int(round(img.left() + (img.width() - target.width()) / 2))
-            y = int(round(img.top() + (img.height() - target.height()) / 2))
-            p.drawPixmap(x, y, target)
+        scaled_thumb = self._ensure_scaled_thumb()
+        if not scaled_thumb.isNull():
+            alpha = max(0.0, min(1.0, float(getattr(self, "_thumb_alpha", 1.0))))
+            if alpha < 0.999:
+                p.save()
+                p.setOpacity(alpha)
+                p.drawPixmap(QPointF(img.left(), img.top()), scaled_thumb)
+                p.restore()
+            else:
+                p.drawPixmap(QPointF(img.left(), img.top()), scaled_thumb)
         if is_steempeg:
             p.fillRect(img, accent_qcolor(_STEEMPEG_IMG_WASH))
         # Small: game logo on the thumb (Clips Small language) — frees the strip.
@@ -548,14 +743,14 @@ class ScreenshotPhoto(QWidget):
                     p.drawPixmap(text_left, icon_y, self._icon)
                 else:
                     p.drawPixmap(
-                        text_left,
-                        icon_y,
-                        self._icon.scaled(
-                            draw_icon_px,
-                            draw_icon_px,
-                            Qt.AspectRatioMode.KeepAspectRatio,
-                            Qt.TransformationMode.SmoothTransformation,
+                        QRectF(
+                            float(text_left),
+                            float(icon_y),
+                            float(draw_icon_px),
+                            float(draw_icon_px),
                         ),
+                        self._icon,
+                        QRectF(0.0, 0.0, float(self._icon.width()), float(self._icon.height())),
                     )
                 title_left = text_left + draw_icon_px + _ICON_GAP
                 title_width = max(24, text_width - draw_icon_px - _ICON_GAP)
