@@ -5343,7 +5343,7 @@ class RenderMixin:
             sync(self.ui.combo_quality.currentText())
 
     def show_original_help_popup(self) -> None:
-        """Modern popup anchored to the Original warning icon."""
+        """Settings-styled popup anchored to Original warning when Smart Renderer is off."""
         from PySide6.QtWidgets import (
             QFrame,
             QHBoxLayout,
@@ -5354,16 +5354,23 @@ class RenderMixin:
             QWidgetAction,
         )
 
+        from steempeg.ui import ui_theme as ut
         from steempeg.ui.icon_assets import warning_pixmap
         from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
+
+        smart_toggle = getattr(self.ui, "check_smart_renderer", None)
+        if smart_toggle is not None and smart_toggle.isChecked():
+            return
 
         btn = getattr(self.ui, "btn_quality_original_help", None)
         if btn is None:
             return
 
+        pal = ut.active_palette()
         menu = QMenu(self.ui)
         menu.setStyleSheet(
-            "QMenu { background-color: #161618; border: 1px solid #2f2f35;"
+            f"QMenu {{ background-color: {pal.bg_settings_panel};"
+            f" border: 1px solid {pal.border_panel};"
             " border-radius: 12px; padding: 0px; }"
             " QLabel { background: transparent; }"
         )
@@ -5386,16 +5393,16 @@ class RenderMixin:
 
         title = QLabel("Original preset warning")
         title.setStyleSheet(
-            "color: #f4f4f6; font-weight: 700; font-size: 12px;"
+            "color: #ffffff; font-weight: bold; font-size: 14px;"
             " font-family: " + tok.FONT_APP + ";"
         )
 
         badge = QLabel("Stream Copy")
         badge.setStyleSheet(
-            "background-color: rgba(240, 192, 0, 0.14); color: #f0c000;"
-            " border: 1px solid rgba(240, 192, 0, 0.28);"
-            " border-radius: 6px; padding: 2px 7px;"
-            " font-size: 10px; font-weight: 600;"
+            "background-color: rgba(230, 168, 23, 0.22); color: #e6a817;"
+            " border: 2px solid #e6a817;"
+            " border-radius: 7px; padding: 2px 8px;"
+            " font-size: 11px; font-weight: bold;"
             " font-family: " + tok.FONT_APP + ";"
         )
 
@@ -5407,30 +5414,31 @@ class RenderMixin:
         div_top = QFrame()
         div_top.setFrameShape(QFrame.Shape.NoFrame)
         div_top.setFixedHeight(1)
-        div_top.setStyleSheet("background-color: #26262c;")
+        div_top.setStyleSheet(f"background-color: {pal.border_subtle};")
 
         body = QLabel(
             "Original uses fast stream copy / block merge without full "
             "re-encoding.\n\n"
-            "Smart Renderer automatically repairs detected broken Steam DASH "
-            "segments, but if a clip still outputs with wrong duration or "
-            "timeline glitches, switch to a standard re-encode preset such as "
-            "1440p or 1080p."
+            "Smart Renderer is currently turned off — broken Steam DASH "
+            "segments will not be repaired automatically. If a clip outputs "
+            "with wrong duration or timeline glitches, enable Smart Renderer "
+            "or switch to a standard re-encode preset such as 1440p or 1080p."
         )
         body.setWordWrap(True)
-        body.setFixedWidth(310)
+        body.setFixedWidth(340)
         body.setStyleSheet(
-            "color: #c2c2ca; font-size: 11px; font-family: " + tok.FONT_APP + ";"
+            "color: #9e9ea8; font-size: 13px; font-family: " + tok.FONT_APP + ";"
         )
 
         div_bottom = QFrame()
         div_bottom.setFrameShape(QFrame.Shape.NoFrame)
         div_bottom.setFixedHeight(1)
-        div_bottom.setStyleSheet("background-color: #26262c;")
+        div_bottom.setStyleSheet(f"background-color: {pal.border_subtle};")
 
         chk = SteempegCheckBox(
-            "Don't show this again",
+            "I read and understand, don't show this again",
             accent_label=False,
+            font_size=12,
             label_color="#b8b8c2",
         )
         chk.setChecked(bool(btn.property("warning_dismissed")))

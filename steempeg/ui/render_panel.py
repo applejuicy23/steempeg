@@ -658,16 +658,18 @@ def _quality_field(ui, label, combo):
         "<b>Original preset warning</b><br>"
         "Original uses fast stream copy / block merge without full "
         "re-encoding.<br><br>"
-        "Smart Renderer automatically repairs detected broken Steam DASH "
-        "segments, but if a clip still outputs with wrong duration or "
-        "timeline glitches, switch to a standard re-encode preset such as "
-        "1440p or 1080p."
+        "Smart Renderer is currently turned off — broken Steam DASH "
+        "segments will not be repaired automatically. If a clip outputs with "
+        "wrong duration or timeline glitches, enable Smart Renderer or switch "
+        "to a standard re-encode preset such as 1440p or 1080p."
     )
     help_btn.hide()
 
     def _sync_help(text):
         dismissed = bool(help_btn.property("warning_dismissed"))
-        help_btn.setVisible("Original" in (text or "") and not dismissed)
+        smart_toggle = getattr(ui, "check_smart_renderer", None)
+        smart_on = bool(smart_toggle.isChecked()) if smart_toggle is not None else False
+        help_btn.setVisible("Original" in (text or "") and not smart_on and not dismissed)
 
     help_btn._sync_help = _sync_help
     combo.currentTextChanged.connect(_sync_help)
@@ -858,6 +860,11 @@ def restyle_video_page(ui):
     smart_renderer.setChecked(True)
     ui.check_smart_renderer = smart_renderer
     grid.addLayout(_toggle_row(smart_renderer, "Smart Renderer"), 5, 1)
+    help_btn = getattr(ui, "btn_quality_original_help", None)
+    sync_help = getattr(help_btn, "_sync_help", None)
+    if callable(sync_help):
+        smart_renderer.toggled.connect(lambda _checked: sync_help(ui.combo_quality.currentText()))
+        sync_help(ui.combo_quality.currentText())
     root.addLayout(grid)
 
     root.addWidget(_build_pro_encoding_section(ui))
