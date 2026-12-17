@@ -1,22 +1,14 @@
-"""Adaptive player-footer chrome: Trim tools + marker pill placement.
+"""Adaptive player-footer chrome: Trim tools, Screenshot portal, and marker pill.
 
 Trim/Cancel always stays on the footer baseline. Compression order when Trim
-is ON and the L/R splitters squeeze the player column:
+is ON and the L/R splitters squeeze or live scaling enlarges the player column:
 
-1. First — Trim tools pill (cut start / cut end / reset) drops under Trim
-   (Cancel). Rearrange; do not shrink chips.
-2. Only later — if the right rail is still too close to the centered
-   timestamp / play / ±15s dials, marker + marker-settings drop under the
-   theater/fullscreen pill.
-
-When both pills sit on the shared bottom row, markers share the same Y as
-the trim-tool circles. Markers alone under theater/fs stay anchored to that
-cluster.
-
-Portable shell (``_portable_shell``): markers stay inline at the startup scale;
-trim tools use the same width/crowding drop-below rule as desktop (narrow shell
-or crowded right rail). Desktop compressed width keeps the adaptive two-step
-squeeze above.
+1. First — Trim tools pill (cut start / cut end / reset / TA) drops under Trim
+   (Cancel). Screenshot and markers stay inline if Row 1 still fits.
+2. Second — Screenshot portals under volume/speed if Row 1 still overflows;
+   markers stay inline as long as removing Screenshot relieves Row 1.
+3. Last — If Row 1 still overflows or the shell is narrow (<= 1280px), markers
+   drop under theater/fullscreen and TA pops onto Row 1 so both Row 2 pills fit.
 """
 from __future__ import annotations
 
@@ -186,13 +178,21 @@ def _trim_mode_active(app) -> bool:
     return "cancel" in (trim.text() or "").lower()
 
 
-def _packed_right_width(app, *, include_tools: bool, include_markers: bool) -> int:
+def _packed_right_width(
+    app,
+    *,
+    include_tools: bool,
+    include_markers: bool,
+    include_screenshot: bool = True,
+) -> int:
     """Width of the inline controls at the current scale and layout spacing."""
     widths = []
     names: list[str] = []
     if include_markers:
         names.extend(("btn_add_marker", "btn_marker_settings", "marker_pill"))
-    names.extend(("btn_screenshot", "btn_trim", "btn_portable_render", "pill_container"))
+    if include_screenshot:
+        names.append("btn_screenshot")
+    names.extend(("btn_trim", "btn_portable_render", "pill_container"))
     if include_tools:
         names.insert(0, "trim_tools_pill")
 
@@ -305,11 +305,61 @@ def _should_stack_markers(app) -> bool:
         if _should_drop_below(app):
             return False
 
-    # Tools are excluded: either already below, not active, or not needed yet.
+    # While Trim is on and screenshot can portal left, measure Row 1 without
+    # screenshot so screenshot portals left before markers drop onto Row 2.
+    can_portal_shot = (
+        _trim_mode_active(app)
+        and getattr(app, "btn_screenshot", None) is not None
+        and getattr(app, "volume_control", None) is not None
+    )
     packed = _packed_right_width(
-        app, include_tools=False, include_markers=True
+        app,
+        include_tools=False,
+        include_markers=True,
+        include_screenshot=not can_portal_shot,
     )
     return packed > _usable_right_half(app)
+
+
+def _should_portal_screenshot(app) -> bool:
+    """Portal Screenshot left only after Trim tools drop and Row 1 still needs room."""
+    if not _trim_mode_active(app):
+        return False
+    if getattr(app, "_trim_tools_placement", None) != "below":
+        return False
+    if (
+        getattr(app, "btn_screenshot", None) is None
+        or getattr(app, "volume_control", None) is None
+    ):
+        return False
+    if getattr(app, "_marker_pill_placement", None) == "below":
+        return True
+    ui = getattr(app, "ui", None)
+    win_w = int(ui.width()) if ui is not None else 0
+    if not _is_portable_shell(app) and win_w <= _NARROW_SHELL_W:
+        return True
+    usable = _usable_right_half(app)
+    if usable <= 0:
+        return False
+    packed = _packed_right_width(
+        app, include_tools=False, include_markers=True, include_screenshot=True
+    )
+    return packed > usable
+
+
+def _should_place_ta_in_rail(app) -> bool:
+    """Pop TA from trim_tools_pill to Row 1 only when markers share Row 2 or shell is narrow."""
+    if not _trim_mode_active(app):
+        return False
+    if getattr(app, "_trim_tools_placement", None) != "below":
+        return False
+    if getattr(app, "btn_trim_advanced", None) is None:
+        return False
+    if getattr(app, "_marker_pill_placement", None) == "below":
+        return True
+    ui = getattr(app, "ui", None)
+    win_w = int(ui.width()) if ui is not None else 0
+    return not _is_portable_shell(app) and win_w <= _NARROW_SHELL_W
 
 
 def _sync_marker_pill_placement(app, markers: QWidget) -> None:
@@ -956,6 +1006,57 @@ def _reposition_screenshot_portal(app) -> None:
     screenshot.raise_()
 
 
+def _sync_ta_placement(
+    app,
+    tools: QWidget,
+    trim: QWidget,
+    btn_ta: QWidget | None,
+    *,
+    active: bool,
+    want_rail: bool,
+    animate: bool,
+    animate_pop: bool = True,
+) -> None:
+    if btn_ta is None:
+        return
+    from steempeg.ui.player.controls.footer_pill_anim import animate_portal_pop
+
+    cur_rail = getattr(app, "_trim_advanced_placement", "pill") == "rail"
+    if not want_rail:
+        if cur_rail:
+            if animate and animate_pop:
+
+                def _hide_ta_done() -> None:
+                    try:
+                        _place_trim_advanced_in_pill(app, tools, btn_ta)
+                        btn_ta.setVisible(active)
+                        if getattr(app, "_trim_tools_placement", None) == "below":
+                            _reposition_tools_below(app, trim, tools)
+                    except RuntimeError:
+                        pass
+
+                animate_portal_pop(
+                    btn_ta, show=False, duration_ms=95, on_finished=_hide_ta_done
+                )
+                return
+            _place_trim_advanced_in_pill(app, tools, btn_ta)
+        btn_ta.setVisible(active)
+        if getattr(app, "_trim_tools_placement", None) == "below":
+            _reposition_tools_below(app, trim, tools)
+        return
+
+    if not cur_rail:
+        _place_trim_advanced_in_rail(app, trim, btn_ta)
+        if animate and animate_pop:
+            animate_portal_pop(btn_ta, show=True)
+        else:
+            btn_ta.show()
+        if getattr(app, "_trim_tools_placement", None) == "below":
+            _reposition_tools_below(app, trim, tools)
+    elif not btn_ta.isVisible():
+        btn_ta.show()
+
+
 def _sync_screenshot_portal_and_ta(app, *, animate: bool = True) -> None:
     from steempeg.ui.player.controls.footer_pill_anim import (
         animate_portal_pop,
@@ -971,9 +1072,8 @@ def _sync_screenshot_portal_and_ta(app, *, animate: bool = True) -> None:
         return
 
     active = _trim_mode_active(app)
-    compressed = getattr(app, "_trim_tools_placement", None) == "below"
-    has_portal_targets = screenshot is not None and getattr(app, "volume_control", None) is not None
-    want_portal = bool(active and compressed and has_portal_targets)
+    want_portal = _should_portal_screenshot(app)
+    want_ta_rail = _should_place_ta_in_rail(app)
     target = "portal_left" if want_portal else "inline"
 
     placement = getattr(app, "_screenshot_placement", "inline")
@@ -989,23 +1089,24 @@ def _sync_screenshot_portal_and_ta(app, *, animate: bool = True) -> None:
     app._screenshot_portal_target = target
 
     if screenshot is None or getattr(app, "volume_control", None) is None:
-        if btn_ta is not None:
-            _place_trim_advanced_in_pill(app, tools, btn_ta)
-            btn_ta.setVisible(active)
+        _sync_ta_placement(
+            app, tools, trim, btn_ta, active=active, want_rail=False, animate=False
+        )
         return
 
     if placement == target and (not animate or not portal_anim_running):
+        _sync_ta_placement(
+            app,
+            tools,
+            trim,
+            btn_ta,
+            active=active,
+            want_rail=want_ta_rail,
+            animate=animate,
+        )
         if want_portal:
-            if btn_ta is not None:
-                if getattr(app, "_trim_advanced_placement", "pill") != "rail":
-                    _place_trim_advanced_in_rail(app, trim, btn_ta)
-                btn_ta.show()
             _reposition_screenshot_portal(app)
         else:
-            if getattr(app, "_trim_advanced_placement", "pill") != "pill" and btn_ta is not None:
-                _place_trim_advanced_in_pill(app, tools, btn_ta)
-            if btn_ta is not None:
-                btn_ta.setVisible(active)
             _place_screenshot_inline(app, screenshot)
         return
 
@@ -1015,26 +1116,36 @@ def _sync_screenshot_portal_and_ta(app, *, animate: bool = True) -> None:
     if not animate:
         if want_portal:
             _place_screenshot_portal_left(app, screenshot, trim)
-            if btn_ta is not None:
-                _place_trim_advanced_in_rail(app, trim, btn_ta)
-                btn_ta.show()
+            _sync_ta_placement(
+                app,
+                tools,
+                trim,
+                btn_ta,
+                active=active,
+                want_rail=want_ta_rail,
+                animate=False,
+            )
         else:
-            if btn_ta is not None:
-                _place_trim_advanced_in_pill(app, tools, btn_ta)
-                btn_ta.setVisible(active)
+            _sync_ta_placement(
+                app, tools, trim, btn_ta, active=active, want_rail=False, animate=False
+            )
             _place_screenshot_inline(app, screenshot)
         return
 
     if want_portal:
-        # Remove TA from trim_tools_pill upfront so the below-Trim pill uses its
-        # 3-button width immediately while screenshot collapses on the right rail.
-        if btn_ta is not None:
+        # Remove TA from trim_tools_pill upfront when markers also stack so the
+        # below-Trim pill uses its 3-button width immediately.
+        if btn_ta is not None and want_ta_rail:
             btn_ta.hide()
             tools.updateGeometry()
+        else:
+            _sync_ta_placement(
+                app, tools, trim, btn_ta, active=active, want_rail=False, animate=False
+            )
 
         def _enter_swap() -> None:
             _place_screenshot_portal_left(app, screenshot, trim)
-            if btn_ta is not None:
+            if want_ta_rail and btn_ta is not None:
                 _place_trim_advanced_in_rail(app, trim, btn_ta)
                 animate_portal_pop(btn_ta, show=True)
 
@@ -1048,25 +1159,15 @@ def _sync_screenshot_portal_and_ta(app, *, animate: bool = True) -> None:
             on_finished=_after_enter,
         )
     else:
-        if btn_ta is not None and getattr(app, "_trim_advanced_placement", "pill") == "rail":
-
-            def _hide_ta_done() -> None:
-                try:
-                    _place_trim_advanced_in_pill(app, tools, btn_ta)
-                    btn_ta.setVisible(active)
-                except RuntimeError:
-                    pass
-
-            animate_portal_pop(btn_ta, show=False, duration_ms=95, on_finished=_hide_ta_done)
-        elif btn_ta is not None:
-            _place_trim_advanced_in_pill(app, tools, btn_ta)
-            btn_ta.setVisible(active)
+        _sync_ta_placement(
+            app, tools, trim, btn_ta, active=active, want_rail=False, animate=True
+        )
 
         def _exit_swap() -> None:
             cancel_portal_anim(btn_ta)
-            if btn_ta is not None:
-                _place_trim_advanced_in_pill(app, tools, btn_ta)
-                btn_ta.setVisible(active)
+            _sync_ta_placement(
+                app, tools, trim, btn_ta, active=active, want_rail=False, animate=False
+            )
             _place_screenshot_inline(app, screenshot)
 
         def _after_exit() -> None:
