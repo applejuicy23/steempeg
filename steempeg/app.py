@@ -3125,10 +3125,11 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 "ao": "wasapi",
             }
             self.player = mpv.MPV(**mpv_opts)
-            try:
-                self.player["af"] = "rubberband"
-            except Exception as exc:
-                logging.warning("mpv rubberband af unavailable: %s", exc)
+            self._mpv_rubberband_player = self.player
+            self._mpv_rubberband_active = False
+            speed_control = getattr(self, "speed_control", None)
+            if speed_control is not None and speed_control.slider.value() != 10:
+                self.set_vlc_speed(speed_control.slider.value())
             # Embedded wid= HWND must not activate the shell when it eats input —
             # otherwise opening Explorer while a clip plays can leave Steempeg on top.
             try:
@@ -7290,39 +7291,12 @@ def main():
         window._sync_startup_layout()
         startup_trace("sync_startup_layout:end")
 
-        def _prepare_startup_dialogs():
-            from steempeg.ui.launch_splash import launch_splash_pump
-
-            last_pump = _startup_perf_counter()
-
-            def _pump_if_due():
-                nonlocal last_pump
-                if _startup_perf_counter() - last_pump >= 0.03:
-                    launch_splash_pump()
-                    last_pump = _startup_perf_counter()
-
-            try:
-                from steempeg.ui.settings_dialog import prepare_settings_at_startup
-
-                prepare_settings_at_startup(window, between_steps=_pump_if_due)
-            except Exception:
-                logging.exception("Settings startup warmup failed")
-            if not load_hide_kofi(settings):
-                try:
-                    from steempeg.ui.kofi_dialog import prepare_kofi_dialog
-
-                    prepare_kofi_dialog(window.ui)
-                except Exception:
-                    logging.exception("Ko-fi startup warmup failed")
-
         try:
-            from steempeg.ui.launch_splash import hold_launch_splash_opening
+            from steempeg.ui.launch_splash import finish_launch_splash
 
-            hold_launch_splash_opening(
-                status="Opening Steempeg…", hold_s=0.85, prepare=_prepare_startup_dialogs,
-            )
+            finish_launch_splash(status="Ready")
         except Exception:
-            logging.debug("Launch splash hold failed", exc_info=True)
+            logging.debug("Launch splash close failed", exc_info=True)
 
         def _reveal_main_window():
             """Maps the main window for the first time (startup, or first tray Open after --background)."""
@@ -7455,6 +7429,24 @@ def main():
             schedule_hidden_handle_pane_restore(window)
             startup_trace("main_window_shown")
             window._startup_measurement.window_shown()
+
+            try:
+                from steempeg.ui.settings_dialog import schedule_settings_warmup
+
+                schedule_settings_warmup(window, initial_delay_ms=250)
+            except Exception:
+                logging.exception("Settings startup warmup schedule failed")
+
+            if not load_hide_kofi(settings):
+                def _warm_kofi() -> None:
+                    try:
+                        from steempeg.ui.kofi_dialog import prepare_kofi_dialog
+
+                        prepare_kofi_dialog(window.ui)
+                    except Exception:
+                        logging.exception("Ko-fi startup warmup failed")
+
+                QTimer.singleShot(450, _warm_kofi)
 
             if not load_hide_kofi(settings):
                 try:
