@@ -80,6 +80,7 @@ _BASE_ASSETS = (
     "clipcut2.png",
     "pointuser.png",
     "markersettings.png",
+    "markersettings2.png",
     "clipcutback.png",
     "filter.png",
     "durationsort1.png",
@@ -111,6 +112,8 @@ _BASE_ASSETS = (
     "arrow_right.png",
     "settings.png",
     "settings2.png",
+    "settings3.png",
+    "rendersettings2.png",
     "desktop.png",
     "portable.png",
     "addclip.png",
@@ -148,6 +151,12 @@ _BASE_ASSETS = (
     "settings_tab_support.svg",
     "settings_tab_pro.svg",
     "settings_tab_advanced.svg",
+    "rocket.svg",
+    "slow_motion_render.svg",
+    "bolt.svg",
+    "deep_search_render.svg",
+    "dangerdanger.svg",
+    "infoinf.svg",
 )
 
 _HEALTH_ASSETS = tuple(sorted({*HEALTH_ICON_FILES.values(), WARNING_ICON_FILE}))
