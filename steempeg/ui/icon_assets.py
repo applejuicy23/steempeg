@@ -3,11 +3,23 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPixmap, QColor, QTransform, QImage, QPen
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QIcon,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QTransform,
+)
 from PySide6.QtCore import QPointF, QRectF, Qt
 
 from steempeg.core.dash.health import WARNING_ICON_FILE, ClipHealth, HEALTH_ICON_FILES
 from steempeg.infra.paths import get_resource_path
+from steempeg.ui import design_tokens as tok
 
 _ARROW_ROTATIONS = {
     "down": 0,
@@ -613,12 +625,10 @@ def loading_wave_frame(
 
 def tinted_pixmap(name: str, color: str | QColor, size: int = 16, *, dpr: float = 1.0) -> QPixmap:
     """Recolor a bundled asset (keeps alpha) via SourceIn tint into a square."""
-    from steempeg.ui.icon_utils import square_fit_pixmap
-
-    src = QPixmap(get_resource_path(name))
-    if src.isNull():
+    eff_dpr = max(1.0, float(dpr))
+    scaled = load_pixmap(name, size, dpr=eff_dpr)
+    if scaled.isNull():
         return QPixmap()
-    scaled = square_fit_pixmap(src, size, dpr=dpr)
     out_dpr = max(float(scaled.devicePixelRatio()), 1.0)
     scaled.setDevicePixelRatio(1.0)
     if isinstance(color, str):
@@ -778,48 +788,299 @@ def _glyph_pixmap_from_bw(
     return square_fit_pixmap(pix, size, dpr=dpr)
 
 
+def _multiply_tint_pixmap(
+    pix: QPixmap,
+    color: str | QColor,
+) -> QPixmap:
+    """Multiply RGB channels by ``color`` while preserving original alpha and shading."""
+    if pix.isNull():
+        return pix
+    tint = QColor(color) if isinstance(color, str) else QColor(color)
+    dpr = max(float(pix.devicePixelRatio()), 1.0)
+    img = pix.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+    w, h = img.width(), img.height()
+    if w <= 0 or h <= 0:
+        return pix
+    try:
+        from PIL import Image, ImageChops
+
+        rgba = Image.frombytes(
+            "RGBA", (w, h), bytes(img.constBits()), "raw", "BGRA", img.bytesPerLine(), 1
+        )
+        alpha = rgba.getchannel("A")
+        solid = Image.new("RGB", (w, h), (tint.red(), tint.green(), tint.blue()))
+        tinted = ImageChops.multiply(rgba.convert("RGB"), solid).convert("RGBA")
+        tinted.putalpha(alpha)
+        out_img = QImage(
+            tinted.tobytes(), w, h, w * 4, QImage.Format.Format_RGBA8888
+        ).copy()
+    except ImportError:
+        out_img = img
+        tr, tg, tb = tint.red(), tint.green(), tint.blue()
+        for py in range(h):
+            for px in range(w):
+                c = out_img.pixelColor(px, py)
+                if c.alpha() == 0:
+                    continue
+                out_img.setPixelColor(
+                    px,
+                    py,
+                    QColor(
+                        (c.red() * tr) // 255,
+                        (c.green() * tg) // 255,
+                        (c.blue() * tb) // 255,
+                        c.alpha(),
+                    ),
+                )
+    out = QPixmap.fromImage(out_img)
+    out.setDevicePixelRatio(dpr)
+    return out
+
+
+def shaded_tinted_pixmap(
+    name: str, color: str | QColor, size: int = 16, *, dpr: float = 1.0
+) -> QPixmap:
+    """Multiply-tint a shaded asset so internal highlights/grooves stay intact."""
+    eff_dpr = max(1.0, float(dpr))
+    scaled = load_pixmap(name, size, dpr=eff_dpr)
+    return _multiply_tint_pixmap(scaled, color)
+
+
+_DASH_HEIGHT_RATIO = 0.80
+_DASH_MAX_WIDTH_RATIO = 0.94
+
+
+@lru_cache(maxsize=1)
+def _dash_cap_center_y_offset_pt() -> float:
+    """Shift icons down from font line-box center to capital-letter vertical center."""
+    font = QFont(tok.FONT_APP)
+    font.setPixelSize(13)
+    font.setBold(True)
+    fm = QFontMetricsF(font)
+    if fm.descent() > 0.0 and fm.capHeight() > 0.0:
+        line_cy = (fm.ascent() + fm.descent()) * 0.5
+        cap_cy = fm.ascent() - fm.capHeight() * 0.5
+        return max(0.0, min(1.5, cap_cy - line_cy))
+    return 1.0
+
+
+def _dash_normalized_pixmap(
+    master: QPixmap,
+    size: int = 18,
+    *,
+    dpr: float = 2.0,
+    height_ratio: float = _DASH_HEIGHT_RATIO,
+    max_width_ratio: float = _DASH_MAX_WIDTH_RATIO,
+    y_offset_pt: float | None = None,
+    tint_color: str | QColor | None = None,
+    tint_mode: str = "source_in",
+) -> QPixmap:
+    """Crop outer padding, scale glyph to consistent dash height, and center."""
+    if master.isNull():
+        return QPixmap()
+    x, y, cw, ch = _opaque_content_rect(master, alpha_min=24)
+    cropped = master.copy(x, y, cw, ch) if (cw > 0 and ch > 0) else master
+    cw = max(1, cropped.width())
+    ch = max(1, cropped.height())
+
+    eff_dpr = max(1.0, float(dpr))
+    eff_y_offset = (
+        _dash_cap_center_y_offset_pt() if y_offset_pt is None else float(y_offset_pt)
+    )
+    side = max(1, int(round(max(1, int(size)) * eff_dpr)))
+    target_h = max(1.0, float(side) * float(height_ratio))
+    max_w = max(1.0, float(side) * float(max_width_ratio))
+    scale = min(target_h / float(ch), max_w / float(cw))
+    tw = max(1.0, float(cw) * scale)
+    th = max(1.0, float(ch) * scale)
+    top = max(0.0, min(float(side) - th, (side - th) * 0.5 + eff_y_offset * eff_dpr))
+    dst = QRectF((side - tw) * 0.5, top, tw, th)
+
+    out = QPixmap(side, side)
+    out.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    painter.drawPixmap(dst, cropped, QRectF(cropped.rect()))
+    if tint_color is not None and tint_mode != "multiply":
+        col = QColor(tint_color) if isinstance(tint_color, str) else QColor(tint_color)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(out.rect(), col)
+    painter.end()
+    out.setDevicePixelRatio(eff_dpr)
+    if tint_color is not None and tint_mode == "multiply":
+        out = _multiply_tint_pixmap(out, tint_color)
+    return out
+
+
+def _master_rgba_pixmap(name: str, master_px: int = 128) -> QPixmap:
+    """Load an alpha-transparent asset into a cached <=256px master pixmap."""
+    return load_pixmap(name, master_px, dpr=1.0)
+
+
 @lru_cache(maxsize=64)
-def _dash_button_glyph_icon(name: str, size: int = 16) -> QIcon:
-    """Enabled = white; disabled = #555555 to match dash ``QPushButton:disabled`` text."""
-    normal = _glyph_pixmap_from_bw(name, size, color="#ffffff")
-    disabled = _glyph_pixmap_from_bw(name, size, color="#555555")
-    if normal.isNull():
+def _dash_button_glyph_icon(
+    name: str, size: int = 18, *, height_ratio: float = _DASH_HEIGHT_RATIO
+) -> QIcon:
+    """Enabled = white; disabled = #555555 normalized to uniform dash glyph height."""
+    master_hi = _glyph_pixmap_from_bw(name, 128, color="#ffffff", dpr=1.0)
+    if master_hi.isNull():
         return QIcon()
     icon = QIcon()
-    icon.addPixmap(normal, QIcon.Mode.Normal, QIcon.State.Off)
-    icon.addPixmap(normal, QIcon.Mode.Active, QIcon.State.Off)
-    icon.addPixmap(normal, QIcon.Mode.Selected, QIcon.State.Off)
-    icon.addPixmap(
-        disabled if not disabled.isNull() else normal,
-        QIcon.Mode.Disabled,
-        QIcon.State.Off,
-    )
+    for dpr in (2.0, 3.0):
+        normal = _dash_normalized_pixmap(
+            master_hi,
+            size,
+            dpr=dpr,
+            height_ratio=height_ratio,
+            tint_color="#ffffff",
+        )
+        disabled = _dash_normalized_pixmap(
+            master_hi,
+            size,
+            dpr=dpr,
+            height_ratio=height_ratio,
+            tint_color="#555555",
+        )
+        if normal.isNull():
+            continue
+        icon.addPixmap(normal, QIcon.Mode.Normal, QIcon.State.Off)
+        icon.addPixmap(normal, QIcon.Mode.Active, QIcon.State.Off)
+        icon.addPixmap(normal, QIcon.Mode.Selected, QIcon.State.Off)
+        icon.addPixmap(
+            disabled if not disabled.isNull() else normal,
+            QIcon.Mode.Disabled,
+            QIcon.State.Off,
+        )
     return icon
 
 
-def start_render_icon(size: int = 16) -> QIcon:
+@lru_cache(maxsize=64)
+def _dash_button_tinted_icon(
+    name: str, size: int = 18, *, height_ratio: float = _DASH_HEIGHT_RATIO
+) -> QIcon:
+    """HiDPI monochrome SVG/PNG tinted #ffffff/#555555 at uniform dash size."""
+    master = _master_rgba_pixmap(name, 128)
+    if master.isNull():
+        return QIcon()
+    icon = QIcon()
+    for dpr in (2.0, 3.0):
+        normal = _dash_normalized_pixmap(
+            master,
+            size,
+            dpr=dpr,
+            height_ratio=height_ratio,
+            tint_color="#ffffff",
+        )
+        disabled = _dash_normalized_pixmap(
+            master,
+            size,
+            dpr=dpr,
+            height_ratio=height_ratio,
+            tint_color="#555555",
+        )
+        if normal.isNull():
+            continue
+        icon.addPixmap(normal, QIcon.Mode.Normal, QIcon.State.Off)
+        icon.addPixmap(normal, QIcon.Mode.Active, QIcon.State.Off)
+        icon.addPixmap(normal, QIcon.Mode.Selected, QIcon.State.Off)
+        icon.addPixmap(
+            disabled if not disabled.isNull() else normal,
+            QIcon.Mode.Disabled,
+            QIcon.State.Off,
+        )
+    return icon
+
+
+@lru_cache(maxsize=64)
+def _dash_button_shaded_icon(
+    name: str, size: int = 18, *, height_ratio: float = _DASH_HEIGHT_RATIO
+) -> QIcon:
+    """HiDPI shaded PNG normalized to uniform dash height without flattening tones."""
+    master = _master_rgba_pixmap(name, 128)
+    if master.isNull():
+        return QIcon()
+    icon = QIcon()
+    for dpr in (2.0, 3.0):
+        normal = _dash_normalized_pixmap(
+            master,
+            size,
+            dpr=dpr,
+            height_ratio=height_ratio,
+            tint_color=None,
+        )
+        disabled = _dash_normalized_pixmap(
+            master,
+            size,
+            dpr=dpr,
+            height_ratio=height_ratio,
+            tint_color="#666666",
+            tint_mode="multiply",
+        )
+        if normal.isNull():
+            continue
+        icon.addPixmap(normal, QIcon.Mode.Normal, QIcon.State.Off)
+        icon.addPixmap(normal, QIcon.Mode.Active, QIcon.State.Off)
+        icon.addPixmap(normal, QIcon.Mode.Selected, QIcon.State.Off)
+        icon.addPixmap(
+            disabled if not disabled.isNull() else normal,
+            QIcon.Mode.Disabled,
+            QIcon.State.Off,
+        )
+    return icon
+
+
+def start_render_icon(size: int = 18) -> QIcon:
     """Desktop Start Render / Render Queue dash button glyph."""
     return _dash_button_glyph_icon("startrender.png", size)
 
 
-def pause_render_icon(size: int = 16) -> QIcon:
+_START_RENDER_MODE_ASSETS: dict[str, str] = {
+    "deep_verify": "deep_search_render.svg",
+    "original": "rocket.svg",
+    "cpu": "slow_motion_render.svg",
+    "hw": "bolt.svg",
+}
+
+
+def start_render_mode_icon(mode: str, size: int = 18) -> QIcon:
+    """Return the normalized desktop START RENDER / Render Queue icon for ``mode``."""
+    asset = _START_RENDER_MODE_ASSETS.get(str(mode or "").strip().lower())
+    if asset:
+        icon = _dash_button_tinted_icon(asset, size)
+        if not icon.isNull():
+            return icon
+    return start_render_icon(size)
+
+
+def pause_render_icon(size: int = 18) -> QIcon:
     """Desktop Pause dash button glyph."""
-    return _dash_button_glyph_icon("pauserender.png", size)
+    return _dash_button_glyph_icon("pauserender.png", size, height_ratio=0.74)
 
 
-def resume_render_icon(size: int = 16) -> QIcon:
+def resume_render_icon(size: int = 18) -> QIcon:
     """Desktop Resume dash button glyph."""
-    return _dash_button_glyph_icon("play2.png", size)
+    return _dash_button_glyph_icon("play2.png", size, height_ratio=0.70)
 
 
-def cancel_render_icon(size: int = 16) -> QIcon:
+def cancel_render_icon(size: int = 18) -> QIcon:
     """Desktop Cancel dash button glyph."""
-    return _dash_button_glyph_icon("cancelrender.png", size)
+    return _dash_button_glyph_icon("cancelrender.png", size, height_ratio=0.78)
 
 
-def logs_info_icon(size: int = 16) -> QIcon:
+def logs_info_icon(size: int = 18) -> QIcon:
     """Desktop Logs dash button glyph."""
     return _dash_button_glyph_icon("logsinfo.png", size)
+
+
+def queue_resume_icon(size: int = 18) -> QIcon:
+    """Normalized desktop Queue Resume dash button icon."""
+    return _dash_button_shaded_icon("resume.png", size, height_ratio=0.70)
+
+
+def queue_leave_icon(size: int = 18) -> QIcon:
+    """Normalized desktop Queue Leave dash button icon."""
+    return _dash_button_shaded_icon("exit.png", size, height_ratio=0.70)
 
 
 # Neo settings sidebar + content page-header glyphs (BW white-on-black masters).
@@ -893,19 +1154,42 @@ def loupe_icon(size: int = 16, *, color: str = "#ffffff") -> QIcon:
 
 
 def preview_settings_icon(size: int = 16) -> QIcon:
-    """settings.png for the player header preview-quality chip."""
+    """Blue-tinted settings3.png preserving shading for player preview-quality chip."""
+    icon = _multires_icon(
+        lambda dpr: shaded_tinted_pixmap("settings3.png", "#4a9fd8", size, dpr=dpr)
+    )
+    if not icon.isNull():
+        return icon
     return load_icon("settings.png", size)
 
 
-def playinfo_pixmap(color: str | QColor, size: int = 16) -> QPixmap:
+def render_settings_icon(size: int = 18) -> QIcon:
+    """Normalized shaded rendersettings2.png for Render Settings / Close Settings CTA."""
+    icon = _dash_button_shaded_icon("rendersettings2.png", size, height_ratio=0.86)
+    if not icon.isNull():
+        return icon
+    return preview_settings_icon(size)
+
+
+def marker_settings_icon(size: int = 22) -> QIcon:
+    """markersettings2.png for the player footer Marker settings button."""
+    icon = load_icon("markersettings2.png", size)
+    if not icon.isNull():
+        return icon
+    return load_icon("markersettings.png", size)
+
+
+def playinfo_pixmap(
+    color: str | QColor, size: int = 16, *, dpr: float = 1.0
+) -> QPixmap:
     """Tinted playinfo2.png for the player header Clip info chip."""
-    return tinted_pixmap("playinfo2.png", color, size)
+    return tinted_pixmap("playinfo2.png", color, size, dpr=dpr)
 
 
 def playinfo_icons(size: int = 16) -> tuple[QIcon, QIcon]:
     """Idle (soft gray) + hot (near-white) icons — same tints as title-bar tools."""
-    idle = _icon_from_pixmap(playinfo_pixmap("#b8b8b8", size))
-    hot = _icon_from_pixmap(playinfo_pixmap("#e8e8e8", size))
+    idle = _multires_icon(lambda dpr: playinfo_pixmap("#b8b8b8", size, dpr=dpr))
+    hot = _multires_icon(lambda dpr: playinfo_pixmap("#e8e8e8", size, dpr=dpr))
     return idle, hot
 
 
@@ -984,9 +1268,118 @@ def health_icon(level: ClipHealth, size: int = 16) -> QIcon:
     return load_icon(HEALTH_ICON_FILES.get(level, WARNING_ICON_FILE), size)
 
 
+_FOLDER_ICON_CACHE: dict[tuple[int, str], QIcon] = {}
+
+
+def folder_icon(size: int = 14, color: str | QColor = "#e8e8ec") -> QIcon:
+    """Clean HiDPI outline folder glyph for compact action buttons."""
+    col = QColor(color) if isinstance(color, str) else QColor(color)
+    key = (int(size), col.name(QColor.NameFormat.HexArgb))
+    cached = _FOLDER_ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    def _render(dpr: float) -> QPixmap:
+        px = max(int(round(size * dpr)), 1)
+        frame = QPixmap(px, px)
+        frame.fill(Qt.GlobalColor.transparent)
+        with QPainter(frame) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.scale((size * dpr) / 24.0, (size * dpr) / 24.0)
+            pen = QPen(
+                col,
+                2.0,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            body = QPainterPath()
+            body.moveTo(3.0, 7.0)
+            body.cubicTo(3.0, 5.6, 3.6, 5.0, 5.0, 5.0)
+            body.lineTo(9.2, 5.0)
+            body.lineTo(11.4, 7.5)
+            body.lineTo(19.0, 7.5)
+            body.cubicTo(20.4, 7.5, 21.0, 8.1, 21.0, 9.5)
+            body.lineTo(21.0, 17.5)
+            body.cubicTo(21.0, 18.9, 20.4, 19.5, 19.0, 19.5)
+            body.lineTo(5.0, 19.5)
+            body.cubicTo(3.6, 19.5, 3.0, 18.9, 3.0, 17.5)
+            body.closeSubpath()
+            painter.drawPath(body)
+        frame.setDevicePixelRatio(dpr)
+        return frame
+
+    icon = _multires_icon(_render)
+    _FOLDER_ICON_CACHE[key] = icon
+    return icon
+
+
 def warning_icon(size: int = 16) -> QIcon:
     return load_icon(WARNING_ICON_FILE, size)
 
 
 def warning_pixmap(size: int = 16) -> QPixmap:
     return load_pixmap(WARNING_ICON_FILE, size)
+
+
+def _resolve_health_dpr(dpr: float | None) -> float:
+    if dpr is None:
+        from steempeg.ui.icon_utils import primary_device_pixel_ratio
+
+        return max(2.0, primary_device_pixel_ratio())
+    return max(1.0, float(dpr))
+
+
+def health_issue_critical_pixmap(size: int = 15, *, dpr: float | None = None) -> QPixmap:
+    """Red dangerdanger.svg glyph for critical/dead clip health rows."""
+    return tinted_pixmap("dangerdanger.svg", "#ef5350", size, dpr=_resolve_health_dpr(dpr))
+
+
+def health_issue_warning_pixmap(size: int = 15, *, dpr: float | None = None) -> QPixmap:
+    """Untinted yellow issue.png triangle for degraded/warning clip health rows."""
+    return load_pixmap(WARNING_ICON_FILE, size, dpr=_resolve_health_dpr(dpr))
+
+
+def health_issue_info_pixmap(size: int = 15, *, dpr: float | None = None) -> QPixmap:
+    """White infoinf.svg glyph for informational clip health rows."""
+    return tinted_pixmap("infoinf.svg", "#ffffff", size, dpr=_resolve_health_dpr(dpr))
+
+
+@lru_cache(maxsize=32)
+def _cached_wrench_pixmap(size: int, color_hex: str, eff_dpr: float) -> QPixmap:
+    px = max(1, int(round(max(1, int(size)) * eff_dpr)))
+    frame = QPixmap(px, px)
+    frame.fill(Qt.GlobalColor.transparent)
+    with QPainter(frame) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(px / 2.0, px / 2.0)
+        scale = (float(size) * eff_dpr) / 16.0
+        painter.scale(scale, scale)
+        painter.setPen(
+            QPen(
+                QColor(color_hex),
+                2.1,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        )
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawLine(QPointF(-5.3, 5.3), QPointF(0.8, -0.8))
+        jaws = QPainterPath(QPointF(1.0, -5.7))
+        jaws.cubicTo(-1.4, -3.7, -1.0, -1.2, 0.9, 0.5)
+        jaws.cubicTo(2.6, 2.1, 5.1, 1.1, 5.9, -1.1)
+        painter.drawPath(jaws)
+    frame.setDevicePixelRatio(eff_dpr)
+    return frame
+
+
+def health_issue_wrench_pixmap(
+    size: int = 15, *, color: str = "#ffffff", dpr: float | None = None
+) -> QPixmap:
+    """Standalone Fixing wrench vector glyph for reconstructed-manifest health rows."""
+    col = QColor(color)
+    color_hex = col.name(QColor.NameFormat.HexArgb) if col.isValid() else "#ffffffff"
+    return QPixmap(_cached_wrench_pixmap(int(size), color_hex, _resolve_health_dpr(dpr)))
