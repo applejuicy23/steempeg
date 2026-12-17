@@ -423,6 +423,57 @@ class SmartRendererPerfTest(unittest.TestCase):
         self.assertTrue(seen_progress_tids)
         self.assertEqual(set(seen_progress_tids), {caller_tid})
 
+    def test_nvdec_skips_noop_scale_cuda_at_native_resolution(self) -> None:
+        from steempeg.render.gpu_decode import probe_nvdec_source, promote_nvdec_command
+
+        cpu_cmd_1440 = (
+            '"ffmpeg.exe" -i "in.mpd" -vf "scale=-2:min(ih\\,1440)" '
+            '-preset p4 -c:v hevc_nvenc -b:v 22000k -y "out.mp4"'
+        )
+        promoted_noop = promote_nvdec_command(
+            cpu_cmd_1440,
+            ten_bit=False,
+            color_suffix="-color_range pc",
+            source_width=2560,
+            source_height=1440,
+        )
+        self.assertIsNotNone(promoted_noop)
+        self.assertNotIn("scale_cuda", promoted_noop)
+        self.assertNotIn("-vf", promoted_noop)
+        self.assertIn("-hwaccel cuda -hwaccel_output_format cuda", promoted_noop)
+        self.assertIn("-color_range pc -y", promoted_noop)
+
+        promoted_down = promote_nvdec_command(
+            cpu_cmd_1440,
+            ten_bit=False,
+            color_suffix="",
+            source_width=3840,
+            source_height=2160,
+        )
+        self.assertIsNotNone(promoted_down)
+        self.assertIn("scale_cuda=", promoted_down)
+
+        promoted_10bit = promote_nvdec_command(
+            cpu_cmd_1440,
+            ten_bit=True,
+            color_suffix="",
+            source_width=2560,
+            source_height=1440,
+        )
+        self.assertIsNotNone(promoted_10bit)
+        self.assertIn("scale_cuda=", promoted_10bit)
+        self.assertIn("p010le", promoted_10bit)
+
+        fake_stdout = (
+            "width=2560\nheight=1440\npix_fmt=yuvj420p\n"
+            "color_range=pc\ncolor_space=bt709\n"
+        )
+        fake_proc = type("_P", (), {"returncode": 0, "stdout": fake_stdout, "stderr": ""})()
+        with patch("steempeg.render.gpu_decode.subprocess.run", return_value=fake_proc):
+            src = probe_nvdec_source("ffprobe.exe", "in.mpd")
+        self.assertTrue(src.opens)
+        self.assertEqual((src.width, src.height), (2560, 1440))
+
 
 if __name__ == "__main__":
     unittest.main()
