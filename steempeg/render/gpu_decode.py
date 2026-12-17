@@ -45,6 +45,8 @@ class NvdecSource:
 
     opens: bool
     color_suffix: str
+    width: int = 0
+    height: int = 0
 
 
 def nvdec_allowed(report, encoder: str, *, audio_only: bool) -> bool:
@@ -115,7 +117,10 @@ def probe_nvdec_source(
                 "-v", "error",
                 "-select_streams", "v:0",
                 "-show_entries",
-                "stream=pix_fmt,color_range,color_space,color_transfer,color_primaries",
+                (
+                    "stream=width,height,pix_fmt,color_range,"
+                    "color_space,color_transfer,color_primaries"
+                ),
                 "-of", "default=noprint_wrappers=1:nokey=0",
                 "-i", media_path,
             ],
@@ -140,11 +145,19 @@ def probe_nvdec_source(
         key, value = line.split("=", 1)
         fields[key.strip()] = value.strip().lower()
     suffix = _color_suffix_from_fields(fields)
+    try:
+        width = max(0, int(fields.get("width") or 0))
+    except ValueError:
+        width = 0
+    try:
+        height = max(0, int(fields.get("height") or 0))
+    except ValueError:
+        height = 0
     if suffix:
         logging.info("NVDEC color tags: %s", suffix)
     else:
         logging.info("NVDEC color tags: ffmpeg will pick the range")
-    return NvdecSource(True, suffix)
+    return NvdecSource(True, suffix, width=width, height=height)
 
 
 def _color_suffix_from_fields(fields: dict[str, str]) -> str:
@@ -183,13 +196,39 @@ def _cuda_scale_body(body: str, *, ten_bit: bool) -> str | None:
     return None
 
 
-def promote_nvdec_command(cmd: str, *, ten_bit: bool, color_suffix: str) -> str | None:
+def _scale_is_noop(
+    body: str, *, ten_bit: bool, source_width: int, source_height: int
+) -> bool:
+    """True when NVDEC output already has even dims and matches requested scale."""
+    if ten_bit or source_width <= 0 or source_height <= 0:
+        return False
+    if (source_width % 2) != 0 or (source_height % 2) != 0:
+        return False
+    if body == "scale=trunc(iw/2)*2:trunc(ih/2)*2":
+        return True
+    match = re.fullmatch(r"scale=-2:(\d+)", body)
+    if match:
+        return int(match.group(1)) == source_height
+    match = re.fullmatch(r"scale=-2:min\(ih\\?,(\d+)\)", body)
+    if match:
+        return source_height <= int(match.group(1))
+    return False
+
+
+def promote_nvdec_command(
+    cmd: str,
+    *,
+    ten_bit: bool,
+    color_suffix: str,
+    source_width: int = 0,
+    source_height: int = 0,
+) -> str | None:
     """Returns the same ffmpeg command with CUDA decode and scale, or None.
 
     None keeps the CPU command: stream copy, a non-NVIDIA encoder, or a
-    filter that is not a plain scale. An output ``-r`` stays in the command.
-    NVENC drops or repeats frames while they are still CUDA frames, so a
-    frame-rate change does not pull the decode back onto the CPU.
+    filter that is not a plain scale. When the scale would keep the exact
+    even source dimensions (8-bit), drops the redundant ``-vf scale_cuda``
+    pass altogether so CUDA frames stream straight into NVENC.
     """
     if not cmd:
         return None
@@ -203,8 +242,18 @@ def promote_nvdec_command(cmd: str, *, ten_bit: bool, color_suffix: str) -> str 
     cuda = _cuda_scale_body(body or "", ten_bit=ten_bit)
     if cuda is None:
         return None
-    vf = f'-vf "{cuda}"' if ("'" in cuda or " " in cuda) else f"-vf {cuda}"
-    rewritten = cmd[: found.start()] + vf + cmd[found.end() :]
+    if _scale_is_noop(
+        body or "",
+        ten_bit=ten_bit,
+        source_width=source_width,
+        source_height=source_height,
+    ):
+        before = cmd[: found.start()].rstrip()
+        after = cmd[found.end() :].lstrip()
+        rewritten = f"{before} {after}" if (before and after) else (before or after)
+    else:
+        vf = f'-vf "{cuda}"' if ("'" in cuda or " " in cuda) else f"-vf {cuda}"
+        rewritten = cmd[: found.start()] + vf + cmd[found.end() :]
     input_at = rewritten.find(" -i ")
     if input_at < 0:
         return None

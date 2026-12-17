@@ -135,6 +135,8 @@ class RenderThread(QThread):
         self._gpu_decode_enabled = bool(gpu_decode)
         self._nvdec_probed = False
         self._nvdec_color_suffix = ""
+        self._nvdec_source_width = 0
+        self._nvdec_source_height = 0
         self._nvdec_announced = False
         self.rate_control = pro.normalize_rate_control(rate_control)
         self.quality_value = quality_value
@@ -387,6 +389,8 @@ class RenderThread(QThread):
                 self._gpu_decode_enabled = False
                 return None
             self._nvdec_color_suffix = source.color_suffix
+            self._nvdec_source_width = source.width
+            self._nvdec_source_height = source.height
         return self._nvdec_color_suffix
 
     def _discard_failed_gpu_part(self, temp_mp4: str, part_index: int, cmd: str) -> None:
@@ -431,7 +435,11 @@ class RenderThread(QThread):
                 color = self._nvdec_color_for(mpd)
                 if color is not None:
                     gpu_cmd = promote_nvdec_command(
-                        cpu_cmd, ten_bit=self.ten_bit, color_suffix=color
+                        cpu_cmd,
+                        ten_bit=self.ten_bit,
+                        color_suffix=color,
+                        source_width=self._nvdec_source_width,
+                        source_height=self._nvdec_source_height,
                     )
         if gpu_cmd:
             if not self._nvdec_announced:
