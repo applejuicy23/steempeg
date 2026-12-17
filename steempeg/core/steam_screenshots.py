@@ -64,52 +64,54 @@ def iter_steam_library_screenshots(
 
     out: list[dict] = []
     try:
-        steam_ids = os.listdir(userdata)
+        with os.scandir(userdata) as steam_it:
+            steam_entries = [
+                (e.name, e.path)
+                for e in steam_it
+                if _STEAM_ID_RE.match(e.name) and e.is_dir(follow_symlinks=False)
+            ]
     except OSError:
         return []
 
-    for steam_id in steam_ids:
-        if not _STEAM_ID_RE.match(steam_id):
-            continue
-        remote = os.path.join(userdata, steam_id, "760", "remote")
-        if not os.path.isdir(remote):
-            continue
+    for steam_id, steam_dir in steam_entries:
+        remote = os.path.join(steam_dir, "760", "remote")
         try:
-            app_dirs = os.listdir(remote)
+            with os.scandir(remote) as app_it:
+                app_entries = [
+                    (e.name, e.path)
+                    for e in app_it
+                    if _APP_ID_DIR_RE.match(e.name) and e.is_dir(follow_symlinks=False)
+                ]
         except OSError:
             continue
-        for app_id in app_dirs:
-            if not _APP_ID_DIR_RE.match(app_id):
-                continue
-            folder = os.path.join(remote, app_id, "screenshots")
-            if not os.path.isdir(folder):
-                continue
+        for app_id, app_dir in app_entries:
+            folder = os.path.join(app_dir, "screenshots")
             try:
-                names = os.listdir(folder)
+                with os.scandir(folder) as shot_it:
+                    for entry in shot_it:
+                        name = entry.name
+                        # Steam keeps a thumbnails/ sibling — only take top-level images.
+                        if name.lower() == "thumbnails":
+                            continue
+                        ext = os.path.splitext(name)[1].lower()
+                        if ext not in _STEAM_SHOT_EXTS:
+                            continue
+                        try:
+                            if not entry.is_file():
+                                continue
+                            mtime = float(entry.stat().st_mtime)
+                        except OSError:
+                            continue
+                        out.append(
+                            {
+                                "path": os.path.normpath(entry.path),
+                                "mtime": mtime,
+                                "steam_id": steam_id,
+                                "app_id": app_id,
+                            }
+                        )
             except OSError:
                 continue
-            for name in names:
-                # Steam keeps a thumbnails/ sibling — only take top-level images.
-                if name.lower() == "thumbnails":
-                    continue
-                path = os.path.join(folder, name)
-                if not os.path.isfile(path):
-                    continue
-                ext = os.path.splitext(name)[1].lower()
-                if ext not in _STEAM_SHOT_EXTS:
-                    continue
-                try:
-                    mtime = os.path.getmtime(path)
-                except OSError:
-                    mtime = 0.0
-                out.append(
-                    {
-                        "path": os.path.normpath(path),
-                        "mtime": float(mtime),
-                        "steam_id": steam_id,
-                        "app_id": app_id,
-                    }
-                )
     return out
 
 
