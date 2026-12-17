@@ -2155,15 +2155,16 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         )
 
         from steempeg.ui.icon_assets import playinfo_icons
+        from steempeg.ui.widgets.chrome_buttons import CenteredToolbarIconButton
 
-        # Match title-bar About/Settings: glyph in a circular hover hitbox.
+        # Match title-bar About/Settings: glyph centered in a circular hover hitbox.
         _INFO_HIT = max(20, int(_HDR_COMFORT.header_chip) - 8)
         _INFO_ICON = max(14, int(_HDR_COMFORT.header_chip_icon))
         _INFO_HIT_R = _INFO_HIT // 2
         self._player_header_info_icon_idle, self._player_header_info_icon_hot = playinfo_icons(
             _INFO_ICON
         )
-        self.btn_player_header_info = QPushButton()
+        self.btn_player_header_info = CenteredToolbarIconButton()
         self.btn_player_header_info.setObjectName("playerHeaderInfo")
         self.btn_player_header_info.setFixedSize(_INFO_HIT, _INFO_HIT)
         self.btn_player_header_info.setIcon(self._player_header_info_icon_idle)
@@ -2683,9 +2684,11 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 self.btn_marker_settings.setCursor(Qt.PointingHandCursor)
                 self.btn_marker_settings.setToolTip("Marker settings")
                 self.btn_marker_settings.setStyleSheet(_pill_inner)
-                settings_icon = get_resource_path("markersettings.png")
-                if os.path.exists(settings_icon):
-                    self.btn_marker_settings.setIcon(QIcon(settings_icon))
+                from steempeg.ui.icon_assets import marker_settings_icon
+
+                m_icon = marker_settings_icon(22)
+                if not m_icon.isNull():
+                    self.btn_marker_settings.setIcon(m_icon)
                     self.btn_marker_settings.setIconSize(QSize(22, 22))
                 else:
                     self.btn_marker_settings.setText("⚙")
