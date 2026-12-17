@@ -79,6 +79,7 @@ _AVATAR = "applejuicy23.png"
 _SPINNER_WIN_NUDGE_Y = 1.5 if sys.platform == "win32" else 0.0
 
 _splash: LaunchSplash | None = None
+_last_pump_at: float = 0.0
 _sim_timer: QTimer | None = None
 _sim_steps: list[tuple[float, str]] = []
 _sim_index: int = 0
@@ -797,6 +798,11 @@ def hold_launch_splash_opening(
         if prepare is not None:
             prepare()
         return
+    if float(hold_s) <= 0.0:
+        if prepare is not None:
+            prepare()
+        finish_launch_splash(status="Ready", force=force)
+        return
     deadline = time.monotonic() + max(0.35, float(hold_s))
     if prepare is not None:
         prepare()
@@ -915,15 +921,19 @@ def simulate_launch_splash(
 
 
 def _pace_spinner_frames(n: int) -> None:
-    """Advance the spinner at the fast interval (not as fast as processEvents)."""
-    global _splash
+    """Throttled spinner pump during cold-start work without artificial sleep."""
+    global _splash, _last_pump_at
     if _splash is None or n <= 0:
         return
-    frame_s = max(0.016, _SPINNER_INTERVAL_FAST_MS / 1000.0)
-    for _ in range(n):
+    now = time.monotonic()
+    if _last_pump_at != 0.0 and now - _last_pump_at < 0.016:
+        return
+    try:
         _splash._spinner.advance()
         _pump()
-        time.sleep(frame_s)
+        _last_pump_at = time.monotonic()
+    except RuntimeError:
+        _splash = None
 
 
 def _pump() -> None:
@@ -939,28 +949,18 @@ def _pump() -> None:
 
 
 def _pump_progress(*, max_frames: int | None = None) -> None:
-    """Advance visible % in 1-point steps; keep spinner turning during the walk."""
-    global _splash
+    """Snap visible % to target and paint once without blocking frames."""
+    del max_frames
+    global _splash, _last_pump_at
     app = QApplication.instance()
     if app is None or _splash is None:
         return
     try:
-        from PySide6.QtCore import QEventLoop
-
-        gap = abs(_splash._bar._target - _splash._bar.display_value())
-        frames = max_frames
-        if frames is None:
-            # One frame per percent (capped) so 30→50 paints 31…50.
-            frames = min(50, max(1, int(round(gap)) + 1))
-        for _ in range(frames):
-            still = _splash._bar.tick_once(allow_creep=False)
-            _splash._spinner.advance()
-            _splash._sync_percent_label()
-            app.processEvents(
-                QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents, 16
-            )
-            if not still:
-                break
+        _splash._bar.set_display(_splash._bar._target)
+        _splash._spinner.advance()
+        _splash._sync_percent_label()
+        _pump()
+        _last_pump_at = time.monotonic()
     except RuntimeError:
         _splash = None
     except Exception:
