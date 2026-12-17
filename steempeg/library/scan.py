@@ -108,7 +108,7 @@ def folder_has_dash_recording(folder_path: str, max_depth: int = 4) -> bool:
 
 
 def is_steam_clip_container_folder(folder_path: str) -> bool:
-    if not folder_path or not os.path.isdir(folder_path):
+    if not folder_path:
         return False
     base = os.path.basename(folder_path).lower()
     if base.startswith(("clip_", "bg_", "fg_")):
@@ -116,37 +116,43 @@ def is_steam_clip_container_folder(folder_path: str) -> bool:
     parts = base.split("_")
     if not (len(parts) == 3 and parts[0].isdigit() and len(parts[1]) == 8 and parts[2].isdigit()):
         return False
+    if not os.path.isdir(folder_path):
+        return False
     for sub in ("clips", "video"):
         sub_path = os.path.join(folder_path, sub)
-        if not os.path.isdir(sub_path):
-            continue
         try:
-            for item in os.listdir(sub_path):
-                if item.lower().startswith(("clip_", "bg_", "fg_")):
-                    return True
+            with os.scandir(sub_path) as it:
+                for entry in it:
+                    if entry.name.lower().startswith(("clip_", "bg_", "fg_")):
+                        return True
         except OSError:
-            pass
+            continue
     return False
 
 
 def is_clip_library_root(folder_path: str) -> bool:
-    if not folder_path or not os.path.isdir(folder_path):
+    if not folder_path:
         return False
     base = os.path.basename(folder_path).lower()
+    if base.startswith(("clip_", "bg_", "fg_")):
+        return False
     if base in ("clips", "video", "gamerecordings"):
-        return True
+        return os.path.isdir(folder_path)
+    found_any = False
     try:
-        entries = [
-            name
-            for name in os.listdir(folder_path)
-            if os.path.isdir(os.path.join(folder_path, name))
-        ]
+        with os.scandir(folder_path) as it:
+            for entry in it:
+                try:
+                    if not entry.is_dir():
+                        continue
+                except OSError:
+                    continue
+                found_any = True
+                if not entry.name.lower().startswith(("clip_", "bg_", "fg_")):
+                    return False
     except OSError:
         return False
-    if not entries:
-        return False
-    steam_like = [n for n in entries if n.lower().startswith(("clip_", "bg_", "fg_"))]
-    return len(steam_like) == len(entries)
+    return found_any
 
 
 def looks_like_single_clip_folder(folder_path: str) -> bool:
@@ -176,32 +182,42 @@ def collect_clip_roots(base_folder: str) -> Set[str]:
     roots: Set[str] = set()
     for sub in ("clips", "video"):
         sub_path = os.path.join(base_folder, sub)
-        if os.path.exists(sub_path):
-            for item in os.listdir(sub_path):
-                full = os.path.join(sub_path, item)
-                if not os.path.isdir(full):
+        try:
+            with os.scandir(sub_path) as it:
+                for entry in it:
+                    try:
+                        if not entry.is_dir():
+                            continue
+                    except OSError:
+                        continue
+                    # clip_…/video/fg_… is package payload, not a second library card.
+                    if base_is_steam_package and is_steam_package_internal_child(
+                        base_name, entry.name.lower()
+                    ):
+                        continue
+                    roots.add(entry.path)
+        except OSError:
+            continue
+
+    if base_name not in ("gamerecordings", "clips", "video"):
+        if looks_like_single_clip_folder(base_folder):
+            roots.add(base_folder)
+    try:
+        with os.scandir(base_folder) as it:
+            for entry in it:
+                name_lower = entry.name.lower()
+                if not name_lower.startswith(("clip_", "bg_", "fg_")):
                     continue
-                # clip_…/video/fg_… is package payload, not a second library card.
+                try:
+                    if not entry.is_dir():
+                        continue
+                except OSError:
+                    continue
                 if base_is_steam_package and is_steam_package_internal_child(
-                    base_name, item.lower()
+                    base_name, name_lower
                 ):
                     continue
-                roots.add(full)
-
-    if looks_like_single_clip_folder(base_folder):
-        if base_name not in ("gamerecordings", "clips", "video"):
-            if not is_steam_clip_container_folder(base_folder):
-                roots.add(base_folder)
-    try:
-        for item in os.listdir(base_folder):
-            full = os.path.join(base_folder, item)
-            if not os.path.isdir(full) or not item.lower().startswith(("clip_", "bg_", "fg_")):
-                continue
-            if base_is_steam_package and is_steam_package_internal_child(
-                base_name, item.lower()
-            ):
-                continue
-            roots.add(full)
+                roots.add(entry.path)
     except OSError:
         pass
     return roots
