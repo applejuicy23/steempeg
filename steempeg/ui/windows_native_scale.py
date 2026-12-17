@@ -12,7 +12,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from PySide6 import QtGui
-from PySide6.QtCore import QEvent, QLibraryInfo, QRect, Qt, qVersion
+from PySide6.QtCore import QEvent, QLibraryInfo, QRect, QSize, Qt, qVersion
 from shiboken6 import isValid
 
 from steempeg.ui.app_events import install_app_filter, remove_app_filter
@@ -198,44 +198,64 @@ class WindowsNativeScale(InterfaceScaleController):
                 continue
             if widget is not None and not isValid(widget):
                 widget = None
-            if isinstance(widget, main_window_type):
-                widget.refresh_live_scale_minimum(window.screen() or screen)
             immersive = getattr(widget, "_immersive_chrome_mode", None) == "nt_geom"
-            if immersive:
-                # The Windows player fills the monitor, including the taskbar area.
-                widget._immersive_saved_min_size = widget.minimumSize()
-            if frame is not None and window.screen() == screen and not immersive:
-                origin = screen.geometry().topLeft()
-                avail = screen.availableGeometry()
-                host = widget if widget is not None else window
-                if fills_work_area:
-                    geometry = avail
-                else:
-                    min_w = max(0, host.minimumWidth())
-                    min_h = max(0, host.minimumHeight())
-                    w = min(avail.width(), max(min_w, round(frame.width() / factor)))
-                    h = min(avail.height(), max(min_h, round(frame.height() / factor)))
-                    gx = origin.x() + round(frame.x() / factor)
-                    gy = origin.y() + round(frame.y() / factor)
-                    gx = max(avail.left(), min(gx, avail.right() - w + 1))
-                    gy = max(avail.top(), min(gy, avail.bottom() - h + 1))
-                    geometry = QRect(gx, gy, w, h)
-                host.setGeometry(geometry)
-                # At the logical minimum QWidget can skip the resize entirely.
-                # The HWND then still clips the new backing store at the old DPI.
-                if (sys.platform == "win32" and widget is not None
-                        and window.geometry() != widget.geometry()):
-                    window.setGeometry(widget.geometry())
-            elif widget is not None and (immersive or window.windowState() in (
-                Qt.WindowState.WindowMaximized, Qt.WindowState.WindowFullScreen
-            )):
-                if sys.platform == "win32":
-                    # The OS owns the physical bounds. QWidget.resize() can
-                    # clear fullscreen state, so deliver the logical resize.
-                    if widget.size() != window.size():
-                        self._app.sendEvent(window, QtGui.QResizeEvent(window.size(), widget.size()))
-                else:
-                    widget.resize(window.size())
+            is_max_or_fs = bool(
+                window.windowState()
+                & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen)
+            )
+            if immersive or (widget is not None and is_max_or_fs):
+                # Never raise minimumSize above stale widget.size() before the
+                # post-DPI logical resize settles: QWidget::setMinimumSize calls
+                # resize() -> SetWindowPos() and shrinks maximized Win32 HWNDs.
+                live_screen = window.screen() or screen
+                new_min = (
+                    widget.compute_live_scale_minimum(live_screen, max_bounds=window.size())
+                    if widget is not None and isinstance(widget, main_window_type)
+                    else None
+                )
+                if widget is not None and new_min is not None:
+                    cur = widget.minimumSize()
+                    shrunk = QSize(min(cur.width(), new_min[0]), min(cur.height(), new_min[1]))
+                    if shrunk != cur:
+                        widget.setMinimumSize(shrunk)
+                if widget is not None:
+                    if sys.platform == "win32":
+                        # The OS owns physical bounds; deliver logical resize without SetWindowPos.
+                        if widget.size() != window.size():
+                            self._app.sendEvent(
+                                window, QtGui.QResizeEvent(window.size(), widget.size())
+                            )
+                    else:
+                        widget.resize(window.size())
+                    if new_min is not None:
+                        widget.refresh_live_scale_minimum(live_screen, max_bounds=widget.size())
+                    if immersive:
+                        widget._immersive_saved_min_size = widget.minimumSize()
+            else:
+                if isinstance(widget, main_window_type):
+                    widget.refresh_live_scale_minimum(window.screen() or screen)
+                if frame is not None and window.screen() == screen:
+                    origin = screen.geometry().topLeft()
+                    avail = screen.availableGeometry()
+                    host = widget if widget is not None else window
+                    if fills_work_area:
+                        geometry = avail
+                    else:
+                        min_w = max(0, host.minimumWidth())
+                        min_h = max(0, host.minimumHeight())
+                        w = min(avail.width(), max(min_w, round(frame.width() / factor)))
+                        h = min(avail.height(), max(min_h, round(frame.height() / factor)))
+                        gx = origin.x() + round(frame.x() / factor)
+                        gy = origin.y() + round(frame.y() / factor)
+                        gx = max(avail.left(), min(gx, avail.right() - w + 1))
+                        gy = max(avail.top(), min(gy, avail.bottom() - h + 1))
+                        geometry = QRect(gx, gy, w, h)
+                    host.setGeometry(geometry)
+                    # At the logical minimum QWidget can skip the resize entirely.
+                    # The HWND then still clips the new backing store at the old DPI.
+                    if (sys.platform == "win32" and widget is not None
+                            and window.geometry() != widget.geometry()):
+                        window.setGeometry(widget.geometry())
             window.requestUpdate()
 
         for window, _, screen, dpr, _, _ in visible:
