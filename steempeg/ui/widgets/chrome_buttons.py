@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from steempeg.ui.design_tokens import with_tooltip_style
+from steempeg.ui.widgets.press_feedback import repaint_widget_margin
 
 
 class SmoothTrimButton(QPushButton):
@@ -106,6 +107,7 @@ class SmoothTrimButton(QPushButton):
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hovered = False
         self.update()
+        repaint_widget_margin(self)
         super().leaveEvent(event)
 
     def _palette_colors(self) -> tuple[QColor, QColor, QColor]:
@@ -123,9 +125,18 @@ class SmoothTrimButton(QPushButton):
             return QColor("#b09040"), QColor("#e0c06a"), QColor("#ffffff")
         return QColor("#957a35"), QColor("#cfa94a"), QColor("#ffffff")
 
+    def draw_press_feedback_chip(self, painter: QPainter, option: QStyleOptionButton) -> None:
+        """Render the full pill + icon + label into *painter* when press-scaled."""
+        del option
+        self._paint_content(painter)
+
     def paintEvent(self, event) -> None:  # noqa: N802
         del event
         p = QPainter(self)
+        self._paint_content(p)
+        p.end()
+
+    def _paint_content(self, p: QPainter) -> None:
         p.setRenderHints(
             QPainter.RenderHint.Antialiasing
             | QPainter.RenderHint.TextAntialiasing
@@ -136,7 +147,6 @@ class SmoothTrimButton(QPushButton):
         half = bw / 2.0
         pill = QRectF(self.rect()).adjusted(half, half, -half, -half)
         if pill.width() <= 0 or pill.height() <= 0:
-            p.end()
             return
         radius = min(pill.height() / 2.0, pill.width() / 2.0)
         path = QPainterPath()
@@ -179,7 +189,6 @@ class SmoothTrimButton(QPushButton):
                 int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                 label,
             )
-        p.end()
 
 
 class CenteredIconChipButton(QPushButton):
@@ -219,11 +228,20 @@ class CenteredIconChipButton(QPushButton):
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hovered = False
         self.update()
+        repaint_widget_margin(self)
         super().leaveEvent(event)
+
+    def draw_press_feedback_chip(self, painter: QPainter, option: QStyleOptionButton) -> None:
+        del option
+        self._paint_content(painter)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         del event
         p = QPainter(self)
+        self._paint_content(p)
+        p.end()
+
+    def _paint_content(self, p: QPainter) -> None:
         p.setRenderHints(
             QPainter.RenderHint.Antialiasing
             | QPainter.RenderHint.SmoothPixmapTransform
@@ -266,19 +284,25 @@ class CenteredIconChipButton(QPushButton):
                 target = QRectF(0.0, 0.0, float(sz.width()), float(sz.height()))
                 target.moveCenter(QRectF(self.rect()).center())
                 p.drawPixmap(target, pix, QRectF(pix.rect()))
-        p.end()
 
 
 class CenteredToolbarIconButton(QPushButton):
     """QSS-styled square toolbar button with an exact dead-center HiDPI icon."""
 
+    def draw_press_feedback_chip(self, painter: QPainter, option: QStyleOptionButton) -> None:
+        self._paint_button(painter, option)
+
     def paintEvent(self, event) -> None:  # noqa: N802
         del event
         option = QStyleOptionButton()
         self.initStyleOption(option)
+        p = QPainter(self)
+        self._paint_button(p, option)
+        p.end()
+
+    def _paint_button(self, p: QPainter, option: QStyleOptionButton) -> None:
         option.icon = QIcon()
         option.text = ""
-        p = QPainter(self)
         p.setRenderHints(
             QPainter.RenderHint.Antialiasing
             | QPainter.RenderHint.SmoothPixmapTransform
@@ -297,7 +321,6 @@ class CenteredToolbarIconButton(QPushButton):
                 target = QRectF(0.0, 0.0, float(sz.width()), float(sz.height()))
                 target.moveCenter(QRectF(self.rect()).center())
                 p.drawPixmap(target, pix, QRectF(pix.rect()))
-        p.end()
 
 
 class AlignedIconTextButton(QPushButton):
@@ -331,13 +354,20 @@ class AlignedIconTextButton(QPushButton):
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return self.sizeHint()
 
+    def draw_press_feedback_chip(self, painter: QPainter, option: QStyleOptionButton) -> None:
+        self._paint_button(painter, option)
+
     def paintEvent(self, event) -> None:  # noqa: N802
         del event
         option = QStyleOptionButton()
         self.initStyleOption(option)
+        p = QPainter(self)
+        self._paint_button(p, option)
+        p.end()
+
+    def _paint_button(self, p: QPainter, option: QStyleOptionButton) -> None:
         option.icon = QIcon()
         option.text = ""
-        p = QPainter(self)
         p.setRenderHints(
             QPainter.RenderHint.Antialiasing
             | QPainter.RenderHint.TextAntialiasing
@@ -379,4 +409,3 @@ class AlignedIconTextButton(QPushButton):
             tb = fm.tightBoundingRect("H")
             baseline_y = cy - (tb.top() + tb.bottom()) / 2.0
             p.drawText(QPointF(x, baseline_y), label)
-        p.end()
