@@ -293,6 +293,59 @@ class SmartRendererPerfTest(unittest.TestCase):
             [(101, "resume"), (101, "suspend"), (102, "resume"), (102, "suspend")],
         )
 
+    def test_paused_seconds_excludes_suspend_resume_overhead_and_closes_on_cancel(self) -> None:
+        class _FakeProc:
+            def __init__(self, pid: int) -> None:
+                self.pid = pid
+
+            def poll(self):
+                return None
+
+        rt = RenderThread(
+            mpd_paths=["dummy.mpd"],
+            quality_text="Original",
+            output_file="out.mp4",
+            ffmpeg_exe="ffmpeg",
+            save_dir=".",
+            selected_encoder="hevc_nvenc",
+            video_bitrate="12M",
+            fps_text="Original",
+            audio_only=False,
+            mute_audio=False,
+            audio_format="AAC",
+            audio_bitrate_kbps=192,
+        )
+        proc = _FakeProc(202)
+        rt._active_processes = {proc}
+        rt._can_pause_process = True
+
+        # Clock sequence: pause_start=100, suspend takes +2s (still inside pause),
+        # resume finishes at 112 (+12s paused), second pause at 130, cancel at 135 (+5s paused).
+        clock = iter([100.0, 112.0, 130.0, 135.0])
+
+        class _FakePsutilProc:
+            def __init__(self, pid: int) -> None:
+                self._pid = pid
+
+            def suspend(self) -> None:
+                pass
+
+            def resume(self) -> None:
+                pass
+
+        with (
+            patch("steempeg.ui.render_thread.psutil.Process", side_effect=_FakePsutilProc),
+            patch("steempeg.ui.render_thread.time.monotonic", side_effect=lambda: next(clock)),
+            patch.object(rt, "_kill_ffmpeg"),
+        ):
+            self.assertTrue(rt.toggle_pause())
+            self.assertFalse(rt.toggle_pause())
+            self.assertAlmostEqual(rt.paused_seconds(), 12.0)
+
+            self.assertTrue(rt.toggle_pause())
+            rt.cancel()
+            self.assertAlmostEqual(rt.paused_seconds(), 17.0)
+
     def test_export_original_trimmed_runs_sequentially_on_caller_thread(self) -> None:
         import threading
         from unittest.mock import patch
