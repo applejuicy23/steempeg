@@ -6,6 +6,7 @@ from steempeg.ui import design_tokens as tok
 import logging
 import os
 import re
+import time
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QPoint, QSize, QTimer, QItemSelection, QItemSelectionModel
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from steempeg.infra import cache
+from steempeg.core import games as _games_mod
 from steempeg.core.games import game_icon_cache_path
 from steempeg.core.rendered_media import (
     extract_poster_frame,
@@ -118,19 +120,13 @@ _SHOT_APP_ID_ROLE = Qt.ItemDataRole.UserRole + 4
 _SHOT_THUMB_ROLE = Qt.ItemDataRole.UserRole + 5  # cached thumb path (may be unset)
 # Filename sanitizer turns : * ? " < > | \ / into _; never map these labels to a game.
 _GENERIC_SCREENSHOT_GAMES = frozenset({"clip", "unknown", "unknown game"})
-# Viewport lazy load: overscan past the visible rect, debounce after scroll stops.
-_SHOT_VIEWPORT_OVERSCAN_PX = 220
-_SHOT_SCROLL_IDLE_MS = 120
-_SHOT_MAX_LIVE_WIDGETS = 96
-# Scroll mode: first-screen seed; extend only near scroll end (no auto drip).
-_SHOT_STEAM_SEED = 72
-_SHOT_STEAM_EXTEND = 96
-_SHOT_STEAM_NEAR_END_PX = 480
-# Full (v50) mode: quiet background drip of light placeholders after launch.
-_SHOT_STEAM_DRAIN_CHUNK = 120
-_SHOT_STEAM_DRAIN_GAP_MS = 24
-_SHOT_STEAM_DRAIN_GAP_ON_TAB_MS = 40
-_SHOT_STEAM_DRAIN_GAP_SCROLL_MS = 56
+# Viewport lazy load: overscan past the visible rect, keep wider band across small scrolls.
+_SHOT_VIEWPORT_OVERSCAN_TOP_PX = 360
+_SHOT_VIEWPORT_OVERSCAN_BOTTOM_PX = 540
+_SHOT_KEEP_OVERSCAN_TOP_PX = 640
+_SHOT_KEEP_OVERSCAN_BOTTOM_PX = 960
+_SHOT_SCROLL_IDLE_MS = 60
+_SHOT_MAX_LIVE_WIDGETS = 240
 # Rendered videos — same quiet scroll / idle materialize model as Clips.
 _RENDERED_VIEWPORT_OVERSCAN_PX = 220
 _RENDERED_SCROLL_IDLE_MS = 120
@@ -2392,10 +2388,11 @@ class RenderedLibraryMixin:
         table.setItem(row, 2, date_item)
 
         size_str = ""
-        try:
-            size_str = _format_file_size(int(os.path.getsize(path)))
-        except OSError:
-            size_str = ""
+        if spec.footer_mode in ("full", "info"):
+            try:
+                size_str = _format_file_size(int(os.path.getsize(path)))
+            except OSError:
+                size_str = ""
         size_item = QTableWidgetItem(size_str)
         size_item.setTextAlignment(
             Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
@@ -2574,10 +2571,11 @@ class RenderedLibraryMixin:
                 when_time = ""
 
         size_str = ""
-        try:
-            size_str = _format_file_size(int(os.path.getsize(path)))
-        except OSError:
-            size_str = ""
+        if spec.footer_mode in ("full", "info"):
+            try:
+                size_str = _format_file_size(int(os.path.getsize(path)))
+            except OSError:
+                size_str = ""
 
         if spec.footer_mode == "full":
             # Big: created time + file size (source via icon).
@@ -2789,22 +2787,16 @@ class RenderedLibraryMixin:
         self._screenshot_items_by_path = index
 
     def _on_screenshots_scroll(self, *_args) -> None:
-        """While scrolling: pause thumb work; after idle: load visible tiles only."""
+        """While scrolling: pause UI thumb chunks; reload visible tiles on idle."""
         self._screenshots_scroll_active = True
-        # Don't flood decode work mid-fling.
         self._pending_cached_screenshot_thumbs = []
         self._screenshot_thumb_chunk_scheduled = False
-        worker = getattr(self, "_screenshot_thumb_worker", None)
-        if worker is not None and worker.isRunning():
-            worker.requestInterruption()
         timer = getattr(self, "_screenshots_viewport_timer", None)
         if timer is not None:
             timer.start()
 
     def _screenshots_on_scroll_idle(self) -> None:
         self._screenshots_scroll_active = False
-        if self._screenshots_shelf_is_scroll_mode():
-            self._maybe_extend_steam_screenshot_placeholders()
         self._screenshots_refresh_viewport()
 
     def _schedule_screenshots_viewport_refresh(self, delay_ms: int = 0) -> None:
@@ -2817,55 +2809,149 @@ class RenderedLibraryMixin:
         else:
             timer.start(int(delay_ms))
 
-    def _screenshots_visible_items(self) -> list[QListWidgetItem]:
+    def _screenshots_items_in_band(
+        self,
+        *,
+        overscan_top: int = _SHOT_VIEWPORT_OVERSCAN_TOP_PX,
+        overscan_bottom: int = _SHOT_VIEWPORT_OVERSCAN_BOTTOM_PX,
+    ) -> list[QListWidgetItem]:
+        """Compute items intersecting viewport + overscan in O(1) without full scan."""
         grid = getattr(self, "grid_screenshots", None)
         if grid is None:
             return []
         vp = grid.viewport()
         if vp is None:
             return []
-        area = vp.rect().adjusted(
-            0, -_SHOT_VIEWPORT_OVERSCAN_PX, 0, _SHOT_VIEWPORT_OVERSCAN_PX
+        total = grid.count()
+        if total <= 0:
+            return []
+        unhidden = getattr(self, "_screenshots_unhidden_indices", None)
+        use_unhidden = (
+            isinstance(unhidden, list)
+            and (not unhidden or (0 <= unhidden[0] and unhidden[-1] < total))
         )
+        if use_unhidden:
+            if not unhidden:
+                return []
+            seq_len = len(unhidden)
+        else:
+            seq_len = total
+
+        model = grid.model()
+        area = vp.rect().adjusted(0, -int(overscan_top), 0, int(overscan_bottom))
+
+        def _brute_force() -> list[QListWidgetItem]:
+            out_bf: list[QListWidgetItem] = []
+            for k in range(seq_len):
+                raw_i = unhidden[k] if use_unhidden else k
+                item = grid.item(raw_i)
+                if item is None or item.isHidden():
+                    continue
+                rect = grid.visualRect(model.index(raw_i, 0))
+                if rect.isValid() and area.intersects(rect):
+                    out_bf.append(item)
+            return out_bf
+
+        first_raw = unhidden[0] if use_unhidden else 0
+        r0 = grid.visualRect(model.index(first_raw, 0))
+        if not r0.isValid() or r0.height() <= 0:
+            try:
+                grid.doItemsLayout()
+            except Exception:
+                pass
+            r0 = grid.visualRect(model.index(first_raw, 0))
+            if not r0.isValid() or r0.height() <= 0:
+                return _brute_force()
+
+        row0_top = r0.top()
+        cols = 0
+        row_step = 0
+        probe_limit = min(seq_len, 256)
+        for k in range(1, probe_limit):
+            raw_i = unhidden[k] if use_unhidden else k
+            rk = grid.visualRect(model.index(raw_i, 0))
+            if rk.isValid() and rk.top() > row0_top + 2:
+                cols = k
+                row_step = max(1, rk.top() - row0_top)
+                break
+
+        if cols <= 0 or row_step <= 0:
+            if seq_len <= 256:
+                return _brute_force()
+            return _brute_force()
+
+        if area.bottom() < row0_top:
+            return []
+
+        first_row = max(0, ((area.top() - row0_top) // row_step) - 1)
+        last_row = max(0, ((area.bottom() - row0_top) // row_step) + 1)
+        start_k = max(0, first_row * cols)
+        end_k = min(seq_len, (last_row + 1) * cols)
+
         out: list[QListWidgetItem] = []
-        for i in range(grid.count()):
-            item = grid.item(i)
+        for k in range(start_k, end_k):
+            raw_i = unhidden[k] if use_unhidden else k
+            item = grid.item(raw_i)
             if item is None or item.isHidden():
                 continue
-            idx = grid.indexFromItem(item)
-            if not idx.isValid():
-                continue
-            if area.intersects(grid.visualRect(idx)):
+            rect = grid.visualRect(model.index(raw_i, 0))
+            if rect.isValid() and area.intersects(rect):
                 out.append(item)
         return out
 
+    def _screenshots_visible_items(self) -> list[QListWidgetItem]:
+        return self._screenshots_items_in_band(
+            overscan_top=_SHOT_VIEWPORT_OVERSCAN_TOP_PX,
+            overscan_bottom=_SHOT_VIEWPORT_OVERSCAN_BOTTOM_PX,
+        )
+
     def _screenshots_refresh_viewport(self) -> None:
-        """Materialize visible (+overscan) tiles; drop far widgets; load their thumbs."""
+        """Materialize visible (+overscan) tiles; prune far widgets; load thumbs."""
         if getattr(self, "_screenshots_scroll_active", False):
             return
         grid = getattr(self, "grid_screenshots", None)
         if grid is None:
             return
         if getattr(self, "_library_panel_mode", "") != "screenshots":
-            # Still allow refresh when restoring into an open tab; otherwise skip.
             if not grid.isVisible():
                 return
 
-        # IconMode needs a layout pass before visualRect is trustworthy.
-        try:
-            grid.doItemsLayout()
-        except Exception:
-            pass
+        vp = grid.viewport()
+        vp_rect = vp.rect() if vp is not None else None
+        keep_band = self._screenshots_items_in_band(
+            overscan_top=_SHOT_KEEP_OVERSCAN_TOP_PX,
+            overscan_bottom=_SHOT_KEEP_OVERSCAN_BOTTOM_PX,
+        )
+        area_mat = (
+            vp_rect.adjusted(
+                0, -_SHOT_VIEWPORT_OVERSCAN_TOP_PX, 0, _SHOT_VIEWPORT_OVERSCAN_BOTTOM_PX
+            )
+            if vp_rect is not None
+            else None
+        )
+        model = grid.model()
 
-        visible = self._screenshots_visible_items()
+        exact_vp: list[QListWidgetItem] = []
+        overscan_mat: list[QListWidgetItem] = []
         keep_keys: set[str] = set()
-        for item in visible:
+        for item in keep_band:
             path = str(item.data(Qt.ItemDataRole.UserRole) or "")
             if path:
                 keep_keys.add(self._screenshot_path_key(path))
+            if vp_rect is None or area_mat is None:
+                overscan_mat.append(item)
+                continue
+            rect = grid.visualRect(model.index(grid.row(item), 0))
+            if vp_rect.intersects(rect):
+                exact_vp.append(item)
+            elif area_mat.intersects(rect):
+                overscan_mat.append(item)
+
+        materialize_items = exact_vp + overscan_mat
+        for item in materialize_items:
             self._materialize_screenshot_item(item, load_thumb=False)
 
-        # Dematerialize widgets outside the window (cap live QWidget count).
+        # Dematerialize widgets outside the wider keep band (cap live QWidget count).
         live = getattr(self, "_screenshot_live_paths", None)
         if isinstance(live, set) and live:
             index = getattr(self, "_screenshot_items_by_path", None)
@@ -2879,21 +2965,24 @@ class RenderedLibraryMixin:
                 if item is not None and not item.isSelected():
                     self._dematerialize_screenshot_item(item)
 
-        # Soft cap: if somehow too many live, drop oldest non-visible.
         live = getattr(self, "_screenshot_live_paths", None)
         if isinstance(live, set) and len(live) > _SHOT_MAX_LIVE_WIDGETS:
+            mat_keys = {
+                self._screenshot_path_key(str(it.data(Qt.ItemDataRole.UserRole) or ""))
+                for it in materialize_items
+            }
             index = getattr(self, "_screenshot_items_by_path", {}) or {}
             for key in list(live):
                 if len(live) <= _SHOT_MAX_LIVE_WIDGETS:
                     break
-                if key in keep_keys:
+                if key in mat_keys:
                     continue
                 item = index.get(key)
-                if item is not None:
+                if item is not None and not item.isSelected():
                     self._dematerialize_screenshot_item(item)
 
         self._sync_screenshot_photo_visuals()
-        self._load_thumbs_for_visible_screenshots(visible)
+        self._load_thumbs_for_visible_screenshots(materialize_items)
 
     def _queue_screenshot_thumb_for_item(self, item: QListWidgetItem) -> None:
         if item is None:
@@ -2903,7 +2992,7 @@ class RenderedLibraryMixin:
             return
         existing = str(item.data(_SHOT_THUMB_ROLE) or "")
         if existing and os.path.isfile(existing):
-            self._apply_screenshot_thumb(item, existing)
+            self._apply_screenshot_thumb(item, existing, animate=False)
             return
         cache_dir = getattr(self, "cache_dir", None) or ""
         if not cache_dir:
@@ -2974,7 +3063,9 @@ class RenderedLibraryMixin:
         else:
             self._screenshot_thumb_chunk_scheduled = False
 
-    def _apply_screenshot_thumb_by_path(self, file_path: str, thumb_path: str) -> None:
+    def _apply_screenshot_thumb_by_path(
+        self, file_path: str, thumb_path: str, *, animate: bool = False
+    ) -> None:
         if not file_path or not thumb_path:
             return
         index = getattr(self, "_screenshot_items_by_path", None)
@@ -2984,7 +3075,7 @@ class RenderedLibraryMixin:
         item = index.get(self._screenshot_path_key(file_path))
         if item is not None:
             item.setData(_SHOT_THUMB_ROLE, thumb_path)
-            self._apply_screenshot_thumb(item, thumb_path)
+            self._apply_screenshot_thumb(item, thumb_path, animate=animate)
 
     def _invalidate_screenshot_game_lookup_memo(self) -> None:
         self._screenshot_game_to_app_id = {}
@@ -3039,48 +3130,26 @@ class RenderedLibraryMixin:
         self._screenshot_norm_to_app_id = {}
 
     def _iter_screenshots_filter_rows(self):
-        """Planted grid + still-pending Steam rows (scroll shelf may not plant all)."""
-        seen: set[str] = set()
+        """Iterate every row planted in the Screenshots shelf."""
         grid = getattr(self, "grid_screenshots", None)
-        if grid is not None:
-            for i in range(grid.count()):
-                item = grid.item(i)
-                if item is None:
-                    continue
-                path = str(item.data(Qt.ItemDataRole.UserRole) or "").strip()
-                norm = os.path.normcase(os.path.normpath(path)) if path else ""
-                if norm:
-                    if norm in seen:
-                        continue
-                    seen.add(norm)
-                raw_name = str(item.data(_SHOT_GAME_ROLE) or "").strip() or "Unknown"
-                source = str(item.data(_SHOT_SOURCE_ROLE) or "steempeg")
-                app_id = str(item.data(_SHOT_APP_ID_ROLE) or "").strip()
-                try:
-                    mtime = float(item.data(_SHOT_MTIME_ROLE) or 0.0)
-                except (TypeError, ValueError):
-                    mtime = 0.0
-                yield {
-                    "game_name": raw_name,
-                    "source": source,
-                    "app_id": app_id,
-                    "mtime": mtime,
-                }
-        pending = getattr(self, "_pending_steam_screenshot_rows", None) or []
-        for row in pending:
-            if not isinstance(row, dict):
+        if grid is None:
+            return
+        for i in range(grid.count()):
+            item = grid.item(i)
+            if item is None:
                 continue
-            path = str(row.get("full_path") or row.get("path") or "").strip()
-            norm = os.path.normcase(os.path.normpath(path)) if path else ""
-            if norm:
-                if norm in seen:
-                    continue
-                seen.add(norm)
+            raw_name = str(item.data(_SHOT_GAME_ROLE) or "").strip() or "Unknown"
+            source = str(item.data(_SHOT_SOURCE_ROLE) or "steempeg")
+            app_id = str(item.data(_SHOT_APP_ID_ROLE) or "").strip()
+            try:
+                mtime = float(item.data(_SHOT_MTIME_ROLE) or 0.0)
+            except (TypeError, ValueError):
+                mtime = 0.0
             yield {
-                "game_name": str(row.get("game_name") or "").strip() or "Unknown",
-                "source": str(row.get("source") or "steam").strip() or "steam",
-                "app_id": str(row.get("app_id") or "").strip(),
-                "mtime": float(row.get("mtime") or 0.0) if row.get("mtime") else 0.0,
+                "game_name": raw_name,
+                "source": source,
+                "app_id": app_id,
+                "mtime": mtime,
             }
 
     def _count_screenshots_matching_filters(
@@ -3088,7 +3157,7 @@ class RenderedLibraryMixin:
         games: set[str] | None = None,
         folders: set[str] | None = None,
     ) -> int:
-        """Match count for Apply label — planted + pending, not viewport alone."""
+        """Match count for Apply label across the whole shelf."""
         if games is None:
             games = getattr(self, "_screenshots_filter_games", None)
         if folders is None:
@@ -3111,86 +3180,8 @@ class RenderedLibraryMixin:
             count += 1
         return count
 
-    def _plant_filtered_pending_screenshots(self) -> int:
-        """Scroll mode: pull matching pending Steam rows into the grid on Apply.
-
-        Without this, Cyberpunk → Apply hides every planted non-match and leaves
-        an empty shelf while matching shots sit in ``_pending_steam_screenshot_rows``.
-        """
-        if not self._screenshots_shelf_is_scroll_mode():
-            return 0
-        games = getattr(self, "_screenshots_filter_games", None)
-        folders = getattr(self, "_screenshots_filter_folders", None)
-        if games is None and folders is None:
-            return 0
-        pending = getattr(self, "_pending_steam_screenshot_rows", None)
-        if not isinstance(pending, list) or not pending:
-            return 0
-
-        match: list[dict] = []
-        rest: list[dict] = []
-        for row in pending:
-            if not isinstance(row, dict):
-                continue
-            raw = str(row.get("game_name") or "").strip() or "Unknown"
-            source = str(row.get("source") or "steam")
-            app_id = str(row.get("app_id") or "").strip()
-            game, _aid = self._resolve_screenshot_row_identity(
-                raw, app_id, source=source
-            )
-            label = (game or raw).strip() or "Unknown"
-            hidden = False
-            if games is not None and label not in games and raw not in games:
-                hidden = True
-            if not hidden and folders is not None:
-                src = (source or "steam").strip().lower() or "steam"
-                if src not in folders:
-                    hidden = True
-            (rest if hidden else match).append(row)
-
-        if not match:
-            return 0
-
-        grid = getattr(self, "grid_screenshots", None)
-        visible_match = 0
-        if grid is not None:
-            for i in range(grid.count()):
-                item = grid.item(i)
-                if item is None:
-                    continue
-                raw = str(item.data(_SHOT_GAME_ROLE) or "").strip() or "Unknown"
-                source = str(item.data(_SHOT_SOURCE_ROLE) or "steempeg")
-                app_id = str(item.data(_SHOT_APP_ID_ROLE) or "").strip()
-                game, _aid = self._resolve_screenshot_row_identity(
-                    raw, app_id, source=source
-                )
-                label = (game or raw).strip() or "Unknown"
-                if games is not None and label not in games and raw not in games:
-                    continue
-                if folders is not None:
-                    src = (source or "steempeg").strip().lower() or "steempeg"
-                    if src not in folders:
-                        continue
-                visible_match += 1
-
-        need = max(0, _SHOT_STEAM_SEED - visible_match)
-        if need <= 0:
-            # Still prioritize matches for later scroll extends.
-            self._pending_steam_screenshot_rows = match + rest
-            return 0
-
-        chunk = match[:need]
-        self._pending_steam_screenshot_rows = match[need:] + rest
-        self._paint_screenshot_rows(chunk, rebuild_index=False)
-        return len(chunk)
-
     def _collect_screenshot_games_catalog(self) -> dict[str, dict]:
-        """Canonical game → {app_id, count, max_mtime}.
-
-        Prefer full session catalog when present. Otherwise build from the
-        planted grid **plus** pending Steam rows so scroll-shelf filters do
-        not report Cyberpunk → Apply (0) before those cards are planted.
-        """
+        """Canonical game → {app_id, count, max_mtime}."""
         cached = getattr(self, "_screenshots_games_catalog", None)
         # Session catalog is complete; pending is only a plant queue from it.
         if isinstance(cached, dict) and cached:
@@ -3423,8 +3414,6 @@ class RenderedLibraryMixin:
 
         No network on the UI thread — Steam API backfill runs async after scan.
         """
-        from steempeg.core import games as games_mod
-
         aid = str(app_id or "").strip()
         if not aid:
             return "Unknown"
@@ -3433,9 +3422,9 @@ class RenderedLibraryMixin:
             cache = {}
             self.game_names_cache = cache
         name = cache.get(aid)
-        if name and not games_mod.is_unresolved_game_name(name, aid):
+        if name and not _games_mod.is_unresolved_game_name(name, aid):
             return str(name).strip()
-        local = games_mod.find_local_steam_game_name(aid)
+        local = _games_mod.find_local_steam_game_name(aid)
         if local:
             cache[aid] = local
             # Persist later with scan/backfill finish — avoid write storms while painting.
@@ -3462,13 +3451,11 @@ class RenderedLibraryMixin:
                 return cache_icon
 
         try:
-            from steempeg.core import games as games_mod
-
-            if cache_dir and games_mod.download_icon(aid, cache_dir, allow_network=False):
+            if cache_dir and _games_mod.download_icon(aid, cache_dir, allow_network=False):
                 icon_path = game_icon_cache_path(cache_dir, aid)
                 memo[aid] = icon_path
                 return icon_path
-            local = games_mod.find_local_steam_icon(aid)
+            local = _games_mod.find_local_steam_icon(aid)
         except Exception:
             local = None
         if local and os.path.isfile(local):
@@ -3479,53 +3466,50 @@ class RenderedLibraryMixin:
         return ""
 
     def _is_screenshot_placeholder_name(self, name: str, app_id: str = "") -> bool:
-        from steempeg.core import games as games_mod
-
         text = str(name or "").strip()
         if text.casefold() in _GENERIC_SCREENSHOT_GAMES:
             return True
-        return games_mod.is_unresolved_game_name(name, app_id)
+        return _games_mod.is_unresolved_game_name(name, app_id)
 
     def _collect_steempeg_screenshot_rows(self, folder: str) -> list[dict]:
         rows: list[dict] = []
         if not folder or not os.path.isdir(folder):
             return rows
         try:
-            names = os.listdir(folder)
+            with os.scandir(folder) as it:
+                for entry in it:
+                    name = entry.name
+                    ext = os.path.splitext(name)[1].lower()
+                    if ext not in _SCREENSHOT_EXTS:
+                        continue
+                    try:
+                        if not entry.is_file():
+                            continue
+                        mtime = float(entry.stat().st_mtime)
+                    except OSError:
+                        continue
+                    path = entry.path
+                    game = _parse_screenshot_game_name(path)
+                    game, app_id = self._enrich_steempeg_screenshot_identity(
+                        path, game, "", source="steempeg"
+                    )
+                    rows.append(
+                        {
+                            "full_path": os.path.normpath(path),
+                            "mtime": mtime,
+                            "game_name": game,
+                            "source": "steempeg",
+                            "app_id": app_id,
+                        }
+                    )
         except OSError as exc:
             logging.warning("Screenshots scan failed for %s: %s", folder, exc)
-            return rows
-        for name in names:
-            path = os.path.join(folder, name)
-            if not os.path.isfile(path):
-                continue
-            ext = os.path.splitext(name)[1].lower()
-            if ext not in _SCREENSHOT_EXTS:
-                continue
-            try:
-                mtime = os.path.getmtime(path)
-            except OSError:
-                mtime = 0.0
-            game = _parse_screenshot_game_name(path)
-            game, app_id = self._enrich_steempeg_screenshot_identity(
-                path, game, "", source="steempeg"
-            )
-            rows.append(
-                {
-                    "full_path": os.path.normpath(path),
-                    "mtime": float(mtime),
-                    "game_name": game,
-                    "source": "steempeg",
-                    "app_id": app_id,
-                }
-            )
         return rows
 
     def _sync_screenshot_photo_visuals(self) -> None:
         grid = getattr(self, "grid_screenshots", None)
         if grid is None:
             return
-        selected = grid.selectedItems()
         opened_norm = os.path.normpath(getattr(self, "_last_opened_screenshot_path", "") or "")
         # Only live (materialized) tiles — placeholders have no widget.
         live = getattr(self, "_screenshot_live_paths", None)
@@ -3540,7 +3524,7 @@ class RenderedLibraryMixin:
             photo = grid.itemWidget(item)
             if not isinstance(photo, ScreenshotPhoto):
                 continue
-            photo.set_selected(item in selected)
+            photo.set_selected(item.isSelected())
             path = item.data(Qt.ItemDataRole.UserRole) or ""
             photo.set_opened(bool(path) and os.path.normpath(str(path)) == opened_norm)
 
@@ -4101,6 +4085,10 @@ class RenderedLibraryMixin:
         self._screenshots_games_catalog = None
         self._screenshots_session_painted = False
         self._screenshots_prefetch_payload = None
+        self._screenshots_cache_empty = False
+        self._screenshots_known_count = 0
+        self._screenshots_unhidden_indices = None
+        self._screenshots_filters_were_active = False
         self.grid_screenshots.clear()
         table = getattr(self, "table_screenshots", None)
         if table is not None:
@@ -4151,8 +4139,11 @@ class RenderedLibraryMixin:
 
         # Grid mode: skip table inserts during bulk plant (huge hitch on 8k).
         sync_table = getattr(self, "_screenshots_view_mode", "grid") == "list"
+        cell_size = self._screenshots_cell_qsize()
+        self._screenshots_unhidden_indices = None
 
         grid.setUpdatesEnabled(False)
+        grid.blockSignals(True)
         try:
             for row in rows:
                 path = str(row.get("full_path") or "")
@@ -4166,20 +4157,29 @@ class RenderedLibraryMixin:
                     mtime = float(row.get("mtime") or 0.0)
                 except (TypeError, ValueError):
                     mtime = 0.0
-                game = str(row.get("game_name") or "") or _parse_screenshot_game_name(path)
                 source = str(row.get("source") or "steempeg")
+                raw_game = str(row.get("game_name") or "").strip()
                 app_id = str(row.get("app_id") or "")
-                game, app_id = self._enrich_steempeg_screenshot_identity(
-                    path, game, app_id, source=source
-                )
+                if (
+                    source.strip().lower() == "steam"
+                    and raw_game
+                    and not self._is_screenshot_placeholder_name(raw_game, app_id)
+                ):
+                    game = raw_game
+                else:
+                    game = raw_game or _parse_screenshot_game_name(path)
+                    game, app_id = self._enrich_steempeg_screenshot_identity(
+                        path, game, app_id, source=source
+                    )
                 item = self._make_screenshot_item(
-                    path, mtime, game, source=source, app_id=app_id
+                    path, mtime, game, source=source, app_id=app_id, cell_size=cell_size
                 )
                 grid.addItem(item)
                 index[key] = item
                 if sync_table:
                     self._append_screenshots_table_row_from_grid_item(item)
         finally:
+            grid.blockSignals(False)
             grid.setUpdatesEnabled(True)
         if rebuild_index:
             self._rebuild_screenshot_path_index()
@@ -4192,10 +4192,6 @@ class RenderedLibraryMixin:
             worker.requestInterruption()
             worker.wait(2000)
         self._steam_screenshots_worker = None
-        self._pending_steam_screenshot_rows = []
-        self._steam_screenshot_chunk_scheduled = False
-        self._screenshots_steam_seeded = False
-        self._steam_screenshots_finish_pending = None
 
     def _start_steam_screenshots_scan(self) -> None:
         self._stop_steam_screenshots_scan()
@@ -4242,168 +4238,19 @@ class RenderedLibraryMixin:
             )
         return rows
 
-    def _screenshots_shelf_is_scroll_mode(self) -> bool:
-        """True = plant as you scroll (default); False = full v50 background drip."""
-        try:
-            from steempeg.ui.settings_prefs import (
-                SHOTS_SHELF_SCROLL,
-                load_screenshots_shelf_load,
-            )
-
-            settings = {}
-            if hasattr(self, "load_user_settings"):
-                settings = self.load_user_settings() or {}
-            return load_screenshots_shelf_load(settings) == SHOTS_SHELF_SCROLL
-        except Exception:
-            return True
-
-    def _steam_screenshot_grid_count(self) -> int:
-        grid = getattr(self, "grid_screenshots", None)
-        return int(grid.count()) if grid is not None else 0
-
     def _on_steam_screenshots_batch(self, entries: list) -> None:
         if not isinstance(entries, list) or not entries:
             return
         rows = self._steam_entries_to_rows(entries)
-        pending = getattr(self, "_pending_steam_screenshot_rows", None)
-        if not isinstance(pending, list):
-            pending = []
-            self._pending_steam_screenshot_rows = pending
-        pending.extend(rows)
-        if self._screenshots_shelf_is_scroll_mode():
-            self._maybe_seed_steam_screenshot_placeholders()
-        elif not getattr(self, "_steam_screenshot_chunk_scheduled", False):
-            self._steam_screenshot_chunk_scheduled = True
-            QTimer.singleShot(_SHOT_STEAM_DRAIN_GAP_MS, self._flush_steam_screenshot_chunk)
-
-    def _maybe_seed_steam_screenshot_placeholders(self) -> None:
-        """Scroll mode: first-screen seed only."""
-        pending = getattr(self, "_pending_steam_screenshot_rows", None) or []
-        if not pending:
-            return
-        if getattr(self, "_steam_screenshot_chunk_scheduled", False):
-            return
-        if self._steam_screenshot_grid_count() >= _SHOT_STEAM_SEED:
-            return
-        self._steam_screenshot_chunk_scheduled = True
-        QTimer.singleShot(0, self._flush_steam_screenshot_chunk)
-
-    def _maybe_extend_steam_screenshot_placeholders(self) -> None:
-        """Scroll mode: append one chunk when near the end of the planted shelf.
-
-        When everything still fits in the viewport (no scrollbar yet), keep
-        planting — otherwise a first open with nowhere to scroll stays stuck
-        after the seed chunk until the user hits Refresh.
-        """
-        if not self._screenshots_shelf_is_scroll_mode():
-            return
-        pending = getattr(self, "_pending_steam_screenshot_rows", None) or []
-        if not pending:
-            return
-        if getattr(self, "_steam_screenshot_chunk_scheduled", False):
-            return
-        grid = getattr(self, "grid_screenshots", None)
-        if grid is None:
-            return
-        bar = grid.verticalScrollBar()
-        if bar is not None and int(bar.maximum()) > 0:
-            near_end = int(bar.value()) >= max(
-                0, int(bar.maximum()) - _SHOT_STEAM_NEAR_END_PX
-            )
-        else:
-            near_end = True
-        if not near_end:
-            return
-        self._steam_screenshot_chunk_scheduled = True
-        QTimer.singleShot(0, self._flush_steam_screenshot_chunk)
-
-    def _flush_steam_screenshot_chunk(self) -> None:
-        """Plant light placeholders — scroll mode: one chunk; full mode: quiet drip."""
-        pending = getattr(self, "_pending_steam_screenshot_rows", None) or []
-        if not pending:
-            self._steam_screenshot_chunk_scheduled = False
-            if getattr(self, "_steam_screenshots_worker", None) is None:
-                QTimer.singleShot(0, lambda: self._finish_steam_screenshots_merge(0))
-            return
-
-        scroll_mode = self._screenshots_shelf_is_scroll_mode()
-        on_shots = str(getattr(self, "_library_panel_mode", "") or "") == "screenshots"
-        seeded = bool(getattr(self, "_screenshots_steam_seeded", False))
-
-        if scroll_mode:
-            if not seeded:
-                already = self._steam_screenshot_grid_count()
-                n = max(0, min(_SHOT_STEAM_SEED, _SHOT_STEAM_SEED - already))
-                if n <= 0:
-                    self._screenshots_steam_seeded = True
-                    self._steam_screenshot_chunk_scheduled = False
-                    return
-            else:
-                n = _SHOT_STEAM_EXTEND
-        else:
-            n = _SHOT_STEAM_DRAIN_CHUNK
-
-        chunk = pending[:n]
-        del pending[:n]
-        self._pending_steam_screenshot_rows = pending
-        self._screenshots_steam_seeded = True
-        self._paint_screenshot_rows(chunk, rebuild_index=False)
-
-        # known_count already shows the real total — don't thrash the label every batch.
-        tick = int(getattr(self, "_steam_placeholder_paint_ticks", 0) or 0) + 1
-        self._steam_placeholder_paint_ticks = tick
-        if tick == 1 or not pending or tick % 4 == 0:
-            if hasattr(self, "_update_library_count_label"):
-                self._update_library_count_label()
-
-        if not getattr(self, "_screenshots_viewport_primed", False) and on_shots:
-            self._screenshots_viewport_primed = True
-            self._schedule_screenshots_viewport_refresh(0)
-
-        if scroll_mode:
-            self._steam_screenshot_chunk_scheduled = False
-            if not pending:
-                self._apply_screenshots_filters(refresh_viewport=False)
-                if hasattr(self, "_update_library_count_label"):
-                    self._update_library_count_label()
-                finish_n = getattr(self, "_steam_screenshots_finish_pending", None)
-                if finish_n is not None:
-                    self._steam_screenshots_finish_pending = None
-                    QTimer.singleShot(
-                        0, lambda n=int(finish_n): self._finish_steam_screenshots_merge(n)
-                    )
-                elif getattr(self, "_steam_screenshots_worker", None) is None:
-                    QTimer.singleShot(0, lambda: self._finish_steam_screenshots_merge(0))
-                return
-            # Seed filled the viewport with no scrollbar — keep planting.
-            QTimer.singleShot(0, self._maybe_extend_steam_screenshot_placeholders)
-            return
-
-        # Full (v50) mode: keep dripping quietly until done.
-        if pending:
-            if getattr(self, "_screenshots_scroll_active", False):
-                gap = _SHOT_STEAM_DRAIN_GAP_SCROLL_MS
-            elif on_shots:
-                gap = _SHOT_STEAM_DRAIN_GAP_ON_TAB_MS
-            else:
-                gap = _SHOT_STEAM_DRAIN_GAP_MS
-            QTimer.singleShot(gap, self._flush_steam_screenshot_chunk)
-            return
-
-        self._steam_screenshot_chunk_scheduled = False
-        self._apply_screenshots_filters(refresh_viewport=False)
+        self._paint_screenshot_rows(rows, rebuild_index=False)
+        self._screenshots_session_painted = True
         if hasattr(self, "_update_library_count_label"):
             self._update_library_count_label()
-        finish_n = getattr(self, "_steam_screenshots_finish_pending", None)
-        if finish_n is not None:
-            self._steam_screenshots_finish_pending = None
-            QTimer.singleShot(
-                0, lambda n=int(finish_n): self._finish_steam_screenshots_merge(n)
-            )
-        elif getattr(self, "_steam_screenshots_worker", None) is None:
-            QTimer.singleShot(0, lambda: self._finish_steam_screenshots_merge(0))
-        elif on_shots:
-            self._schedule_screenshots_viewport_refresh(50)
+        on_shots = str(getattr(self, "_library_panel_mode", "") or "") == "screenshots"
+        if on_shots and not getattr(self, "_screenshots_viewport_primed", False):
+            self._screenshots_viewport_primed = True
+            self._schedule_screenshots_viewport_refresh(0)
+            self._schedule_screenshots_grid_reflow(0)
 
     def _on_steam_screenshots_scan_failed(self, message: str) -> None:
         logging.warning("Steam screenshots scan failed: %s", message)
@@ -4438,30 +4285,21 @@ class RenderedLibraryMixin:
             except Exception:
                 logging.debug("Steam screenshot name merge failed", exc_info=True)
         self._steam_screenshots_worker = None
-        # Persist once pending placeholders are drained (scroll may hold them).
-        pending = getattr(self, "_pending_steam_screenshot_rows", None) or []
-        if pending or getattr(self, "_steam_screenshot_chunk_scheduled", False):
-            self._steam_screenshots_finish_pending = int(total or 0)
-            return
-        QTimer.singleShot(50, lambda n=int(total or 0): self._finish_steam_screenshots_merge(n))
+        QTimer.singleShot(0, lambda n=int(total or 0): self._finish_steam_screenshots_merge(n))
 
     def _finish_steam_screenshots_merge(self, steam_total: int) -> None:
-        if getattr(self, "_steam_screenshot_chunk_scheduled", False) or (
-            getattr(self, "_pending_steam_screenshot_rows", None) or []
-        ):
-            # Wait for scroll-driven flush — do not poll every 50ms.
-            self._steam_screenshots_finish_pending = int(steam_total or 0)
-            return
         if getattr(self, "_steam_screenshots_finish_busy", False):
             return
         self._steam_screenshots_finish_busy = True
-        self._steam_screenshots_finish_pending = None
         try:
             self._rebuild_screenshot_path_index()
             self._backfill_steempeg_screenshot_identities()
+            self._apply_screenshots_filters(refresh_viewport=False)
             folder = self._screenshots_folder_path()
             self._screenshots_scanned_folder = folder
+            self._screenshots_session_painted = True
             snapshot = self._collect_screenshot_grid_snapshot()
+            self._screenshots_known_count = len(snapshot)
             self._persist_screenshots_library_snapshot(folder, snapshot)
             steem_n = sum(
                 1
@@ -4469,6 +4307,13 @@ class RenderedLibraryMixin:
                 if str(row.get("source") or "").lower() != "steam"
             )
             steam_n = len(snapshot) - steem_n
+            grid = getattr(self, "grid_screenshots", None)
+            if grid is not None:
+                from steempeg.ui.library.library_styles import (
+                    sync_screenshots_vertical_scrollbar,
+                )
+
+                sync_screenshots_vertical_scrollbar(grid)
             if hasattr(self, "_update_library_count_label"):
                 self._update_library_count_label()
             logging.info(
@@ -4478,8 +4323,8 @@ class RenderedLibraryMixin:
                 steam_n,
                 steam_total,
             )
-            self._schedule_screenshots_viewport_refresh(50)
-            self._schedule_screenshots_grid_reflow(50)
+            self._schedule_screenshots_viewport_refresh(0)
+            self._schedule_screenshots_grid_reflow(0)
             self._schedule_screenshot_game_name_backfill()
             if self._screenshots_global_sort_index() != 0:
                 self.apply_screenshots_sorting()
@@ -4521,6 +4366,7 @@ class RenderedLibraryMixin:
         *,
         source: str = "steempeg",
         app_id: str = "",
+        cell_size: QSize | None = None,
     ) -> QListWidgetItem:
         item = QListWidgetItem()
         item.setData(Qt.ItemDataRole.UserRole, path)
@@ -4529,17 +4375,19 @@ class RenderedLibraryMixin:
         item.setData(_SHOT_SOURCE_ROLE, (source or "steempeg").strip().lower() or "steempeg")
         item.setData(_SHOT_APP_ID_ROLE, str(app_id or ""))
         item.setToolTip(path)
-        item.setSizeHint(self._screenshots_cell_qsize())
+        item.setSizeHint(cell_size if cell_size is not None else self._screenshots_cell_qsize())
         return item
 
-    def _apply_screenshot_thumb(self, item: QListWidgetItem, thumb_path: str) -> None:
+    def _apply_screenshot_thumb(
+        self, item: QListWidgetItem, thumb_path: str, *, animate: bool = False
+    ) -> None:
         if not item or not thumb_path:
             return
         item.setData(_SHOT_THUMB_ROLE, thumb_path)
         grid = getattr(self, "grid_screenshots", None)
         photo = grid.itemWidget(item) if grid is not None else None
         if isinstance(photo, ScreenshotPhoto):
-            photo.set_thumbnail(thumb_path)
+            photo.set_thumbnail(thumb_path, animate=animate)
             return
         # Placeholder still — thumb waits until the tile is materialized.
 
@@ -4616,7 +4464,7 @@ class RenderedLibraryMixin:
                 if item is not None:
                     item.setData(_SHOT_THUMB_ROLE, thumb_path)
             return
-        self._apply_screenshot_thumb_by_path(file_path, thumb_path)
+        self._apply_screenshot_thumb_by_path(file_path, thumb_path, animate=True)
 
     def _on_screenshot_thumb_backfill_finished(self) -> None:
         self._screenshot_thumb_worker = None
@@ -4635,59 +4483,12 @@ class RenderedLibraryMixin:
             worker.wait(1500)
         self._screenshots_prefetch_worker = None
 
-    def reset_screenshots_shelf_for_load_mode(self) -> None:
-        """Clear planted Screenshots shelf and restart under the current load setting.
-
-        Called after Settings Save when Library shelf mode changes — otherwise
-        ``_screenshots_session_painted`` keeps the old technology stuck.
-        """
-        self._ensure_screenshots_widgets()
-        self._stop_steam_screenshots_scan()
-        self._stop_screenshot_thumb_backfill()
-        self._stop_screenshot_game_name_backfill()
-        self._stop_screenshots_cache_prefetch()
-        self._pending_steam_screenshot_rows = []
-        self._steam_screenshot_chunk_scheduled = False
-        self._pending_cached_screenshot_thumbs = []
-        self._screenshot_thumb_chunk_scheduled = False
-        self._screenshot_live_paths = set()
-        self._screenshots_viewport_primed = False
-        self._screenshots_session_painted = False
-        self._screenshots_prefetch_payload = None
-        self._screenshots_known_count = 0
-        self._screenshots_steam_seeded = False
-        self._steam_placeholder_paint_ticks = 0
-        self._screenshots_scanned_folder = None
-        self._steam_screenshots_finish_pending = None
-        grid = getattr(self, "grid_screenshots", None)
-        if grid is not None:
-            grid.clear()
-        table = getattr(self, "table_screenshots", None)
-        if table is not None:
-            table.setRowCount(0)
-        self._screenshot_items_by_path = {}
-        self._screenshot_seen_paths = set()
-        self._screenshots_last_reflow_w = None
-        if hasattr(self, "_update_library_count_label"):
-            self._update_library_count_label()
-        logging.info(
-            "Screenshots shelf reset for load mode=%s — rescanning folders",
-            "scroll" if self._screenshots_shelf_is_scroll_mode() else "full",
-        )
-        # Mode change must walk Steempeg + Steam folders. Session JSON alone
-        # leaves an empty shelf when the cache is missing/stale (looks like
-        # "not searching at all" after switching to Full / like v50).
-        self.refresh_screenshots_library(force=True)
-
     def _begin_screenshots_session_restore_async(self) -> bool:
-        """Parse screenshots JSON off-UI; shelf paint depends on shelf-load setting."""
+        """Parse screenshots JSON off-UI; shelf plants only when Screenshots opens."""
         if getattr(self, "_screenshots_session_painted", False):
             return True
         if getattr(self, "_screenshots_prefetch_payload", None) is not None:
-            if self._screenshots_shelf_is_scroll_mode():
-                if str(getattr(self, "_library_panel_mode", "") or "") == "screenshots":
-                    QTimer.singleShot(0, self._apply_screenshots_session_payload)
-            else:
+            if str(getattr(self, "_library_panel_mode", "") or "") == "screenshots":
                 QTimer.singleShot(0, self._apply_screenshots_session_payload)
             return True
         worker = getattr(self, "_screenshots_prefetch_worker", None)
@@ -4709,18 +4510,20 @@ class RenderedLibraryMixin:
         worker.finished_ok.connect(self._on_screenshots_cache_prefetch_ok)
         worker.failed.connect(self._on_screenshots_cache_prefetch_failed)
         worker.start()
-        logging.info("Screenshots: JSON off-UI (shelf mode=%s)", 
-            "scroll" if self._screenshots_shelf_is_scroll_mode() else "full")
+        logging.info("Screenshots: JSON off-UI (lazy-on-tab-open full shelf)")
         return True
 
     def _on_screenshots_cache_prefetch_ok(self, payload) -> None:
         self._screenshots_prefetch_worker = None
+        on_shots = str(getattr(self, "_library_panel_mode", "") or "") == "screenshots"
         if not isinstance(payload, dict):
-            self.refresh_screenshots_library(force=True)
+            self._screenshots_cache_empty = True
+            self._screenshots_prefetch_payload = None
+            if on_shots:
+                self.refresh_screenshots_library(force=True)
             return
         steempeg_n = len(payload.get("steempeg_rows") or [])
         steam_n = len(payload.get("steam_rows") or [])
-        self._screenshots_prefetch_payload = payload
         catalog = payload.get("games_catalog")
         if isinstance(catalog, dict) and catalog:
             self._screenshots_games_catalog = catalog
@@ -4734,38 +4537,46 @@ class RenderedLibraryMixin:
             except Exception:
                 pass
         if steempeg_n <= 0 and steam_n <= 0:
-            logging.info("Screenshots: empty session cache — scanning folders")
-            self.refresh_screenshots_library(force=True)
+            self._screenshots_cache_empty = True
+            self._screenshots_prefetch_payload = None
+            if on_shots:
+                logging.info("Screenshots: empty session cache — scanning folders")
+                self.refresh_screenshots_library(force=True)
             return
-        # Scroll mode: wait for Screenshots tab. Full mode: quiet drip after settle (v50).
-        if self._screenshots_shelf_is_scroll_mode():
-            if str(getattr(self, "_library_panel_mode", "") or "") == "screenshots":
-                QTimer.singleShot(0, self._apply_screenshots_session_payload)
-        else:
-            QTimer.singleShot(300, self._apply_screenshots_session_payload)
+        self._screenshots_cache_empty = False
+        self._screenshots_prefetch_payload = payload
+        if on_shots:
+            QTimer.singleShot(0, self._apply_screenshots_session_payload)
 
     def _ensure_screenshots_shelf_for_tab(self) -> None:
-        """Screenshots tab opened: seed or finish viewport; thumbs stay scroll-lazy."""
+        """Screenshots tab opened: plant full shelf once, load visible thumbs lazily."""
         if getattr(self, "_screenshots_session_painted", False):
             self._screenshots_viewport_primed = False
             self._schedule_screenshots_viewport_refresh(0)
-            if self._screenshots_shelf_is_scroll_mode():
-                self._maybe_extend_steam_screenshot_placeholders()
+            self._schedule_screenshots_grid_reflow(0)
             return
         if getattr(self, "_screenshots_prefetch_payload", None) is not None:
             self._apply_screenshots_session_payload()
+            return
+        worker = getattr(self, "_screenshots_prefetch_worker", None)
+        if worker is not None and worker.isRunning():
+            return
+        if getattr(self, "_screenshots_cache_empty", False):
+            self._screenshots_cache_empty = False
+            self.refresh_screenshots_library(force=True)
             return
         self._begin_screenshots_session_restore_async()
 
     def _on_screenshots_cache_prefetch_failed(self, message: str) -> None:
         self._screenshots_prefetch_worker = None
-        logging.warning(
-            "Screenshots session prefetch failed: %s — scanning folders", message
-        )
-        self.refresh_screenshots_library(force=True)
+        self._screenshots_cache_empty = True
+        self._screenshots_prefetch_payload = None
+        logging.warning("Screenshots session prefetch failed: %s", message)
+        if str(getattr(self, "_library_panel_mode", "") or "") == "screenshots":
+            self.refresh_screenshots_library(force=True)
 
     def _apply_screenshots_session_payload(self) -> bool:
-        """UI-thread paint from off-UI prefetch payload (placeholders only)."""
+        """UI-thread paint from off-UI prefetch payload (all placeholders at once)."""
         if getattr(self, "_screenshots_session_painted", False):
             return True
         payload = getattr(self, "_screenshots_prefetch_payload", None)
@@ -4775,8 +4586,10 @@ class RenderedLibraryMixin:
         steam_rows = list(payload.get("steam_rows") or [])
         self._screenshots_prefetch_payload = None
         if not steempeg_rows and not steam_rows:
-            logging.info("Screenshots: empty payload — scanning folders")
-            self.refresh_screenshots_library(force=True)
+            self._screenshots_cache_empty = True
+            if str(getattr(self, "_library_panel_mode", "") or "") == "screenshots":
+                logging.info("Screenshots: empty payload — scanning folders")
+                self.refresh_screenshots_library(force=True)
             return True
 
         folder = self._screenshots_folder_path()
@@ -4788,6 +4601,9 @@ class RenderedLibraryMixin:
         self._screenshot_thumb_chunk_scheduled = False
         self._screenshot_live_paths = set()
         self._screenshots_viewport_primed = False
+        self._screenshots_cache_empty = False
+        self._screenshots_unhidden_indices = None
+        self._screenshots_filters_were_active = False
         self.grid_screenshots.clear()
         table = getattr(self, "table_screenshots", None)
         if table is not None:
@@ -4798,10 +4614,9 @@ class RenderedLibraryMixin:
         catalog = payload.get("games_catalog")
         if isinstance(catalog, dict) and catalog:
             self._screenshots_games_catalog = catalog
-        self._screenshots_known_count = len(steempeg_rows) + len(steam_rows)
-        # Steempeg first (usually small); Steam drip so 8k never blocks one tick.
-        if steempeg_rows:
-            self._paint_screenshot_rows(steempeg_rows, rebuild_index=True)
+        all_rows = steempeg_rows + steam_rows
+        self._screenshots_known_count = len(all_rows)
+        self._paint_screenshot_rows(all_rows, rebuild_index=False)
 
         self._screenshots_scanned_folder = folder if steam_rows else None
         if not hasattr(self, "_sort_applied_by_panel"):
@@ -4810,51 +4625,31 @@ class RenderedLibraryMixin:
             self._sort_applied_by_panel["screenshots"] = (
                 self._screenshots_global_sort_index()
             )
+        self._screenshots_session_painted = True
         if self._screenshots_global_sort_index() != 0:
             self.apply_screenshots_sorting()
-        self._apply_screenshots_filters(refresh_viewport=False)
+        else:
+            self._apply_screenshots_filters(refresh_viewport=False)
+        from steempeg.ui.library.library_styles import (
+            sync_screenshots_vertical_scrollbar,
+        )
+
+        sync_screenshots_vertical_scrollbar(self.grid_screenshots)
         self._update_library_count_label()
         logging.info(
-            "Skip: painted %d Steempeg screenshots from off-UI snapshot"
-            " (%d Steam queued)",
+            "Screenshots: planted %d total from snapshot (steempeg=%d steam=%d)",
+            len(all_rows),
             len(steempeg_rows),
             len(steam_rows),
         )
         on_shots = str(getattr(self, "_library_panel_mode", "") or "") == "screenshots"
-        if steempeg_rows and on_shots:
+        if on_shots:
             self._screenshots_viewport_primed = True
             self._schedule_screenshots_viewport_refresh(0)
             self._schedule_screenshots_grid_reflow(0)
         else:
             self._screenshots_viewport_primed = False
-        self._screenshots_session_painted = True
-        if steam_rows:
-            scroll_mode = self._screenshots_shelf_is_scroll_mode()
-            if scroll_mode:
-                already = len(steempeg_rows)
-                need = max(0, _SHOT_STEAM_SEED - already)
-                seed = steam_rows[:need]
-                self._pending_steam_screenshot_rows = list(steam_rows[need:])
-                self._steam_screenshot_chunk_scheduled = False
-                self._screenshots_steam_seeded = bool(seed) or already >= _SHOT_STEAM_SEED
-                if seed:
-                    self._paint_screenshot_rows(seed, rebuild_index=False)
-                if on_shots and not getattr(self, "_screenshots_viewport_primed", False):
-                    self._screenshots_viewport_primed = True
-                    self._schedule_screenshots_viewport_refresh(0)
-                    self._schedule_screenshots_grid_reflow(0)
-                if not self._pending_steam_screenshot_rows:
-                    QTimer.singleShot(0, lambda: self._finish_steam_screenshots_merge(0))
-                    QTimer.singleShot(200, self._schedule_screenshot_game_name_backfill)
-                else:
-                    QTimer.singleShot(0, self._maybe_extend_steam_screenshot_placeholders)
-            else:
-                # Full (v50): queue all Steam rows; chunked placeholder append.
-                self._pending_steam_screenshot_rows = list(steam_rows)
-                self._steam_screenshot_chunk_scheduled = True
-                self._screenshots_steam_seeded = True
-                QTimer.singleShot(100, self._flush_steam_screenshot_chunk)
-        elif steempeg_rows:
+        if steempeg_rows or steam_rows:
             QTimer.singleShot(200, self._schedule_screenshot_game_name_backfill)
         return True
 
@@ -5088,6 +4883,7 @@ class RenderedLibraryMixin:
         self._screenshot_seen_paths = set(
             (getattr(self, "_screenshot_items_by_path", None) or {}).keys()
         )
+        self._screenshots_unhidden_indices = None
         if not hasattr(self, "_sort_applied_by_panel"):
             self._sort_applied_by_panel = {}
         self._sort_applied_by_panel["screenshots"] = idx
@@ -5153,19 +4949,39 @@ class RenderedLibraryMixin:
         if grid is None:
             return
         self._remap_screenshots_filter_game_names()
-        # Scroll shelf: plant matching pending rows before hide-pass so Apply
-        # for a late game (e.g. Cyberpunk) is not an empty grid.
-        try:
-            self._plant_filtered_pending_screenshots()
-        except Exception:
-            logging.debug("filtered pending screenshot plant skipped", exc_info=True)
-        for i in range(grid.count()):
-            item = grid.item(i)
-            if item is None:
-                continue
-            game = str(item.data(_SHOT_GAME_ROLE) or "").strip() or "Unknown"
-            source = str(item.data(_SHOT_SOURCE_ROLE) or "steempeg")
-            item.setHidden(self._row_hidden_by_screenshots_filters(game, source))
+        games = getattr(self, "_screenshots_filter_games", None)
+        folders = getattr(self, "_screenshots_filter_folders", None)
+        if games is None and folders is None:
+            if getattr(self, "_screenshots_filters_were_active", False):
+                grid.setUpdatesEnabled(False)
+                try:
+                    for i in range(grid.count()):
+                        item = grid.item(i)
+                        if item is not None and item.isHidden():
+                            item.setHidden(False)
+                finally:
+                    grid.setUpdatesEnabled(True)
+                self._screenshots_filters_were_active = False
+            self._screenshots_unhidden_indices = None
+        else:
+            unhidden: list[int] = []
+            grid.setUpdatesEnabled(False)
+            try:
+                for i in range(grid.count()):
+                    item = grid.item(i)
+                    if item is None:
+                        continue
+                    game = str(item.data(_SHOT_GAME_ROLE) or "").strip() or "Unknown"
+                    source = str(item.data(_SHOT_SOURCE_ROLE) or "steempeg")
+                    hidden = self._row_hidden_by_screenshots_filters(game, source)
+                    if item.isHidden() != hidden:
+                        item.setHidden(hidden)
+                    if not hidden:
+                        unhidden.append(i)
+            finally:
+                grid.setUpdatesEnabled(True)
+            self._screenshots_unhidden_indices = unhidden
+            self._screenshots_filters_were_active = True
         self._sync_screenshots_table_hidden_from_grid()
         self._update_library_count_label()
         if refresh_viewport:
@@ -6085,30 +5901,36 @@ class RenderedLibraryMixin:
                 _set(known if known > 0 else 0, "Shots")
                 return
             n = grid.count()
-            # Prefetch already knows the real total — show it while placeholders land.
-            if known > n:
+            # Prefetch already knows the real total before the tab opens and paints.
+            if known > n and not getattr(self, "_screenshots_session_painted", False):
                 _set(known, "Shots")
                 return
-            visible = sum(
-                1
-                for i in range(n)
-                if (item := grid.item(i)) is not None and not item.isHidden()
-            )
-            steam_busy = bool(
-                getattr(self, "_steam_screenshot_chunk_scheduled", False)
-                or (getattr(self, "_pending_steam_screenshot_rows", None) or [])
-            )
+            unhidden = getattr(self, "_screenshots_unhidden_indices", None)
+            if isinstance(unhidden, list):
+                visible = len(unhidden)
+            elif (
+                getattr(self, "_screenshots_filter_games", None) is None
+                and getattr(self, "_screenshots_filter_folders", None) is None
+            ):
+                visible = n
+            else:
+                visible = sum(
+                    1
+                    for i in range(n)
+                    if (item := grid.item(i)) is not None and not item.isHidden()
+                )
+            steam_busy = False
             worker = getattr(self, "_steam_screenshots_worker", None)
             if worker is not None:
                 try:
-                    steam_busy = steam_busy or worker.isRunning()
+                    steam_busy = worker.isRunning()
                 except RuntimeError:
                     pass
-            # Growing count during Steam merge; ellipsis only before first card lands.
-            if steam_busy and visible <= 0 and known <= 0:
+            # Ellipsis only before first card lands; honor 0 visible when filtered.
+            if steam_busy and n == 0 and known <= 0:
                 _set("…", "Shots")
             else:
-                _set(visible if visible > 0 else known, "Shots")
+                _set(visible if n > 0 else known, "Shots")
             return
 
         if not hasattr(self.ui, "table_clips"):
