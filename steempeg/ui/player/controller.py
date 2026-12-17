@@ -6236,12 +6236,18 @@ class PlayerMixin(VideoSurfaceInput):
         self._screenshot_toast_clickaway_installed = False
 
     def _show_screenshot_toast(self, directory, *, screenshot_path=None):
-        """Flash a small 'Screenshot saved in <dir>' toast with copy/open actions."""
+        """Flash a modern 'Screenshot saved' toast with copy/open actions."""
         if self._main_shell_is_minimized():
             return
+        from PySide6.QtCore import QSize
+        from PySide6.QtGui import QFontMetrics
+
+        from steempeg.ui.icon_assets import folder_icon, tinted_icon, tinted_pixmap
+        from steempeg.ui.widgets.chrome_buttons import AlignedIconTextButton
+
         directory = os.path.normpath(directory)
 
-        toast = getattr(self, '_screenshot_toast', None)
+        toast = getattr(self, "_screenshot_toast", None)
         if toast is None:
             toast = QWidget(self.ui)
             toast.setObjectName("screenshotToastHost")
@@ -6260,33 +6266,72 @@ class PlayerMixin(VideoSurfaceInput):
             panel = QFrame(toast)
             panel.setObjectName("screenshotToast")
             panel.setStyleSheet(
-                "QFrame#screenshotToast { background-color: #1f1f1f; border: 1px solid #6b5a8e;"
-                " border-radius: 10px; }"
-                " QLabel { color: #e8e8e8; background: transparent; font-size: 12px;"
-                " font-family: " + tok.FONT_APP + "; }"
-                " QPushButton { background-color: #4a3f63; color: #ffffff; border: none;"
-                " border-radius: 7px; padding: 5px 12px; font-weight: bold; font-size: 11px; }"
-                " QPushButton:hover { background-color: #6b5a8e; }"
+                tok.with_tooltip_style(
+                    "QFrame#screenshotToast { background-color: #161618;"
+                    " border: 1px solid #2f2f35; border-radius: 12px; }"
+                    " QLabel#screenshotToastTitle { color: #f2f2f4; background: transparent;"
+                    " font-size: 12px; font-weight: 600; font-family: " + tok.FONT_APP + "; }"
+                    " QLabel#screenshotToastLabel { color: #9a9aa4; background: transparent;"
+                    " font-size: 11px; font-family: " + tok.FONT_APP + "; }"
+                    " QPushButton { background-color: #242429; color: #f0f0f4;"
+                    " border: 1px solid #383840; border-radius: 8px;"
+                    " padding: 0px 10px; min-height: 28px;"
+                    " font-weight: 600; font-size: 11px;"
+                    " font-family: " + tok.FONT_APP + "; }"
+                    " QPushButton:hover { background-color: #2e2e36;"
+                    " border-color: #4d4d58; }"
+                    " QPushButton:pressed { background-color: #1e1e23; }"
+                )
             )
             row = QHBoxLayout(panel)
             row.setContentsMargins(14, 10, 12, 10)
             row.setSpacing(10)
 
+            icon_badge = QLabel(panel)
+            icon_badge.setObjectName("screenshotToastIcon")
+            icon_badge.setFixedSize(28, 28)
+            icon_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            icon_badge.setStyleSheet(
+                "QLabel#screenshotToastIcon { background-color: #222228;"
+                " border: 1px solid #32323a; border-radius: 8px; }"
+            )
+            cam_pix = tinted_pixmap("camera.png", "#d8d8de", 15, dpr=2.0)
+            if not cam_pix.isNull():
+                icon_badge.setPixmap(cam_pix)
+            row.addWidget(icon_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            text_col = QVBoxLayout()
+            text_col.setContentsMargins(0, 0, 0, 0)
+            text_col.setSpacing(1)
+
+            title_label = QLabel("Screenshot saved", panel)
+            title_label.setObjectName("screenshotToastTitle")
+            text_col.addWidget(title_label)
+
             label = QLabel(panel)
             label.setObjectName("screenshotToastLabel")
-            row.addWidget(label)
+            text_col.addWidget(label)
+            row.addLayout(text_col)
+            row.addSpacing(4)
 
-            copy_btn = QPushButton("📋 Copy path", panel)
+            copy_btn = AlignedIconTextButton("Copy path", panel, horizontal_pad=22)
+            copy_btn.setIcon(tinted_icon("copyfile.png", "#e8e8ec", 13))
+            copy_btn.setIconSize(QSize(13, 13))
             copy_btn.setCursor(Qt.PointingHandCursor)
-            row.addWidget(copy_btn)
+            copy_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            row.addWidget(copy_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
-            open_btn = QPushButton("📂 Open folder", panel)
+            open_btn = AlignedIconTextButton("Open folder", panel, horizontal_pad=22)
+            open_btn.setIcon(folder_icon(13, "#f2f2f4"))
+            open_btn.setIconSize(QSize(13, 13))
             open_btn.setCursor(Qt.PointingHandCursor)
-            row.addWidget(open_btn)
+            open_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            row.addWidget(open_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
             shell.addWidget(panel)
 
             self._screenshot_toast = toast
+            self._screenshot_toast_title = title_label
             self._screenshot_toast_label = label
             self._screenshot_toast_btn = copy_btn
             self._screenshot_toast_open_btn = open_btn
@@ -6297,10 +6342,21 @@ class PlayerMixin(VideoSurfaceInput):
             open_btn.clicked.connect(self._open_screenshot_dir)
 
         self._screenshot_toast_dir = directory
-        self._screenshot_toast_file = screenshot_path if screenshot_path and os.path.isfile(screenshot_path) else None
-        self._screenshot_toast_label.setText(f"📸 Screenshot saved in  {directory}")
-        if hasattr(self, '_screenshot_toast_btn'):
-            self._screenshot_toast_btn.setText("📋 Copy path")
+        self._screenshot_toast_file = (
+            screenshot_path
+            if screenshot_path and os.path.isfile(screenshot_path)
+            else None
+        )
+        fm = QFontMetrics(self._screenshot_toast_label.font())
+        elided_dir = fm.elidedText(directory, Qt.TextElideMode.ElideMiddle, 260)
+        self._screenshot_toast_label.setText(elided_dir)
+        self._screenshot_toast_label.setToolTip(directory)
+        if hasattr(self, "_screenshot_toast_btn"):
+            self._screenshot_toast_btn.setText("Copy path")
+            self._screenshot_toast_btn.setIcon(
+                tinted_icon("copyfile.png", "#e8e8ec", 13)
+            )
+            self._screenshot_toast_btn.setIconSize(QSize(13, 13))
 
         toast = self._screenshot_toast
         toast.adjustSize()
@@ -6313,7 +6369,7 @@ class PlayerMixin(VideoSurfaceInput):
                 pass
 
         # Anchor just above the camera button so it never spills off the bottom edge.
-        anchor = getattr(self, 'btn_screenshot', None) or self.ui
+        anchor = getattr(self, "btn_screenshot", None) or self.ui
         try:
             top_left = anchor.mapToGlobal(anchor.rect().topLeft())
             x = top_left.x() + anchor.width() - toast.width()
@@ -6346,12 +6402,18 @@ class PlayerMixin(VideoSurfaceInput):
         self._screenshot_toast_timer.start(5000)
 
     def _copy_screenshot_dir(self):
-        directory = getattr(self, '_screenshot_toast_dir', None)
+        directory = getattr(self, "_screenshot_toast_dir", None)
         if not directory:
             return
         QApplication.clipboard().setText(directory)
-        if hasattr(self, '_screenshot_toast_btn'):
-            self._screenshot_toast_btn.setText("✓ Copied")
+        if hasattr(self, "_screenshot_toast_btn"):
+            from PySide6.QtCore import QSize
+
+            from steempeg.ui.icon_assets import completed_badge_icon
+
+            self._screenshot_toast_btn.setText("Copied")
+            self._screenshot_toast_btn.setIcon(completed_badge_icon("#4cd964", 13))
+            self._screenshot_toast_btn.setIconSize(QSize(13, 13))
 
     def _open_screenshot_dir(self):
         from steempeg.infra.paths import open_in_file_manager, reveal_in_file_manager
