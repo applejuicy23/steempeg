@@ -3926,40 +3926,52 @@ class RenderMixin:
             )
 
         if hasattr(self.ui, "combo_fps"):
-            self.ui.combo_fps.clear()
-            fps_val = getattr(self, "current_orig_fps", 60)
-            self.ui.combo_fps.addItem(f"{fps_val} FPS (Original)")
+            fps_combo = self.ui.combo_fps
+            fps_combo.blockSignals(True)
+            try:
+                fps_combo.clear()
+                fps_val = getattr(self, "current_orig_fps", 60)
+                fps_combo.addItem(f"{fps_val} FPS (Original)")
 
-            # The source rate already has its own Original row.
-            for target in (60, 30, 15):
-                if target == fps_val:
-                    continue
-                self.ui.combo_fps.addItem(f"{target} FPS")
-                if target > fps_val:
-                    idx = self.ui.combo_fps.count() - 1
-                    set_combo_item_enabled(
-                        self.ui.combo_fps,
-                        idx,
-                        False,
-                        tooltip=f"Source is {fps_val} FPS — cannot upscale to {target} FPS.",
-                    )
+                # The source rate already has its own Original row.
+                for target in (60, 30, 15):
+                    if target == fps_val:
+                        continue
+                    fps_combo.addItem(f"{target} FPS")
+                    if target > fps_val:
+                        idx = fps_combo.count() - 1
+                        set_combo_item_enabled(
+                            fps_combo,
+                            idx,
+                            False,
+                            tooltip=f"Source is {fps_val} FPS — cannot upscale to {target} FPS.",
+                        )
 
-            self.ui.combo_fps.insertSeparator(self.ui.combo_fps.count())
-            self.ui.combo_fps.addItem("⚙️ Custom FPS...")
-            self.ui.combo_fps.setCurrentIndex(0)
+                fps_combo.insertSeparator(fps_combo.count())
+                fps_combo.addItem("⚙️ Custom FPS...")
+                fps_combo.setCurrentIndex(0)
 
-        if preserve_ui_selection and current_fps and hasattr(self.ui, "combo_fps"):
-            index = find_enabled_combo_text(self.ui.combo_fps, current_fps)
-            if index >= 0:
-                self.ui.combo_fps.setCurrentIndex(index)
+                if preserve_ui_selection and current_fps:
+                    index = find_enabled_combo_text(fps_combo, current_fps)
+                    if index >= 0:
+                        fps_combo.setCurrentIndex(index)
+            finally:
+                fps_combo.blockSignals(False)
+            self.update_bitrate_options()
+
         if preserve_ui_selection and current_bitrate and hasattr(self.ui, "combo_bitrate"):
             index = find_enabled_combo_text(self.ui.combo_bitrate, current_bitrate)
             if index >= 0:
-                self.ui.combo_bitrate.setCurrentIndex(index)
+                self.ui.combo_bitrate.blockSignals(True)
+                try:
+                    self.ui.combo_bitrate.setCurrentIndex(index)
+                finally:
+                    self.ui.combo_bitrate.blockSignals(False)
 
         if not settings_only:
             self.ui.btn_start.setEnabled(True)
-            self.update_final_setup()
+            if not getattr(self, "_bulk_settings_apply", False):
+                self.update_final_setup()
         # Enforce audio-track availability (disables audio choices for video-only clips).
         self._sync_original_audio_controls()
         self.refresh_output_format_availability()
@@ -4405,24 +4417,35 @@ class RenderMixin:
         )
         if want and active_key and want != active_key:
             return
-        self._populate_quality_options_for_clip(
-            clip_path, preserve_ui_selection=bool(preserve_ui_selection)
-        )
-        if session is not None:
-            # Export/settings only — trim/markers restore after duration is known.
-            self._apply_export_session_state(session, silent=True)
-        if not preserve_ui_selection:
-            job = self._queue_job_for_preview_sync(clip_path)
-            if job is not None:
-                from steempeg.ui.render_job_builder import apply_job_settings_to_ui
+        prev_bulk = bool(getattr(self, "_bulk_settings_apply", False))
+        self._bulk_settings_apply = True
+        try:
+            self._populate_quality_options_for_clip(
+                clip_path, preserve_ui_selection=bool(preserve_ui_selection)
+            )
+            if session is not None:
+                # Export/settings only — trim/markers restore after duration is known.
+                self._apply_export_session_state(session, silent=True)
+            if not preserve_ui_selection:
+                job = self._queue_job_for_preview_sync(clip_path)
+                if job is not None:
+                    from steempeg.ui.render_job_builder import apply_job_settings_to_ui
 
-                apply_job_settings_to_ui(self, job.settings)
+                    apply_job_settings_to_ui(self, job.settings)
+        finally:
+            self._bulk_settings_apply = prev_bulk
         self.update_final_setup()
-        if hasattr(self, "update_playback_badge"):
-            self.update_playback_badge()
-        # Duration is known now — start timeline thumbs if play deferred them.
-        if hasattr(self, "_maybe_start_thumbs_after_quality"):
-            self._maybe_start_thumbs_after_quality(clip_path)
+
+        def _finish_post_quality(q_gen=gen, path=clip_path) -> None:
+            if q_gen != getattr(self, "_clips_quality_gen", 0):
+                return
+            if hasattr(self, "update_playback_badge"):
+                self.update_playback_badge()
+            # Duration is known now — start timeline thumbs if play deferred them.
+            if hasattr(self, "_maybe_start_thumbs_after_quality"):
+                self._maybe_start_thumbs_after_quality(path)
+
+        QTimer.singleShot(0, _finish_post_quality)
 
     def _defer_quality_populate_after_open(self, gen, clip_path, session, preserve=False):
         """Give rapid re-selection priority over rebuilding export controls."""

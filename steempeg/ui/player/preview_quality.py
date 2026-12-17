@@ -306,7 +306,7 @@ def _labeled(body: str) -> str:
 
 
 def remove_preview_vf(player) -> None:
-    if not player:
+    if not player or not _has_preview_vf(player):
         return
     for token in (f"@{VF_LABEL}", VF_LABEL):
         try:
