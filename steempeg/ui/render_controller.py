@@ -1982,7 +1982,11 @@ class RenderMixin:
         if not started:
             return
         batch = snapshot_queue_batch(
-            self.render_queue, started_at=started, cancelled=cancelled,
+            self.render_queue,
+            started_at=started,
+            cancelled=cancelled,
+            elapsed_seconds=getattr(self, "_last_batch_elapsed_sec", None),
+            pause_seconds=getattr(self, "_last_batch_pause_sec", None),
         )
         self._batch_started_at = None
         if not batch.jobs:
@@ -1997,7 +2001,13 @@ class RenderMixin:
         from steempeg.render.queue_history import append_batch, snapshot_completed_job
 
         try:
-            append_batch(self._queue_history_path(), snapshot_completed_job(job, output_file))
+            batch = snapshot_completed_job(
+                job,
+                output_file,
+                elapsed_seconds=getattr(self, "_last_render_elapsed_sec", None),
+                pause_seconds=getattr(self, "_last_render_pause_sec", None),
+            )
+            append_batch(self._queue_history_path(), batch)
             self._invalidate_render_history_cache()
         except OSError as exc:
             logging.warning("Could not save render history: %s", exc)
@@ -2095,6 +2105,7 @@ class RenderMixin:
             parent=parent,
             cache_dir=getattr(self, "cache_dir", None),
             elapsed_seconds=getattr(self, "_last_batch_elapsed_sec", None),
+            pause_seconds=getattr(self, "_last_batch_pause_sec", None),
         )
         dlg.open_output_requested.connect(self.open_rendered_file)
         dlg.open_in_rendered_requested.connect(self.open_in_rendered_videos)
@@ -2129,6 +2140,7 @@ class RenderMixin:
             parent=parent,
             cache_dir=getattr(self, "cache_dir", None),
             elapsed_seconds=getattr(self, "_last_render_elapsed_sec", None),
+            pause_seconds=getattr(self, "_last_render_pause_sec", None),
         )
         dlg.open_in_rendered_requested.connect(self.open_in_rendered_videos)
         dlg.raise_()
@@ -2313,20 +2325,66 @@ class RenderMixin:
             self.render_queue = loaded
             self._selected_queue_job_id = None
 
+    def _start_render_icon_mode(self, *, pending_queue: int | None = None) -> str:
+        """Select START RENDER / Render Queue icon mode from active render settings."""
+        if pending_queue is None:
+            pending_queue = (
+                self._queue_pending_count() if self._queue_drives_start_cta() else 0
+            )
+        if pending_queue > 0:
+            return "queue"
+
+        ui = getattr(self, "ui", None)
+        deep_chk = getattr(ui, "check_pro_deep_verify", None)
+        if deep_chk is not None and bool(deep_chk.isChecked()):
+            from steempeg.ui.render_pro_controls import pro_enabled
+
+            if pro_enabled(self):
+                return "deep_verify"
+
+        combo_q = getattr(ui, "combo_quality", None)
+        quality_text = str(combo_q.currentText() or "") if combo_q is not None else ""
+        if "original" in quality_text.lower():
+            return "original"
+
+        combo_enc = getattr(ui, "combo_encoder", None)
+        if combo_enc is not None:
+            enc_codec = str(combo_enc.currentData(Qt.UserRole) or "").strip().lower()
+            enc_text = str(combo_enc.currentText() or "").strip().lower()
+            if (
+                "cpu" in enc_text
+                or "software" in enc_text
+                or enc_codec in ("libx264", "libx265", "libaom-av1", "libsvtav1", "cpu")
+            ):
+                return "cpu"
+        return "hw"
+
+    def _sync_start_render_icon(
+        self, *, pending_queue: int | None = None, force: bool = False
+    ) -> None:
+        """Apply the optical-normalized desktop START RENDER / Queue icon."""
+        if getattr(self, "_portable_shell", False) or not hasattr(self.ui, "btn_start"):
+            return
+        from PySide6.QtCore import QSize
+
+        from steempeg.ui.icon_assets import start_render_mode_icon
+
+        mode = self._start_render_icon_mode(pending_queue=pending_queue)
+        if not force and getattr(self, "_start_render_icon_mode_cached", None) == mode:
+            return
+        self._start_render_icon_mode_cached = mode
+        icon_sz = 18
+        self.ui.btn_start.setIcon(start_render_mode_icon(mode, icon_sz))
+        self.ui.btn_start.setIconSize(QSize(icon_sz, icon_sz))
+
     def _update_start_button_label(self) -> None:
         if not hasattr(self.ui, "btn_start"):
             return
         pending = self._queue_pending_count() if self._queue_drives_start_cta() else 0
         btn = self.ui.btn_start
-        # Desktop: white startrender glyph before the label.
+        # Desktop: normalized glyph matching Logs optical size before the label.
         if not getattr(self, "_portable_shell", False):
-            from PySide6.QtCore import QSize
-
-            from steempeg.ui.icon_assets import start_render_icon
-
-            icon_sz = 16
-            btn.setIcon(start_render_icon(icon_sz))
-            btn.setIconSize(QSize(icon_sz, icon_sz))
+            self._sync_start_render_icon(pending_queue=pending, force=True)
             if pending > 0:
                 btn.setText(f" Render Queue ({pending})")
             else:
@@ -2363,7 +2421,7 @@ class RenderMixin:
         from PySide6.QtCore import QSize
         from PySide6.QtWidgets import QPushButton, QSizePolicy
 
-        from steempeg.ui.icon_assets import preview_settings_icon
+        from steempeg.ui.icon_assets import render_settings_icon
 
         style = getattr(self, "_dash_btn_style_render_settings", None)
         if not style:
@@ -2390,8 +2448,8 @@ class RenderMixin:
         btn = QPushButton(getattr(self, "ui", None))
         btn.setObjectName("btn_render_settings")
         btn.setText(" Render Settings")
-        btn.setIcon(preview_settings_icon(16))
-        btn.setIconSize(QSize(16, 16))
+        btn.setIcon(render_settings_icon(18))
+        btn.setIconSize(QSize(18, 18))
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setToolTip("Open render settings in a floating window (click again to close)")
         btn.setAutoDefault(False)
@@ -3418,14 +3476,12 @@ class RenderMixin:
         from steempeg.ui.icon_assets import (
             cancel_render_icon,
             logs_info_icon,
-            start_render_icon,
         )
 
-        icon_sz = 16
+        icon_sz = 18
         size = QSize(icon_sz, icon_sz)
         if hasattr(self.ui, "btn_start"):
-            self.ui.btn_start.setIcon(start_render_icon(icon_sz))
-            self.ui.btn_start.setIconSize(size)
+            self._sync_start_render_icon(force=True)
         if hasattr(self.ui, "btn_pause"):
             self.ui.btn_pause.setIconSize(size)
             self._set_desktop_pause_label(self.ui.btn_pause.text())
@@ -3450,7 +3506,7 @@ class RenderMixin:
             from steempeg.ui.icon_assets import pause_render_icon, resume_render_icon
 
             icon = resume_render_icon if label == "Resume" else pause_render_icon
-            self.ui.btn_pause.setIcon(icon(16))
+            self.ui.btn_pause.setIcon(icon(18))
             self.ui.btn_pause.setText(f" {label}")
 
     def _queue_pending_count(self) -> int:
@@ -4861,6 +4917,7 @@ class RenderMixin:
             state = getattr(self, "_preset_row_apply_state", None)
             if state is not None:
                 state.revalidate()
+            self._sync_start_render_icon()
         clip_path = self._render_settings_clip_path()
         # Queue encode stamps preview path without opening media — treat as idle.
         if editor_job is None and (not clip_path or not self._player_has_open_clip()):
@@ -5286,41 +5343,96 @@ class RenderMixin:
             sync(self.ui.combo_quality.currentText())
 
     def show_original_help_popup(self) -> None:
-        """Popup anchored to the Original warning icon with a 'don't show again' checkbox."""
-        from PySide6.QtWidgets import QMenu, QWidgetAction, QVBoxLayout, QLabel, QWidget
+        """Modern popup anchored to the Original warning icon."""
+        from PySide6.QtWidgets import (
+            QFrame,
+            QHBoxLayout,
+            QLabel,
+            QMenu,
+            QVBoxLayout,
+            QWidget,
+            QWidgetAction,
+        )
 
+        from steempeg.ui.icon_assets import warning_pixmap
         from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
 
         btn = getattr(self.ui, "btn_quality_original_help", None)
         if btn is None:
             return
 
-        from steempeg.ui import ui_theme as ut
-
         menu = QMenu(self.ui)
         menu.setStyleSheet(
-            ut.menu_stylesheet(menu_padding="4px", extra="QLabel { background: transparent; }")
+            "QMenu { background-color: #161618; border: 1px solid #2f2f35;"
+            " border-radius: 12px; padding: 0px; }"
+            " QLabel { background: transparent; }"
         )
 
         host = QWidget()
         host.setStyleSheet("background: transparent;")
         lay = QVBoxLayout(host)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(8)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(8)
+
+        icon_lbl = QLabel()
+        warn_pix = warning_pixmap(16)
+        if not warn_pix.isNull():
+            icon_lbl.setPixmap(warn_pix)
+        icon_lbl.setFixedSize(16, 16)
 
         title = QLabel("Original preset warning")
-        title.setStyleSheet("color: #ffffff; font-weight: bold; font-size: 12px; font-family: " + tok.FONT_APP + ";")
+        title.setStyleSheet(
+            "color: #f4f4f6; font-weight: 700; font-size: 12px;"
+            " font-family: " + tok.FONT_APP + ";"
+        )
+
+        badge = QLabel("Stream Copy")
+        badge.setStyleSheet(
+            "background-color: rgba(240, 192, 0, 0.14); color: #f0c000;"
+            " border: 1px solid rgba(240, 192, 0, 0.28);"
+            " border-radius: 6px; padding: 2px 7px;"
+            " font-size: 10px; font-weight: 600;"
+            " font-family: " + tok.FONT_APP + ";"
+        )
+
+        header.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(title, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addStretch(1)
+        header.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        div_top = QFrame()
+        div_top.setFrameShape(QFrame.Shape.NoFrame)
+        div_top.setFixedHeight(1)
+        div_top.setStyleSheet("background-color: #26262c;")
+
         body = QLabel(
-            "Original uses fast stream copy / block merge without re-encoding.\n\n"
-            "If Steam DASH chunks are slightly broken, the output duration can be wrong "
-            "(for example, a 3-second clip may become much longer).\n\n"
-            "If that happens, use a normal re-encode preset such as 1440p / 1080p."
+            "Original uses fast stream copy / block merge without full "
+            "re-encoding.\n\n"
+            "Smart Renderer automatically repairs detected broken Steam DASH "
+            "segments, but if a clip still outputs with wrong duration or "
+            "timeline glitches, switch to a standard re-encode preset such as "
+            "1440p or 1080p."
         )
         body.setWordWrap(True)
-        body.setFixedWidth(320)
-        body.setStyleSheet("color: #c8c8c8; font-size: 11px; font-family: " + tok.FONT_APP + ";")
+        body.setFixedWidth(310)
+        body.setStyleSheet(
+            "color: #c2c2ca; font-size: 11px; font-family: " + tok.FONT_APP + ";"
+        )
 
-        chk = SteempegCheckBox("Don't show this again")
+        div_bottom = QFrame()
+        div_bottom.setFrameShape(QFrame.Shape.NoFrame)
+        div_bottom.setFixedHeight(1)
+        div_bottom.setStyleSheet("background-color: #26262c;")
+
+        chk = SteempegCheckBox(
+            "Don't show this again",
+            accent_label=False,
+            label_color="#b8b8c2",
+        )
         chk.setChecked(bool(btn.property("warning_dismissed")))
 
         def _on_toggled(checked):
@@ -5332,8 +5444,10 @@ class RenderMixin:
 
         chk.toggled.connect(_on_toggled)
 
-        lay.addWidget(title)
+        lay.addLayout(header)
+        lay.addWidget(div_top)
         lay.addWidget(body)
+        lay.addWidget(div_bottom)
         lay.addWidget(chk)
 
         act = QWidgetAction(menu)
@@ -6940,19 +7054,19 @@ class RenderMixin:
     def _paint_desktop_queue_leave_resume(self, btn, *, deferred: bool) -> None:
         from PySide6.QtCore import QSize
 
-        from steempeg.ui.icon_assets import load_icon
+        from steempeg.ui.icon_assets import queue_leave_icon, queue_resume_icon
 
         from steempeg.ui.ui_density import COMFORT
 
         dense = getattr(self, "_ui_density", None) or COMFORT
         btn_h, font, radius, pad = self._dash_button_metrics(dense)
-        icon_sz = self._footer_interface_scale().pixels(16)
+        icon_sz = self._footer_interface_scale().pixels(18)
         btn.setFixedHeight(btn_h)
         btn.setIconSize(QSize(icon_sz, icon_sz))
         if deferred:
             btn.setText(" Resume")
             btn.setToolTip("Return to queue mode with the same jobs and order")
-            btn.setIcon(load_icon("resume.png", icon_sz))
+            btn.setIcon(queue_resume_icon(icon_sz))
             btn.setStyleSheet(
                 "QPushButton {"
                 f" background-color: #5a4b7a; color: #ffffff; border: 2px solid #8e7cc3;"
@@ -6971,7 +7085,7 @@ class RenderMixin:
             btn.setToolTip(
                 "Leave queue mode — keep all jobs. Preview or render something else, then Resume."
             )
-            btn.setIcon(load_icon("exit.png", icon_sz))
+            btn.setIcon(queue_leave_icon(icon_sz))
             from steempeg.ui import ui_theme as ut
 
             if ut.get_ui_theme() != ut.UI_THEME_DEFAULT:
@@ -7967,7 +8081,9 @@ class RenderMixin:
         self._batch_current = 0
         self._batch_started_at = _utc_now_iso()
         self._batch_started_monotonic = time.monotonic()
+        self._batch_pause_elapsed_sec = 0.0
         self._last_batch_elapsed_sec = None
+        self._last_batch_pause_sec = None
         self._flush_current_trim_state()
         self._sync_ui_to_selected_job()
         set_settings_panel_locked(self, True)
@@ -8197,17 +8313,19 @@ class RenderMixin:
             )
             self.render_thread.progress_signal.connect(self._on_render_progress)
             self.render_thread.finished_signal.connect(self.on_render_finished)
-            self._render_started_monotonic = time.monotonic()
+            self._render_started_monotonic = preparing
             logging.info(
                 "Render setup took %.3fs (preset=%s, fps=%s, trims=%d, sources=%d, smart=%s)",
-                self._render_started_monotonic - preparing, params.quality_text, params.fps_text,
+                time.monotonic() - preparing, params.quality_text, params.fps_text,
                 len(params.trim_ranges), len(params.all_mpds), params.smart_renderer,
             )
             self._last_render_elapsed_sec = None
+            self._last_render_pause_sec = None
             self.render_thread.start()
         except Exception as e:
             logging.error(f"Thread Start Error: {e}")
             self._render_started_monotonic = None
+            self._last_render_pause_sec = None
             self._is_rendering = False
             self._active_render_job = None
             if not getattr(self, '_queue_batch_active', False):
@@ -8280,8 +8398,15 @@ class RenderMixin:
 
     def _finish_queue_batch(self) -> None:
         started = getattr(self, "_batch_started_monotonic", None)
-        self._last_batch_elapsed_sec = max(0.0, time.monotonic() - started) if started is not None else None
+        batch_pause = max(0.0, float(getattr(self, "_batch_pause_elapsed_sec", 0.0) or 0.0))
+        if started is not None:
+            total_wall = max(0.0, time.monotonic() - started)
+            self._last_batch_elapsed_sec = max(0.0, total_wall - batch_pause)
+        else:
+            self._last_batch_elapsed_sec = None
+        self._last_batch_pause_sec = batch_pause if batch_pause > 0.0 else None
         self._batch_started_monotonic = None
+        self._batch_pause_elapsed_sec = 0.0
         self._queue_batch_active = False
         self._restore_render_performance_prefs()
         set_settings_panel_locked(self, False)
@@ -8335,7 +8460,9 @@ class RenderMixin:
 
     def _stop_queue_batch(self, cancelled: bool = False) -> None:
         self._batch_started_monotonic = None
+        self._batch_pause_elapsed_sec = 0.0
         self._last_batch_elapsed_sec = None
+        self._last_batch_pause_sec = None
         self._archive_batch_to_history(cancelled=cancelled)
         self._queue_batch_active = False
         self._restore_render_performance_prefs()
@@ -8621,9 +8748,30 @@ class RenderMixin:
         """ Fires when the background rendering thread exits. """
         received = time.monotonic()
         started = getattr(self, "_render_started_monotonic", None)
-        self._last_render_elapsed_sec = max(0.0, received - started) if started is not None else None
+        thread = getattr(self, "render_thread", None)
+        pause_sec = (
+            float(thread.paused_seconds())
+            if (thread is not None and hasattr(thread, "paused_seconds"))
+            else 0.0
+        )
+        pause_sec = max(0.0, pause_sec) if math.isfinite(pause_sec) else 0.0
         if started is not None:
-            logging.info("Render worker finished in %.3fs", self._last_render_elapsed_sec)
+            total_wall = max(0.0, received - started)
+            self._last_render_elapsed_sec = max(0.0, total_wall - pause_sec)
+            if pause_sec > 0.0:
+                logging.info(
+                    "Render worker finished in %.3fs (pause=%.3fs)",
+                    self._last_render_elapsed_sec,
+                    pause_sec,
+                )
+            else:
+                logging.info("Render worker finished in %.3fs", self._last_render_elapsed_sec)
+        else:
+            self._last_render_elapsed_sec = None
+        self._last_render_pause_sec = pause_sec if pause_sec > 0.0 else None
+        if getattr(self, "_queue_batch_active", False):
+            prev_pause = float(getattr(self, "_batch_pause_elapsed_sec", 0.0) or 0.0)
+            self._batch_pause_elapsed_sec = prev_pause + pause_sec
         self._render_started_monotonic = None
         # Source-gone abort kills FFmpeg via cancel(); remap to ERROR so the job
         # is not quietly put back to QUEUED like a user Cancel.

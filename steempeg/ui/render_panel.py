@@ -656,11 +656,12 @@ def _quality_field(ui, label, combo):
     )
     help_btn.setToolTip(
         "<b>Original preset warning</b><br>"
-        "Original uses fast stream copy / block merge without re-encoding.<br><br>"
-        "If Steam DASH chunks are slightly broken, the output duration can be wrong "
-        "(for example, a 3-second clip may become much longer).<br><br>"
-        "If that happens, use a normal re-encode preset such as 1440p/1080p. "
-        "Re-encoding usually fixes those timeline glitches."
+        "Original uses fast stream copy / block merge without full "
+        "re-encoding.<br><br>"
+        "Smart Renderer automatically repairs detected broken Steam DASH "
+        "segments, but if a clip still outputs with wrong duration or "
+        "timeline glitches, switch to a standard re-encode preset such as "
+        "1440p or 1080p."
     )
     help_btn.hide()
 
