@@ -84,7 +84,7 @@ class ProgressiveClipsDiscoverWorker(QThread):
             for row in clips_from_library_cache(
                 self._cache_dir,
                 library_roots=roots,
-                require_exists=False,
+                require_exists=True,
             ):
                 if _is_library_root(row.full_path):
                     continue

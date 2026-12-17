@@ -21,6 +21,7 @@ from steempeg.core.clip_identity import (
     steam_session_key,
 )
 from steempeg.core.dash import health, repair
+from steempeg.core.steam_recording_metadata import is_temporary_steam_clip
 from steempeg.infra.locale_time import format_clip_date, format_clip_time
 
 
@@ -259,8 +260,16 @@ def discover_clip_paths(library_roots: List[str]) -> Tuple[List[str], int]:
             for path in found:
                 trace.note_collected(path)
 
+    permanent_folders: Set[str] = set()
+    for path in folders_to_check:
+        if os.path.basename(path).lower().startswith("clip_") and is_temporary_steam_clip(path):
+            if trace is not None:
+                trace.note_filter_skip(path, "steam_temporary_clip")
+            continue
+        permanent_folders.add(path)
+
     sorted_folders = sorted(
-        list(folders_to_check),
+        list(permanent_folders),
         key=lambda x: (
             -clip_folder_default_sort_key(x),
             os.path.normcase(os.path.normpath(x)),

@@ -14,6 +14,7 @@ from typing import Any
 
 from steempeg.core.dash import health as dash_health
 from steempeg.core.games import game_icon_cache_path
+from steempeg.core.steam_recording_metadata import is_temporary_steam_clip
 from steempeg.infra import cache as json_cache
 from steempeg.infra.locale_time import format_clip_date, format_clip_time
 from steempeg.library.scan import (
@@ -225,8 +226,14 @@ def clips_from_library_cache(
         key = os.path.normcase(row.full_path)
         if key in seen:
             continue
-        if require_exists and not os.path.isdir(row.full_path):
-            continue
+        if require_exists:
+            if not os.path.isdir(row.full_path):
+                continue
+            if (
+                os.path.basename(row.full_path).lower().startswith("clip_")
+                and is_temporary_steam_clip(row.full_path)
+            ):
+                continue
         if not _under_root(row.full_path):
             continue
         seen.add(key)
