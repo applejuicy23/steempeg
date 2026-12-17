@@ -1665,6 +1665,7 @@ class LibraryMixin:
         if hasattr(self, "release_media_before_delete_any"):
             self.release_media_before_delete_any(dead_paths)
 
+        deleted_paths: list[str] = []
         failed = []
         for clip_path in dead_paths:
             try:
@@ -1674,13 +1675,24 @@ class LibraryMixin:
                     else:
                         shutil.rmtree(clip_path)
                     logging.info(f"Deleted dead clip folder: {clip_path}")
-                    if hasattr(self, "_on_queue_source_removed"):
-                        self._on_queue_source_removed(clip_path)
+                if hasattr(self, "_on_queue_source_removed"):
+                    self._on_queue_source_removed(clip_path)
+                deleted_paths.append(clip_path)
             except Exception as exc:
                 logging.error(f"Failed to delete dead clip {clip_path}: {exc}")
                 failed.append(os.path.basename(clip_path))
 
-        self.scan_clips()
+        if deleted_paths and hasattr(self, "_remove_library_clip_paths_from_ui"):
+            self._remove_library_clip_paths_from_ui(deleted_paths)
+            if hasattr(self, "reapply_saved_library_filters"):
+                self.reapply_saved_library_filters()
+            if hasattr(self, "_persist_clips_library_snapshot"):
+                try:
+                    self._persist_clips_library_snapshot()
+                except Exception:
+                    logging.debug("Clip snapshot persist after dead delete failed", exc_info=True)
+        else:
+            self.scan_clips()
 
         if failed:
             steempeg_warning(
@@ -3086,10 +3098,15 @@ class LibraryMixin:
         """``shutil.rmtree`` with release + short retries for WinError 32 locks."""
         import time
 
+        if not clip_path or not os.path.exists(clip_path):
+            return
+
         last_exc: Exception | None = None
         for attempt in range(max(1, attempts)):
             try:
                 shutil.rmtree(clip_path)
+                return
+            except FileNotFoundError:
                 return
             except OSError as exc:
                 last_exc = exc
@@ -3536,10 +3553,17 @@ class LibraryMixin:
         if getattr(self, "_new_clip_watcher", None) is None:
             self._new_clip_watcher = NewClipWatcher(self.ui)
             self._new_clip_watcher.new_clip_ready.connect(self._on_new_clip_ready)
+            self._new_clip_watcher.clip_removed.connect(self._on_watched_clip_removed)
         self._new_clip_watcher.start(list(getattr(self, "clips_folders", []) or []))
 
     def _on_new_clip_ready(self, clip_path: str) -> None:
         """Remembers the clip, notifies, and quietly adds it to the library."""
+        if not os.path.isdir(clip_path) or not os.path.isfile(os.path.join(clip_path, "clip.pb")):
+            return
+        from steempeg.core.steam_recording_metadata import is_temporary_steam_clip
+
+        if is_temporary_steam_clip(clip_path):
+            return
         from steempeg.services.new_clip_trace import start_file_snapshots, trace
 
         start_file_snapshots(clip_path)
@@ -3549,6 +3573,26 @@ class LibraryMixin:
         self._last_new_clip_path = clip_path
         self._notify_new_clip(clip_path)
         self._append_new_clip_to_library()
+
+    def _on_watched_clip_removed(self, clip_path: str) -> None:
+        """Drop transient/deleted Steam clips and dismiss any corner card for them."""
+        if not clip_path or os.path.isdir(clip_path):
+            return
+        popups = getattr(self, "_new_clip_popups", None)
+        if popups is not None and hasattr(popups, "dismiss_clip"):
+            popups.dismiss_clip(clip_path)
+        if hasattr(self, "_remove_library_clip_paths_from_ui"):
+            try:
+                self._remove_library_clip_paths_from_ui([clip_path])
+                live = getattr(self, "_clip_live_paths", None)
+                if isinstance(live, set):
+                    live.discard(os.path.normcase(os.path.normpath(clip_path)))
+                if hasattr(self, "reapply_saved_library_filters"):
+                    self.reapply_saved_library_filters()
+                if hasattr(self, "_persist_clips_library_snapshot"):
+                    self._persist_clips_library_snapshot()
+            except Exception:
+                logging.debug("Library UI drop after clip removal failed", exc_info=True)
 
     def _trace_new_clip_ui(self, clip_path: str) -> None:
         """Temporary read-only comparison of the table and actual card label."""
@@ -4826,11 +4870,14 @@ class LibraryMixin:
     def _remove_library_clip_paths_from_ui(self, paths) -> int:
         """Drop listed clip folders from the table/grid/rows — disk untouched.
 
-        Used when a better Steam session sibling appears (CLIP replaces FG/BG).
+        Used when a better Steam session sibling appears (CLIP replaces FG/BG)
+        or right after deleting clip folders, without rebuilding every ClipCard.
         Returns how many rows were removed.
         """
-        norms = {os.path.normpath(p) for p in (paths or []) if p}
-        if not norms or not hasattr(self, "ui") or not hasattr(self.ui, "table_clips"):
+        norm_keys = {
+            os.path.normcase(os.path.normpath(p)) for p in (paths or []) if p
+        }
+        if not norm_keys or not hasattr(self, "ui") or not hasattr(self.ui, "table_clips"):
             return 0
 
         table = self.ui.table_clips
@@ -4840,7 +4887,7 @@ class LibraryMixin:
             if item is None:
                 continue
             path = item.data(Qt.UserRole)
-            if path and os.path.normpath(str(path)) in norms:
+            if path and os.path.normcase(os.path.normpath(str(path))) in norm_keys:
                 rows_to_remove.append(row)
         if not rows_to_remove:
             return 0
@@ -4850,7 +4897,7 @@ class LibraryMixin:
             self._library_clip_rows = [
                 r
                 for r in rows
-                if os.path.normpath(r.full_path) not in norms
+                if os.path.normcase(os.path.normpath(r.full_path)) not in norm_keys
             ]
 
         table.setUpdatesEnabled(False)
@@ -4860,8 +4907,62 @@ class LibraryMixin:
         finally:
             table.setUpdatesEnabled(True)
 
-        if hasattr(self, "build_netflix_grid"):
-            self.build_netflix_grid()
+        self._grid_anchor_item = None
+        self._grid_anchor_index = -1
+        live = getattr(self, "_clip_live_paths", None)
+        if isinstance(live, set):
+            live.difference_update(norm_keys)
+        visual_selected = getattr(self, "_clips_visual_selected_rows", None)
+        if isinstance(visual_selected, set):
+            visual_selected.difference_update(norm_keys)
+
+        grid = getattr(self, "grid_clips", None)
+        if grid is not None:
+            row_by_key: dict[str, int] = {}
+            for row in range(table.rowCount()):
+                item = table.item(row, 0)
+                if item is None:
+                    continue
+                path = item.data(Qt.UserRole)
+                if path:
+                    row_by_key[os.path.normcase(os.path.normpath(str(path)))] = row
+
+            grid.setUpdatesEnabled(False)
+            was_blocked = grid.blockSignals(True)
+            try:
+                for i in range(grid.count() - 1, -1, -1):
+                    gitem = grid.item(i)
+                    if gitem is None:
+                        continue
+                    gpath = gitem.data(Qt.UserRole + 1)
+                    gkey = (
+                        os.path.normcase(os.path.normpath(str(gpath)))
+                        if gpath
+                        else ""
+                    )
+                    card = grid.itemWidget(gitem)
+                    if gkey in norm_keys:
+                        if card is not None:
+                            grid.removeItemWidget(gitem)
+                            card.deleteLater()
+                        grid.takeItem(i)
+                    elif gkey in row_by_key:
+                        new_row = row_by_key[gkey]
+                        gitem.setData(Qt.UserRole, new_row)
+                        if card is not None and hasattr(card, "row_idx"):
+                            card.row_idx = new_row
+            finally:
+                grid.blockSignals(was_blocked)
+                grid.setUpdatesEnabled(True)
+
+            if hasattr(self, "sync_clip_card_edge_roles"):
+                QTimer.singleShot(0, self.sync_clip_card_edge_roles)
+            if (
+                getattr(self, "_clips_progressive_active", False)
+                and hasattr(self, "_clips_refresh_viewport")
+            ):
+                QTimer.singleShot(0, self._clips_refresh_viewport)
+
         if hasattr(self, "_update_library_count_label"):
             self._update_library_count_label()
         return len(rows_to_remove)
