@@ -11,17 +11,109 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QPointF,
+    QRect,
     Qt,
     QVariantAnimation,
 )
 from PySide6.QtGui import QIcon, QPainter
 from PySide6.QtWidgets import (
-    QAbstractButton, QGraphicsEffect, QPushButton, QStyle, QStyleOptionButton, QWidget,
+    QAbstractButton,
+    QApplication,
+    QGraphicsEffect,
+    QPushButton,
+    QStyle,
+    QStyleOptionButton,
+    QWidget,
 )
 
+from steempeg.ui.app_events import install_app_filter
 from steempeg.ui.design_tokens import CARD_PRESS_SCALE
 
 _PRESS_DURATION_MS = 95
+
+
+def repaint_widget_margin(
+    widget: QWidget | None,
+    *,
+    pad: int = 2,
+    extra_rect: QRect | None = None,
+) -> None:
+    """Invalidate an outer margin around *widget* on its enclosing ancestor.
+
+    Clears 1px fractional-DPI antialiasing fringes left on QBackingStore when a
+    widget scales down, un-hovers, or shrinks its bounding rect.
+    """
+    if widget is None:
+        return
+    try:
+        parent = widget.parentWidget()
+        if parent is None:
+            return
+        base = widget.rect()
+        if extra_rect is not None and extra_rect.isValid():
+            base = base.united(extra_rect)
+        padded = base.adjusted(-pad, -pad, pad, pad)
+        mapped = QRect(widget.mapToParent(padded.topLeft()), padded.size())
+        target = parent
+        while (
+            target.parentWidget() is not None
+            and not target.isWindow()
+            and target.objectName() != "qt_scrollarea_viewport"
+            and not target.rect().contains(mapped)
+        ):
+            mapped = QRect(target.mapToParent(mapped.topLeft()), mapped.size())
+            target = target.parentWidget()
+        target.update(mapped.intersected(target.rect()))
+    except RuntimeError:
+        pass
+
+
+def _is_fractional_dpr(widget: QWidget | None) -> bool:
+    if widget is None:
+        return False
+    try:
+        dpr = float(widget.devicePixelRatioF() or 1.0)
+    except RuntimeError:
+        return False
+    return abs(dpr - round(dpr)) > 1e-3
+
+
+class _FractionalDpiFringeGuard(QObject):
+    """Repaint outer margins on hover-leave and window-activate at fractional DPI."""
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        et = event.type()
+        if et in (QEvent.Type.Leave, QEvent.Type.HoverLeave):
+            if isinstance(watched, QAbstractButton) and _is_fractional_dpr(watched):
+                repaint_widget_margin(watched, pad=2)
+        elif et in (QEvent.Type.WindowActivate, QEvent.Type.WindowDeactivate):
+            if isinstance(watched, QWidget) and watched.isWindow() and _is_fractional_dpr(watched):
+                try:
+                    watched.update()
+                except RuntimeError:
+                    pass
+        return False
+
+
+def ensure_fractional_dpi_fringe_guard(app=None) -> _FractionalDpiFringeGuard | None:
+    """Install the app-wide fractional-DPI margin repaint guard once."""
+    qapp = app if app is not None else QApplication.instance()
+    if qapp is None:
+        return None
+    guard = getattr(qapp, "_steempeg_dpi_fringe_guard", None)
+    if isinstance(guard, _FractionalDpiFringeGuard):
+        return guard
+    guard = _FractionalDpiFringeGuard(qapp)
+    qapp._steempeg_dpi_fringe_guard = guard  # type: ignore[attr-defined]
+    install_app_filter(
+        qapp,
+        guard,
+        QEvent.Type.Leave,
+        QEvent.Type.HoverLeave,
+        QEvent.Type.WindowActivate,
+        QEvent.Type.WindowDeactivate,
+    )
+    return guard
 
 
 def _animate_scale(animation, start: float, target: float, duration_ms: int, apply_scale) -> None:
@@ -68,6 +160,9 @@ class _CardPressEffect(QGraphicsEffect):
         self._scale = float(value)
         self.setEnabled(self._scale != 1.0)
         self.update()
+        parent = self.parent()
+        if isinstance(parent, QWidget):
+            repaint_widget_margin(parent)
 
     def animate_to(self, target: float) -> None:
         _animate_scale(self._animation, self._scale, target, _PRESS_DURATION_MS, self._apply_scale)
@@ -168,6 +263,7 @@ def install_render_chrome_press_feedback(host: QWidget) -> None:
     ``host`` is the Steempeg app (or anything that owns these attrs / ``ui``).
     Safe to call repeatedly after density or chrome rebuilds.
     """
+    ensure_fractional_dpi_fringe_guard()
     ui = getattr(host, "ui", None)
 
     install_press_feedback_chip(getattr(host, "btn_trim", None))
@@ -225,6 +321,7 @@ class PressFeedbackFilter(QObject):
     def _apply_scale(self, scale: float) -> None:
         self._scale = scale
         self._btn.update()
+        repaint_widget_margin(self._btn)
 
     def _animate_to(self, target: float) -> None:
         _animate_scale(self._anim, self._scale, target, self._duration, self._apply_scale)
@@ -286,14 +383,22 @@ class PressFeedbackFilter(QObject):
         et = event.type()
         if et == QEvent.Type.Paint:
             return self._paint_icon() if self.mode == "icon" else self._paint_chip()
-        if et == QEvent.Type.Leave and (self._pressed or self._scale < 0.99):
-            self._on_released()
+        if et in (QEvent.Type.Leave, QEvent.Type.HoverLeave):
+            if self._pressed or self._scale < 0.99:
+                self._on_released()
+            repaint_widget_margin(self._btn)
+        elif et in (
+            QEvent.Type.Enter,
+            QEvent.Type.HoverEnter,
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.StyleChange,
+        ):
+            repaint_widget_margin(self._btn)
         elif et in (QEvent.Type.Hide, QEvent.Type.EnabledChange):
             if et == QEvent.Type.Hide or not self._btn.isEnabled():
                 self._anim.stop()
                 self._pressed = False
                 self._apply_scale(1.0)
-            parent = self._btn.parentWidget()
-            if parent is not None:
-                parent.update(self._btn.geometry().adjusted(-2, -2, 2, 2))
+            repaint_widget_margin(self._btn)
         return False
