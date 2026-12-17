@@ -494,6 +494,79 @@ class QtPhase3Tests(unittest.TestCase):
             cancel_portal_anim(app_obj.btn_trim_advanced)
             host.close()
 
+    def test_four_stage_progressive_compression_and_unwind(self) -> None:
+        from steempeg.ui.player.controls.adaptive_trim_tools import sync_trim_tools_placement
+        from steempeg.ui.player.controls.footer_pill_anim import cancel_portal_anim
+
+        app_obj, host, set_trim, _set_width = self._build_footer_harness()
+        try:
+            footer = app_obj.player_footer_frame
+            # Keep ui wide (>1280) like desktop 1K/2K while squeezing the player pane.
+            app_obj.ui = type("_WideShell", (), {"width": staticmethod(lambda: 1920)})()
+
+            def _set_player_width(pw: int) -> None:
+                host.resize(pw, 200)
+                footer.setFixedWidth(pw)
+                self._flush()
+                sync_trim_tools_placement(app_obj, animate=False)
+                self._flush()
+
+            set_trim(True, animate=False)
+
+            # Stage 0: wide player pane -> everything stays inline, TA inside pill.
+            _set_player_width(1400)
+            self.assertEqual(app_obj._trim_tools_placement, "left")
+            self.assertEqual(app_obj._screenshot_placement, "inline")
+            self.assertEqual(app_obj._marker_pill_placement, "inline")
+            self.assertEqual(app_obj._trim_advanced_placement, "pill")
+
+            # Stage 1: only Trim tools drop; Screenshot & markers stay inline, TA in pill.
+            _set_player_width(1100)
+            self.assertEqual(app_obj._trim_tools_placement, "below")
+            self.assertEqual(app_obj._screenshot_placement, "inline")
+            self.assertEqual(app_obj._marker_pill_placement, "inline")
+            self.assertEqual(app_obj._trim_advanced_placement, "pill")
+            self.assertIs(app_obj.btn_trim_advanced.parentWidget(), app_obj.trim_tools_pill)
+
+            # Stage 2: Row 1 overflows with Screenshot -> Screenshot portals left;
+            # markers stay inline and TA stays inside trim_tools_pill.
+            _set_player_width(880)
+            self.assertEqual(app_obj._trim_tools_placement, "below")
+            self.assertEqual(app_obj._screenshot_placement, "portal_left")
+            self.assertEqual(app_obj._marker_pill_placement, "inline")
+            self.assertEqual(app_obj._trim_advanced_placement, "pill")
+            self.assertIs(app_obj.btn_trim_advanced.parentWidget(), app_obj.trim_tools_pill)
+
+            # Stage 3: Row 1 still overflows without Screenshot -> markers drop and TA -> rail.
+            _set_player_width(800)
+            self.assertEqual(app_obj._trim_tools_placement, "below")
+            self.assertEqual(app_obj._screenshot_placement, "portal_left")
+            self.assertEqual(app_obj._marker_pill_placement, "below")
+            self.assertEqual(app_obj._trim_advanced_placement, "rail")
+            self.assertIsNot(app_obj.btn_trim_advanced.parentWidget(), app_obj.trim_tools_pill)
+
+            # Clean monotonic unwind: Stage 3 -> Stage 2 -> Stage 1 -> Stage 0.
+            _set_player_width(880)
+            self.assertEqual(app_obj._marker_pill_placement, "inline")
+            self.assertEqual(app_obj._screenshot_placement, "portal_left")
+            self.assertEqual(app_obj._trim_advanced_placement, "pill")
+
+            _set_player_width(1100)
+            self.assertEqual(app_obj._trim_tools_placement, "below")
+            self.assertEqual(app_obj._screenshot_placement, "inline")
+            self.assertEqual(app_obj._marker_pill_placement, "inline")
+            self.assertEqual(app_obj._trim_advanced_placement, "pill")
+
+            _set_player_width(1400)
+            self.assertEqual(app_obj._trim_tools_placement, "left")
+            self.assertEqual(app_obj._screenshot_placement, "inline")
+            self.assertEqual(app_obj._marker_pill_placement, "inline")
+            self.assertEqual(app_obj._trim_advanced_placement, "pill")
+        finally:
+            cancel_portal_anim(app_obj.btn_screenshot)
+            cancel_portal_anim(app_obj.btn_trim_advanced)
+            host.close()
+
 
 if __name__ == "__main__":
     unittest.main()
