@@ -1,12 +1,12 @@
 """Diagnostic trace for multi-folder clip discovery / session dedupe.
 
-Writes ``logs/clip_discover_YYYYMMDD_HHMMSS.{json,txt}`` on every
-``discover_clip_paths`` call so we can compare:
+Writes ``logs/clip_discover_YYYYMMDD_HHMMSS.{json,txt}`` when enabled via
+``STEEMPEG_TRACE_CLIPS=1`` so we can compare:
 
 * primary folder alone
 * primary + second folder
 
-Enable always (default) or force-off with ``STEEMPEG_TRACE_CLIPS=0``.
+Off by default to keep clip discovery fast; force-on with ``STEEMPEG_TRACE_CLIPS=1``.
 """
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from typing import Any
 
 
 def tracing_enabled() -> bool:
-    raw = (os.environ.get("STEEMPEG_TRACE_CLIPS") or "1").strip().lower()
-    return raw not in ("0", "false", "no", "off")
+    raw = (os.environ.get("STEEMPEG_TRACE_CLIPS") or "0").strip().lower()
+    return raw in ("1", "true", "yes", "on")
 
 
 def _logs_dir() -> str:
@@ -52,7 +52,15 @@ class ClipDiscoverTrace:
     """Accumulate one discover pass, then flush to disk."""
 
     def __init__(self, library_roots: list[str]) -> None:
+        from steempeg.core.clip_identity import expand_library_root_aliases
+
         self.library_roots = [os.path.normpath(r) for r in (library_roots or []) if r]
+        self._alias_pairs: list[tuple[str, str]] = []
+        for root in self.library_roots:
+            for alias in expand_library_root_aliases(root):
+                self._alias_pairs.append(
+                    (os.path.normcase(os.path.normpath(alias)), root)
+                )
         self.collected_by_root: dict[str, list[str]] = {
             r: [] for r in self.library_roots
         }
@@ -67,8 +75,15 @@ class ClipDiscoverTrace:
         self.duplicate_count = 0
         self.notes: list[str] = []
 
+    def _resolve_root(self, path: str) -> str | None:
+        norm = os.path.normcase(os.path.normpath(path))
+        for alias_norm, root_norm in self._alias_pairs:
+            if norm == alias_norm or norm.startswith(alias_norm + os.sep):
+                return root_norm
+        return None
+
     def note_collected(self, path: str) -> None:
-        root = _which_root(path, self.library_roots)
+        root = self._resolve_root(path)
         if root is not None:
             self.collected_by_root.setdefault(root, []).append(os.path.normpath(path))
         else:
@@ -91,7 +106,7 @@ class ClipDiscoverTrace:
                 "ignored": [os.path.normpath(p) for p in ignored],
                 "cross_folder": bool(cross_folder),
                 "member_roots": {
-                    os.path.normpath(p): _which_root(p, self.library_roots)
+                    os.path.normpath(p): self._resolve_root(p)
                     for p in members
                 },
             }
@@ -107,7 +122,7 @@ class ClipDiscoverTrace:
                     "path": os.path.normpath(path),
                     "session_key": session_key,
                     "keeper": os.path.normpath(keeper) if keeper else None,
-                    "root": _which_root(path, self.library_roots),
+                    "root": self._resolve_root(path),
                     "cross_folder": bool(cross_folder),
                     "reason": reason,
                 }
@@ -121,7 +136,7 @@ class ClipDiscoverTrace:
         self.filter_skipped.append(
             {
                 "path": os.path.normpath(path),
-                "root": _which_root(path, self.library_roots),
+                "root": self._resolve_root(path),
                 "reason": reason,
             }
         )
@@ -130,7 +145,7 @@ class ClipDiscoverTrace:
         self.filter_kept.append(
             {
                 "path": os.path.normpath(path),
-                "root": _which_root(path, self.library_roots),
+                "root": self._resolve_root(path),
                 "via": via,
             }
         )
@@ -139,7 +154,7 @@ class ClipDiscoverTrace:
         self.basename_dupes.append(
             {
                 "path": os.path.normpath(path),
-                "root": _which_root(path, self.library_roots),
+                "root": self._resolve_root(path),
                 "basename": kept_name,
                 "reason": "same_basename_already_kept",
             }

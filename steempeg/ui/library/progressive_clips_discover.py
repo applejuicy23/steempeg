@@ -14,8 +14,8 @@ from steempeg.library.clips_library_cache import (
 )
 from steempeg.library.scan import ScannedClip, discover_clip_paths
 
-_BATCH = 32
-_BATCH_YIELD_MS = 40
+_BATCH = 64
+_BATCH_YIELD_MS = 4
 
 
 class ProgressiveClipsDiscoverWorker(QThread):
@@ -45,9 +45,10 @@ class ProgressiveClipsDiscoverWorker(QThread):
     def run(self) -> None:
         try:
             rows = self._collect_rows()
+            row_count = len(rows)
             total = 0
             batch: list[ScannedClip] = []
-            for row in rows:
+            for idx, row in enumerate(rows, 1):
                 if self.isInterruptionRequested():
                     break
                 batch.append(row)
@@ -56,7 +57,8 @@ class ProgressiveClipsDiscoverWorker(QThread):
                     total += len(batch)
                     batch.clear()
                     # Let the UI thread drain placeholder inserts between bursts.
-                    self.msleep(_BATCH_YIELD_MS)
+                    if idx < row_count:
+                        self.msleep(_BATCH_YIELD_MS)
             if batch and not self.isInterruptionRequested():
                 self.batch_ready.emit(list(batch))
                 total += len(batch)
