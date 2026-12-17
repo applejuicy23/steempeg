@@ -1269,8 +1269,9 @@ class UiPolishTests(unittest.TestCase):
     def test_original_help_popup_modern_card_and_dismiss(self) -> None:
         from unittest.mock import patch
 
-        from PySide6.QtWidgets import QLabel, QMenu, QPushButton, QWidget
+        from PySide6.QtWidgets import QCheckBox, QLabel, QMenu, QPushButton, QWidget
 
+        from steempeg.ui import ui_theme as ut
         from steempeg.ui.render_controller import RenderMixin
         from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
 
@@ -1279,6 +1280,7 @@ class UiPolishTests(unittest.TestCase):
                 self.ui = QWidget()
                 self.ui.btn_quality_original_help = QPushButton(self.ui)
                 self.ui.btn_quality_original_help.setProperty("warning_dismissed", False)
+                self.ui.check_smart_renderer = QCheckBox(self.ui)
                 self.saved: dict[str, object] = {}
 
             def save_user_settings(self, key: str, value: object) -> None:
@@ -1294,15 +1296,26 @@ class UiPolishTests(unittest.TestCase):
 
         try:
             with patch("PySide6.QtWidgets.QMenu", _CaptureMenu):
+                host.ui.check_smart_renderer.setChecked(True)
+                host.show_original_help_popup()
+                self.assertEqual(len(captured_menus), 0)
+
+                host.ui.check_smart_renderer.setChecked(False)
                 host.show_original_help_popup()
 
             self.assertEqual(len(captured_menus), 1)
             menu = captured_menus[0]
+            self.assertIn(ut.active_palette().bg_settings_panel, menu.styleSheet())
+            badge_labels = [lbl for lbl in menu.findChildren(QLabel) if lbl.text() == "Stream Copy"]
+            self.assertEqual(len(badge_labels), 1)
+            self.assertIn("#e6a817", badge_labels[0].styleSheet())
+            self.assertIn("border: 2px solid #e6a817", badge_labels[0].styleSheet())
+
             labels = [lbl.text() for lbl in menu.findChildren(QLabel)]
             self.assertIn("Original preset warning", labels)
-            self.assertIn("Stream Copy", labels)
             checks = menu.findChildren(SteempegCheckBox)
             self.assertEqual(len(checks), 1)
+            self.assertEqual(checks[0].text(), "I read and understand, don't show this again")
             self.assertFalse(checks[0].isChecked())
             checks[0].setChecked(True)
             self.assertEqual(
@@ -1464,8 +1477,8 @@ class UiPolishTests(unittest.TestCase):
             pause_seconds=0.0,
         )
         try:
-            self.assertEqual(hdr_with_pause.elapsed.text(), "Render time: 42 s")
-            self.assertEqual(hdr_with_pause.pause_elapsed.text(), "Pause Time: 15 s")
+            self.assertEqual(hdr_with_pause.elapsed.text(), "Render time: 42.0 s")
+            self.assertEqual(hdr_with_pause.pause_elapsed.text(), "Pause Time: 15.0 s")
             self.assertFalse(hdr_with_pause.pause_elapsed.isHidden())
             self.assertIn("#ffcc00", hdr_with_pause.pause_elapsed.styleSheet().lower())
 
@@ -1498,12 +1511,12 @@ class UiPolishTests(unittest.TestCase):
             pause_seconds=30.0,
         )
         try:
-            self.assertEqual(single_dlg._result_header.elapsed.text(), "Render time: 1m 09s")
-            self.assertEqual(single_dlg._result_header.pause_elapsed.text(), "Pause Time: 25 s")
+            self.assertEqual(single_dlg._result_header.elapsed.text(), "Render time: 1m 09.0s")
+            self.assertEqual(single_dlg._result_header.pause_elapsed.text(), "Pause Time: 25.0 s")
             self.assertFalse(single_dlg._result_header.pause_elapsed.isHidden())
 
-            self.assertEqual(batch_dlg._result_header.elapsed.text(), "Render time: 2m 00s")
-            self.assertEqual(batch_dlg._result_header.pause_elapsed.text(), "Pause Time: 30 s")
+            self.assertEqual(batch_dlg._result_header.elapsed.text(), "Render time: 2m 00.0s")
+            self.assertEqual(batch_dlg._result_header.pause_elapsed.text(), "Pause Time: 30.0 s")
             self.assertFalse(batch_dlg._result_header.pause_elapsed.isHidden())
         finally:
             single_dlg.close()
@@ -1714,6 +1727,302 @@ class UiPolishTests(unittest.TestCase):
                 self.assertFalse(text.startswith("•"))
         finally:
             host.close()
+
+    def test_new_clip_watcher_is_readonly_and_emits_clip_removed(self) -> None:
+        import os
+        import shutil
+        import tempfile
+
+        from steempeg.core.dash.discovery import find_mpd_paths_readonly
+        from steempeg.services.new_clip_watcher import (
+            NewClipWatcher,
+            clip_is_complete,
+            read_clip_duration_sec,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clips_dir = os.path.join(tmp, "clips")
+            clip_dir = os.path.join(clips_dir, "clip_3513350_20261218_000001")
+            video_dir = os.path.join(clip_dir, "video", "fg_1")
+            os.makedirs(video_dir, exist_ok=True)
+            with open(os.path.join(clip_dir, "clip.pb"), "wb") as f:
+                f.write(b"\x08\x01")
+            mpd_path = os.path.join(video_dir, "session.mpd")
+            with open(mpd_path, "w", encoding="utf-8") as f:
+                f.write(
+                    '<MPD mediaPresentationDuration="PT12.0S"><Period>'
+                    '<SegmentTemplate presentationTimeOffset="1000000" '
+                    'timescale="1000000"/></Period></MPD>'
+                )
+
+            watcher = NewClipWatcher()
+            watcher.start([clips_dir])
+
+            # Adding and inspecting a transient clip never writes session_fixed.mpd.
+            transient = os.path.join(clips_dir, "clip_3513350_20261218_000002")
+            t_vid = os.path.join(transient, "video", "fg_2")
+            os.makedirs(t_vid, exist_ok=True)
+            with open(os.path.join(transient, "clip.pb"), "wb") as f:
+                f.write(b"\x08\x02")
+            with open(os.path.join(t_vid, "session.mpd"), "w", encoding="utf-8") as f:
+                f.write(
+                    '<MPD mediaPresentationDuration="PT11.5S"><Period>'
+                    '<SegmentTemplate presentationTimeOffset="5000000" '
+                    'timescale="1000000"/></Period></MPD>'
+                )
+
+            watcher._on_container_changed(clips_dir)
+            self.assertEqual(
+                find_mpd_paths_readonly(transient),
+                [os.path.join(t_vid, "session.mpd")],
+            )
+            self.assertTrue(clip_is_complete(transient))
+            self.assertAlmostEqual(read_clip_duration_sec(transient) or 0.0, 11.5)
+            self.assertFalse(os.path.exists(os.path.join(t_vid, "session_fixed.mpd")))
+
+            # Removing the transient folder triggers clip_removed cleanly.
+            removed: list[str] = []
+            watcher.clip_removed.connect(removed.append)
+            shutil.rmtree(transient)
+            watcher._on_container_changed(clips_dir)
+            self.assertEqual(removed, [os.path.normpath(transient)])
+            watcher.stop()
+
+    def test_format_render_elapsed_tenths_and_rollover(self) -> None:
+        from steempeg.ui.render_result_widgets import format_render_elapsed
+
+        self.assertEqual(format_render_elapsed(None), "")
+        self.assertEqual(format_render_elapsed(-1.0), "")
+        self.assertEqual(format_render_elapsed(float("nan")), "")
+        self.assertEqual(format_render_elapsed(0.0), "0.0 s")
+        self.assertEqual(format_render_elapsed(0.385), "0.4 s")
+        self.assertEqual(format_render_elapsed(14.548), "14.5 s")
+        self.assertEqual(format_render_elapsed(59.96), "1m 00.0s")
+        self.assertEqual(format_render_elapsed(93.4), "1m 33.4s")
+        self.assertEqual(format_render_elapsed(3661.24), "1h 01m 01.2s")
+
+    def test_temporary_steam_clip_ignored_across_watcher_scanner_and_cache(self) -> None:
+        import os
+        import shutil
+        import tempfile
+        import time
+
+        from steempeg.core.steam_recording_metadata import is_temporary_steam_clip
+        from steempeg.library.clips_library_cache import (
+            clips_from_library_cache,
+            save_clips_library_cache,
+        )
+        from steempeg.library.scan import ScannedClip, discover_clip_paths
+        from steempeg.services.new_clip_watcher import NewClipWatcher
+
+        def _write_clip(folder: str, fg_name: str, pb_bytes: bytes | None) -> None:
+            video_dir = os.path.join(folder, "video", fg_name)
+            os.makedirs(video_dir, exist_ok=True)
+            if pb_bytes is not None:
+                with open(os.path.join(folder, "clip.pb"), "wb") as handle:
+                    handle.write(pb_bytes)
+            with open(os.path.join(video_dir, "session.mpd"), "w", encoding="utf-8") as handle:
+                handle.write(
+                    '<MPD mediaPresentationDuration="PT12.0S"><Period>'
+                    '<SegmentTemplate presentationTimeOffset="1000000" '
+                    'timescale="1000000"/></Period></MPD>'
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clips_dir = os.path.join(tmp, "clips")
+            cache_dir = os.path.join(tmp, "cache")
+            os.makedirs(clips_dir, exist_ok=True)
+            os.makedirs(cache_dir, exist_ok=True)
+
+            perm = os.path.join(clips_dir, "clip_3513350_20261123_105437")
+            temp_immediate = os.path.join(clips_dir, "clip_3513350_20261217_223348")
+            temp_delayed = os.path.join(clips_dir, "clip_3513350_20261217_223400")
+            no_pb = os.path.join(clips_dir, "clip_3513350_20261217_223500")
+            ghost = os.path.join(clips_dir, "clip_3513350_20261217_212922")
+
+            _write_clip(perm, "fg_3513350_20261123_105330", b"\x10\x01\x40\x00")
+            _write_clip(no_pb, "fg_3513350_20261123_105331", None)
+
+            self.assertFalse(is_temporary_steam_clip(perm))
+            self.assertFalse(is_temporary_steam_clip(no_pb))
+            self.assertFalse(is_temporary_steam_clip(os.path.join(tmp, "missing_clip")))
+
+            watcher = NewClipWatcher()
+            ready: list[str] = []
+            removed: list[str] = []
+            watcher.new_clip_ready.connect(ready.append)
+            watcher.clip_removed.connect(removed.append)
+            watcher.start([clips_dir])
+
+            # Case 1: temporary=1 present when container fires.
+            _write_clip(temp_immediate, "fg_3513350_20261123_105330", b"\x10\x01\x40\x01")
+            self.assertTrue(is_temporary_steam_clip(temp_immediate))
+            watcher._on_container_changed(clips_dir)
+            self.assertNotIn(temp_immediate, watcher._pending)
+
+            # Case 2: folder appears without clip.pb first, then clip.pb with temporary=1 arrives.
+            _write_clip(temp_delayed, "fg_3513350_20261123_105330", None)
+            watcher._on_container_changed(clips_dir)
+            self.assertIn(temp_delayed, watcher._pending)
+            with open(os.path.join(temp_delayed, "clip.pb"), "wb") as handle:
+                handle.write(b"\x10\x01\x40\x01")
+            watcher._pending[temp_delayed]["stable_at"] = time.monotonic() - 10.0
+            watcher._check_pending()
+            self.assertNotIn(temp_delayed, watcher._pending)
+            self.assertEqual(ready, [])
+
+            # Scanner keeps the permanent clip (even sharing fg_3513350_20261123_105330)
+            # and drops both temporary clips.
+            discovered, _dupes = discover_clip_paths([clips_dir])
+            norm_discovered = [os.path.normpath(p) for p in discovered]
+            self.assertIn(os.path.normpath(perm), norm_discovered)
+            self.assertNotIn(os.path.normpath(temp_immediate), norm_discovered)
+            self.assertNotIn(os.path.normpath(temp_delayed), norm_discovered)
+
+            # Cache loader with require_exists=True drops vanished ghosts and temporary clips.
+            def _row(path: str) -> ScannedClip:
+                return ScannedClip(
+                    full_path=path,
+                    game_name="   Wuthering Waves",
+                    rec_type="🎬 Clip",
+                    date_display="18 December 2026\n01:30 AM",
+                    duration_str="11s",
+                    app_id="3513350",
+                    icon_disk_path="",
+                    use_unknown_icon=False,
+                    health_level="healthy",
+                    health_issues=[],
+                )
+
+            save_clips_library_cache(
+                cache_dir,
+                library_roots=[clips_dir],
+                clips=[_row(perm), _row(temp_immediate), _row(ghost)],
+            )
+            kept = clips_from_library_cache(
+                cache_dir,
+                library_roots=[clips_dir],
+                require_exists=True,
+            )
+            self.assertEqual(
+                [os.path.normpath(r.full_path) for r in kept],
+                [os.path.normpath(perm)],
+            )
+
+            # Deleting temporary clips does not trigger clip_removed.
+            shutil.rmtree(temp_immediate)
+            shutil.rmtree(temp_delayed)
+            watcher._on_container_changed(clips_dir)
+            self.assertEqual(removed, [])
+            watcher.stop()
+
+    def test_remove_library_clip_paths_surgical_without_grid_rebuild(self) -> None:
+        import os
+        import tempfile
+
+        from PySide6.QtCore import QSize, Qt
+        from PySide6.QtWidgets import (
+            QListWidget,
+            QListWidgetItem,
+            QTableWidget,
+            QTableWidgetItem,
+            QWidget,
+        )
+
+        from steempeg.library.scan import ScannedClip
+        from steempeg.ui.library.controller import LibraryMixin
+        from steempeg.ui.library.grid_view import ClipCard
+
+        class _StubController(LibraryMixin):
+            def __init__(self, paths: list[str]) -> None:
+                table = QTableWidget(len(paths), 4)
+                grid = QListWidget()
+                grid.setViewMode(QListWidget.ViewMode.IconMode)
+                rows: list[ScannedClip] = []
+                cards: dict[str, ClipCard] = {}
+                for row, path in enumerate(paths):
+                    item = QTableWidgetItem(f"Game {row}")
+                    item.setData(Qt.ItemDataRole.UserRole, path)
+                    table.setItem(row, 0, item)
+                    for col in range(1, 4):
+                        table.setItem(row, col, QTableWidgetItem(str(col)))
+
+                    gitem = QListWidgetItem(grid)
+                    gitem.setSizeHint(QSize(200, 140))
+                    gitem.setData(Qt.ItemDataRole.UserRole, row)
+                    gitem.setData(Qt.ItemDataRole.UserRole + 1, path)
+                    card = ClipCard(f"Game {row}", "11s", "CLIP", "", "", row)
+                    grid.setItemWidget(gitem, card)
+                    cards[path] = card
+                    rows.append(
+                        ScannedClip(
+                            full_path=path,
+                            game_name=f"Game {row}",
+                            rec_type="🎬 Clip",
+                            date_display="Today",
+                            duration_str="11s",
+                            app_id="3513350",
+                            icon_disk_path="",
+                            use_unknown_icon=False,
+                            health_level="healthy",
+                            health_issues=[],
+                        )
+                    )
+                ui = QWidget()
+                ui.table_clips = table
+                self.ui = ui
+                self.grid_clips = grid
+                self.cards = cards
+                self._library_clip_rows = rows
+                self._clip_live_paths = {
+                    os.path.normcase(os.path.normpath(p)) for p in paths
+                }
+                self._clips_visual_selected_rows = {
+                    os.path.normcase(os.path.normpath(paths[0]))
+                }
+                self.rebuilt = False
+                self.count_updates = 0
+
+            def build_netflix_grid(self) -> None:
+                self.rebuilt = True
+                raise AssertionError("build_netflix_grid should not run during surgical removal")
+
+            def _update_library_count_label(self) -> None:
+                self.count_updates += 1
+
+        p0 = os.path.join("C:", os.sep, "clips", "clip_3513350_20261218_000000")
+        p1 = os.path.join("C:", os.sep, "clips", "clip_3513350_20261218_000001")
+        p2 = os.path.join("C:", os.sep, "clips", "clip_3513350_20261218_000002")
+        ctrl = _StubController([p0, p1, p2])
+        try:
+            removed = ctrl._remove_library_clip_paths_from_ui([p0.upper()])
+            self.assertEqual(removed, 1)
+            self.assertFalse(ctrl.rebuilt)
+            self.assertEqual(ctrl.count_updates, 1)
+            self.assertEqual(ctrl.ui.table_clips.rowCount(), 2)
+            self.assertEqual(ctrl.grid_clips.count(), 2)
+            self.assertEqual([r.full_path for r in ctrl._library_clip_rows], [p1, p2])
+            self.assertNotIn(os.path.normcase(os.path.normpath(p0)), ctrl._clip_live_paths)
+            self.assertNotIn(
+                os.path.normcase(os.path.normpath(p0)),
+                ctrl._clips_visual_selected_rows,
+            )
+
+            # Surviving ClipCard instances must be preserved verbatim with updated row_idx.
+            for idx, expected_path in enumerate((p1, p2)):
+                gitem = ctrl.grid_clips.item(idx)
+                self.assertEqual(gitem.data(Qt.ItemDataRole.UserRole), idx)
+                self.assertEqual(gitem.data(Qt.ItemDataRole.UserRole + 1), expected_path)
+                self.assertIs(ctrl.grid_clips.itemWidget(gitem), ctrl.cards[expected_path])
+                self.assertEqual(ctrl.cards[expected_path].row_idx, idx)
+
+            # Missing folder deletion returns cleanly without raising.
+            with tempfile.TemporaryDirectory() as tmp:
+                ctrl._rmtree_clip_folder(os.path.join(tmp, "already_gone"))
+        finally:
+            ctrl.grid_clips.close()
+            ctrl.ui.table_clips.close()
+            ctrl.ui.close()
 
 
 if __name__ == "__main__":
