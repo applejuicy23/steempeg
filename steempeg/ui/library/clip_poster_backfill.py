@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from collections import OrderedDict
-from threading import Event
+from threading import Event, Semaphore
 
 from PySide6.QtCore import (
     QObject, QRect, QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, Signal, Slot,
@@ -44,6 +44,11 @@ def read_progressive_poster(path: str, dpr: float = 1.0) -> QImage:
     return image
 
 
+_FFMPEG_POSTER_SEM = Semaphore(1)
+_MAX_VISIBLE_WORKERS = 4
+_MAX_NEARBY_WORKERS = 2
+
+
 class _ReadProgressivePoster(QRunnable):
     def __init__(self, owner, generation: int, path: str, cancelled: Event):
         super().__init__()
@@ -58,11 +63,23 @@ class _ReadProgressivePoster(QRunnable):
         image = QImage()
         try:
             if not self._cancelled.is_set():
-                thumb = find_clip_thumbnail(path) or probe_clip_poster_cache(owner.cache_dir, path)
+                thumb = (
+                    find_clip_thumbnail(path)
+                    or probe_clip_poster_cache(owner.cache_dir, path)
+                )
                 if not thumb:
-                    thumb = extract_clip_poster_frame(
-                        path, owner.cache_dir, cancelled=self._cancelled,
-                    )
+                    while not self._cancelled.is_set():
+                        if _FFMPEG_POSTER_SEM.acquire(timeout=0.05):
+                            try:
+                                if not self._cancelled.is_set():
+                                    thumb = extract_clip_poster_frame(
+                                        path,
+                                        owner.cache_dir,
+                                        cancelled=self._cancelled,
+                                    )
+                            finally:
+                                _FFMPEG_POSTER_SEM.release()
+                            break
                 if not self._cancelled.is_set():
                     image = read_progressive_poster(thumb, owner.dpr)
         except OSError:
@@ -124,7 +141,7 @@ class ProgressivePosters(QObject):
         self._visible = dict.fromkeys(visible)
         self._nearby = dict.fromkeys(nearby)
         if (
-            len(self._running) == 2
+            len(self._running) >= _MAX_VISIBLE_WORKERS
             and self._current_visible.isdisjoint(self._running)
             and any(self._needs_image(path) for path in visible)
         ):
@@ -167,25 +184,45 @@ class ProgressivePosters(QObject):
         return path not in self._images and path not in self._failed
 
     def _pump(self) -> None:
-        # One worker normally. A second slot lets the new viewport pass an old
-        # FFmpeg job that may still be producing a poster off screen.
-        limit = 2 if self._current_visible.isdisjoint(self._running) else 1
-        if len(self._running) >= limit:
-            return
-        for queue in (self._visible, self._nearby, self._visited):
-            if queue is not self._visible and self._running:
-                return
-            if queue is self._visited and self._idle.isActive():
-                return
-            while queue:
-                path = next(reversed(queue)) if queue is self._visited else next(iter(queue))
-                del queue[path]
-                if not self._needs_image(path) or path in self._running:
+        while True:
+            for queue in (self._visible, self._nearby, self._visited):
+                if queue is self._visible:
+                    limit = _MAX_VISIBLE_WORKERS
+                elif queue is self._nearby:
+                    if self._visible or len(self._running) >= _MAX_NEARBY_WORKERS:
+                        continue
+                    limit = _MAX_NEARBY_WORKERS
+                else:
+                    if (
+                        self._visible
+                        or self._nearby
+                        or self._idle.isActive()
+                        or self._running
+                    ):
+                        return
+                    limit = 1
+                if len(self._running) >= limit:
+                    return
+                while queue:
+                    path = (
+                        next(reversed(queue))
+                        if queue is self._visited
+                        else next(iter(queue))
+                    )
+                    del queue[path]
+                    if not self._needs_image(path) or path in self._running:
+                        continue
+                    cancelled = self._running[path] = Event()
+                    QThreadPool.globalInstance().start(
+                        _ReadProgressivePoster(
+                            self, self._generation, path, cancelled
+                        )
+                    )
+                    break
+                else:
                     continue
-                cancelled = self._running[path] = Event()
-                QThreadPool.globalInstance().start(
-                    _ReadProgressivePoster(self, self._generation, path, cancelled)
-                )
+                break
+            else:
                 return
 
     @Slot(int, str, QImage)
