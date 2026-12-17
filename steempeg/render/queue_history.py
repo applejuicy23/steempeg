@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import uuid
 from dataclasses import dataclass, field
@@ -15,6 +16,18 @@ from steempeg.render.queue import JobStatus, RenderJob, RenderQueue, job_from_di
 MAX_BATCHES = 50
 
 
+def _optional_nonneg_float(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed) or parsed < 0.0:
+        return None
+    return parsed
+
+
 @dataclass
 class RenderBatchRecord:
     id: str
@@ -22,6 +35,8 @@ class RenderBatchRecord:
     finished_at: str
     cancelled: bool
     jobs: List[Dict[str, Any]] = field(default_factory=list)
+    elapsed_seconds: Optional[float] = None
+    pause_seconds: Optional[float] = None
 
     @property
     def completed_count(self) -> int:
@@ -36,13 +51,20 @@ class RenderBatchRecord:
         return sum(1 for j in self.jobs if j.get("status") == "cancelled")
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        payload: Dict[str, Any] = {
             "id": self.id,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "cancelled": self.cancelled,
             "jobs": self.jobs,
         }
+        elapsed = _optional_nonneg_float(self.elapsed_seconds)
+        if elapsed is not None:
+            payload["elapsed_seconds"] = round(elapsed, 3)
+        pause = _optional_nonneg_float(self.pause_seconds)
+        if pause is not None:
+            payload["pause_seconds"] = round(pause, 3)
+        return payload
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> Optional["RenderBatchRecord"]:
@@ -57,6 +79,8 @@ class RenderBatchRecord:
             finished_at=str(data.get("finished_at", "")),
             cancelled=bool(data.get("cancelled", False)),
             jobs=jobs,
+            elapsed_seconds=_optional_nonneg_float(data.get("elapsed_seconds")),
+            pause_seconds=_optional_nonneg_float(data.get("pause_seconds")),
         )
 
 
@@ -69,6 +93,8 @@ def snapshot_queue_batch(
     *,
     started_at: str,
     cancelled: bool = False,
+    elapsed_seconds: Optional[float] = None,
+    pause_seconds: Optional[float] = None,
 ) -> RenderBatchRecord:
     """Capture the current queue as a history batch (queued jobs → cancelled if batch aborted)."""
     jobs: List[Dict[str, Any]] = []
@@ -85,10 +111,18 @@ def snapshot_queue_batch(
         finished_at=_utc_now_iso(),
         cancelled=cancelled,
         jobs=jobs,
+        elapsed_seconds=_optional_nonneg_float(elapsed_seconds),
+        pause_seconds=_optional_nonneg_float(pause_seconds),
     )
 
 
-def snapshot_completed_job(job: RenderJob, output_file: str) -> RenderBatchRecord:
+def snapshot_completed_job(
+    job: RenderJob,
+    output_file: str,
+    *,
+    elapsed_seconds: Optional[float] = None,
+    pause_seconds: Optional[float] = None,
+) -> RenderBatchRecord:
     """Persist a single finished export as a one-job history batch."""
     entry = job_to_dict(job)
     entry["status"] = JobStatus.COMPLETED.value
@@ -101,6 +135,8 @@ def snapshot_completed_job(job: RenderJob, output_file: str) -> RenderBatchRecor
         finished_at=now,
         cancelled=False,
         jobs=[entry],
+        elapsed_seconds=_optional_nonneg_float(elapsed_seconds),
+        pause_seconds=_optional_nonneg_float(pause_seconds),
     )
 
 
