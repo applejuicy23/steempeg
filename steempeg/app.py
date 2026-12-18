@@ -7451,6 +7451,16 @@ def main():
 
                 QTimer.singleShot(450, _warm_kofi)
 
+            def _warm_about() -> None:
+                try:
+                    from steempeg.ui.lifecycle import warmup_about_assets
+
+                    warmup_about_assets()
+                except Exception:
+                    logging.exception("About startup warmup failed")
+
+            QTimer.singleShot(600, _warm_about)
+
             if not load_hide_kofi(settings):
                 try:
                     from steempeg.services.kofi_remote import refresh_kofi_url_async

@@ -8,11 +8,12 @@ state through self.
 import logging
 import os
 import sys
+import time
 from functools import lru_cache
 
 import psutil
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QUrl
+from PySide6.QtCore import QEvent, QRectF, QSize, QTimer, Qt, QUrl
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -50,27 +51,24 @@ def _crisp_icon(path, size, dpr=2.0):
     return scaled
 
 
-def _round_pixmap(
+def _color_rgba(color: QColor | None) -> tuple[int, int, int, int] | None:
+    if color is None or not color.isValid():
+        return None
+    return (color.red(), color.green(), color.blue(), color.alpha())
+
+
+@lru_cache(maxsize=32)
+def _round_pixmap_cached(
     path: str,
     size: int,
-    *,
-    plate: QColor | None = None,
-    ring: QColor | None = None,
-    ring_pair: tuple[QColor, QColor] | None = None,
-    ring_split_deg: float = 45.0,
-    ring_width: float = 2.5,
-    content_scale: float = 1.0,
+    plate_rgba: tuple[int, int, int, int] | None,
+    ring_rgba: tuple[int, int, int, int] | None,
+    ring_pair_rgba: tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None,
+    ring_split_deg: float,
+    ring_width: float,
+    content_scale: float,
 ) -> QPixmap:
-    """Circular crop for About developer / powered-by badges.
-
-    Optional ``plate`` fills the disc; ``ring`` strokes a solid rim
-    (FFmpeg: dark plate + green rim). ``ring_pair`` draws a hard two-tone
-    rim split along a diameter (PyAV blue/yellow along the logo slant).
-    ``ring_split_deg`` is the Qt arc start for the first colour (0° = 3
-    o'clock, CCW); 45° puts the split on the PyAV top-right→bottom-left
-    diagonal with colour[0] on the NW half.
-    ``content_scale`` < 1 insets the mark inside the disc.
-    """
+    """Cached circular badge renderer for About developer / powered-by artwork."""
     raw = QPixmap(path)
     if raw.isNull():
         return QPixmap()
@@ -99,15 +97,15 @@ def _round_pixmap(
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     path_clip = QPainterPath()
     path_clip.addEllipse(0.0, 0.0, float(size), float(size))
-    if plate is not None:
+    if plate_rgba is not None:
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(plate)
+        painter.setBrush(QColor(*plate_rgba))
         painter.drawEllipse(0, 0, size, size)
     painter.setClipPath(path_clip)
     ox = (size - square.width()) // 2
     oy = (size - square.height()) // 2
     painter.drawPixmap(ox, oy, square)
-    if ring_width > 0 and (ring_pair is not None or ring is not None):
+    if ring_width > 0 and (ring_pair_rgba is not None or ring_rgba is not None):
         # Stroke after the mark so the rim stays visible on top.
         painter.setClipping(False)
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -118,27 +116,117 @@ def _round_pixmap(
             float(size) - float(ring_width),
             float(size) - float(ring_width),
         )
-        if ring_pair is not None:
+        if ring_pair_rgba is not None:
             # Two flat-cap semicircles → hard split on the logo diagonal.
             start = float(ring_split_deg)
-            for color, arc_start in (
-                (ring_pair[0], start),
-                (ring_pair[1], start + 180.0),
+            for rgba, arc_start in (
+                (ring_pair_rgba[0], start),
+                (ring_pair_rgba[1], start + 180.0),
             ):
-                pen = QPen(color)
+                pen = QPen(QColor(*rgba))
                 pen.setWidthF(float(ring_width))
                 pen.setCosmetic(False)
                 pen.setCapStyle(Qt.PenCapStyle.FlatCap)
                 painter.setPen(pen)
                 painter.drawArc(rim, int(round(arc_start * 16)), 180 * 16)
-        else:
-            pen = QPen(ring)
+        elif ring_rgba is not None:
+            pen = QPen(QColor(*ring_rgba))
             pen.setWidthF(float(ring_width))
             pen.setCosmetic(False)
             painter.setPen(pen)
             painter.drawEllipse(rim)
     painter.end()
     return out
+
+
+def _round_pixmap(
+    path: str,
+    size: int,
+    *,
+    plate: QColor | None = None,
+    ring: QColor | None = None,
+    ring_pair: tuple[QColor, QColor] | None = None,
+    ring_split_deg: float = 45.0,
+    ring_width: float = 2.5,
+    content_scale: float = 1.0,
+) -> QPixmap:
+    """Circular crop for About developer / powered-by badges.
+
+    Optional ``plate`` fills the disc; ``ring`` strokes a solid rim
+    (FFmpeg: dark plate + green rim). ``ring_pair`` draws a hard two-tone
+    rim split along a diameter (PyAV blue/yellow along the logo slant).
+    ``ring_split_deg`` is the Qt arc start for the first colour (0° = 3
+    o'clock, CCW); 45° puts the split on the PyAV top-right→bottom-left
+    diagonal with colour[0] on the NW half.
+    ``content_scale`` < 1 insets the mark inside the disc.
+    """
+    pair_rgba = None
+    if ring_pair is not None:
+        c0 = _color_rgba(ring_pair[0]) or (0, 0, 0, 0)
+        c1 = _color_rgba(ring_pair[1]) or (0, 0, 0, 0)
+        pair_rgba = (c0, c1)
+    cached = _round_pixmap_cached(
+        os.path.normpath(path) if path else "",
+        int(size),
+        _color_rgba(plate),
+        _color_rgba(ring),
+        pair_rgba,
+        float(ring_split_deg),
+        float(ring_width),
+        float(content_scale),
+    )
+    return QPixmap(cached) if not cached.isNull() else QPixmap()
+
+
+def warmup_about_assets() -> None:
+    """Pre-decode About logos, circular badges, and Fredoka font after startup."""
+    try:
+        t0 = time.perf_counter()
+        from steempeg.infra.client_info import client_platform
+        from steempeg.ui.icon_assets import info_icon, load_pixmap
+        from steempeg.ui.icon_utils import app_logo_pixmap
+        from steempeg.ui.kofi_dialog import kofi_cup_pixmap, register_bundled_fredoka
+
+        plat = client_platform()
+        _crisp_icon(themed_asset_path("logo.png"), 110, dpr=1.0)
+        _crisp_icon(get_resource_path("phibechipeegg.png"), 110, dpr=1.0)
+        _round_pixmap(get_resource_path("applejuicy23.png"), 48)
+        _round_pixmap(
+            get_resource_path("ffmpeg.png"),
+            68,
+            plate=QColor("#121317"),
+            ring=QColor("#2f9a35"),
+            ring_width=1.25,
+            content_scale=0.72,
+        )
+        _round_pixmap(
+            get_resource_path("pyav.png"),
+            68,
+            plate=QColor("#121317"),
+            ring_pair=(QColor("#4A84C4"), QColor("#E4B53A")),
+            ring_split_deg=45.0,
+            ring_width=1.25,
+            content_scale=0.72,
+        )
+        _round_pixmap(
+            get_resource_path("mpv.png"),
+            68,
+            plate=QColor("#121317"),
+            ring=QColor("#8B3DB8"),
+            ring_width=1.25,
+            content_scale=0.72,
+        )
+        _crisp_icon(get_resource_path("github.jpg"), 18)
+        _crisp_icon(get_resource_path("steam.png"), 18)
+        info_icon(14)
+        app_logo_pixmap(14)
+        if plat.icon_asset:
+            load_pixmap(plat.icon_asset, 14)
+        register_bundled_fredoka()
+        kofi_cup_pixmap(16)
+        logging.info("About warmup: done in %.1f ms", (time.perf_counter() - t0) * 1000.0)
+    except Exception:
+        logging.debug("About asset warmup failed; lazy loading remains active", exc_info=True)
 
 
 class _AboutLinkLabel(QLabel):
@@ -928,6 +1016,7 @@ class LifecycleMixin:
         if getattr(self, '_about_is_open', False):
             return  # Block if already open
         self._about_is_open = True
+        opened_at = time.perf_counter()
 
         from steempeg.ui import ui_theme as ut
         from steempeg.ui.settings_prefs import load_hide_kofi, resolve_steempeg_pro
@@ -978,6 +1067,7 @@ class LifecycleMixin:
         content = QVBoxLayout(card)
         content.setContentsMargins(28, 28, 28, 22)
         content.setSpacing(10)
+        t_shell = time.perf_counter()
 
         # --- Centered brand ---
         logo_row = QHBoxLayout()
@@ -1073,6 +1163,7 @@ class LifecycleMixin:
         content.addWidget(desc)
 
         content.addSpacing(10)
+        t_header = time.perf_counter()
 
         # --- Developer + links: match description column width ---
         mid_wrap = QWidget()
@@ -1281,11 +1372,37 @@ class LifecycleMixin:
             dialog.ensurePolished()
 
         dialog.apply_ui_theme_chrome = apply_ui_theme_chrome  # type: ignore[attr-defined]
+        t_body = time.perf_counter()
         dialog.ensurePolished()
         # Font metrics differ between rasterizers. Keep the shared layout, but
         # never compress its labels below their actual minimum height.
         dialog.layout().activate()
         dialog.setFixedHeight(max(about_h, dialog.minimumSizeHint().height()))
+        t_polish = time.perf_counter()
+        dialog._live_scale_keep_centered = True
+        from steempeg.ui.widgets.dialog_chrome import center_dialog_on_host
+
+        center_dialog_on_host(dialog, self.ui)
+        t_center = time.perf_counter()
+        build_ms = (t_center - opened_at) * 1000.0
+        logging.info(
+            "About opening: build_ms=%.1f "
+            "(shell=%.1f header=%.1f body=%.1f polish=%.1f center=%.1f)",
+            build_ms,
+            (t_shell - opened_at) * 1000.0,
+            (t_header - t_shell) * 1000.0,
+            (t_body - t_header) * 1000.0,
+            (t_polish - t_body) * 1000.0,
+            (t_center - t_polish) * 1000.0,
+        )
+        QTimer.singleShot(
+            0,
+            dialog,
+            lambda t0=opened_at: logging.info(
+                "About ready: first_ui_turn_ms=%.1f",
+                (time.perf_counter() - t0) * 1000.0,
+            ),
+        )
 
         try:
             dialog.exec()
