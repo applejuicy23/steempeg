@@ -5,6 +5,7 @@ back to a default / are skipped, just like the original code.
 """
 import json
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -21,19 +22,26 @@ def read_json(path, default=None):
         return default
 
 
-def write_text_atomic(path, text: str) -> None:
+def write_text_atomic(path, text: str, *, fsync: bool | None = None) -> None:
     """Writes UTF-8 text to a temp file next to `path`, then swaps it in.
 
     A crash mid-write leaves the old file intact instead of a truncated one.
     Raises OSError when the file cannot be written.
     """
+    if fsync is None:
+        # On Linux Btrfs, fsync() on a new file triggers a full transaction
+        # commit that synchronously flushes gigabytes of dirty FFmpeg output
+        # pages on the calling thread. write + flush + os.replace is already
+        # atomic against app crashes; Windows keeps os.fsync().
+        fsync = sys.platform == "win32"
     Path(path).parent.mkdir(parents=True, exist_ok=True)   # make sure the folder exists
     # Unique per call so two writers of the same file never share a temp file.
     tmp_path = f"{path}.{uuid.uuid4().hex[:8]}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         f.write(text)
         f.flush()
-        os.fsync(f.fileno())
+        if fsync:
+            os.fsync(f.fileno())
     last_error = None
     # Windows refuses the replace while an antivirus or indexer briefly holds the target.
     for attempt in range(5):
