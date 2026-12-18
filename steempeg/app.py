@@ -698,6 +698,12 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 logging.exception("configure_runtime_prefs failed")
         logging.info("Logs dir: %s", self.logs_dir)
         logging.info("Cache dir: %s", self.cache_dir)
+        scale_status = getattr(QApplication.instance(), "native_interface_scale_status", None)
+        if scale_status:
+            if "disabled" in scale_status.lower():
+                logging.warning("%s", scale_status)
+            else:
+                logging.info("%s", scale_status)
         try:
             from steempeg.infra.installed_version import sync_installed_display_version
 
@@ -5161,13 +5167,57 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
     def _flush_ui_density_after_resize(self):
         self._apply_responsive_layout_mins(apply_density=True)
 
-    def _apply_native_scale_layout(self, _scale):
+    def _apply_native_scale_layout(self, scale):
         """Settle density and the render strip before Qt Live resumes painting."""
         timer = getattr(self, "_density_resize_timer", None)
         if timer is not None:
             timer.stop()
         self._flush_ui_density_after_resize()
         self._settle_portable_like_dash()
+        self._schedule_live_interface_scale_save(scale)
+
+    def _schedule_live_interface_scale_save(self, scale) -> None:
+        """Persist Qt Live scale changes without hitting disk mid-resize."""
+        from steempeg.ui.settings_prefs import normalize_interface_scale
+
+        percent = normalize_interface_scale(int(getattr(scale, "percent", 0) or 0))
+        if not percent:
+            return
+        self._pending_live_interface_scale_save = percent
+        timer = getattr(self, "_live_scale_save_timer", None)
+        if timer is None:
+            parent = getattr(self, "ui", None)
+            timer = QTimer(parent if parent is not None else self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._flush_live_interface_scale_save)
+            self._live_scale_save_timer = timer
+        timer.start(150)
+
+    def _flush_live_interface_scale_save(self) -> None:
+        """Write any pending Qt Live scale change to ``settings.json``."""
+        timer = getattr(self, "_live_scale_save_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+        pending = getattr(self, "_pending_live_interface_scale_save", None)
+        self._pending_live_interface_scale_save = None
+        if pending is None:
+            return
+        from steempeg.ui.settings_prefs import KEY_INTERFACE_SCALE, normalize_interface_scale
+
+        percent = normalize_interface_scale(pending)
+        if not percent:
+            return
+        current = 0
+        if hasattr(self, "load_user_settings"):
+            try:
+                current = normalize_interface_scale(
+                    (self.load_user_settings() or {}).get(KEY_INTERFACE_SCALE)
+                )
+            except Exception:
+                current = 0
+        if current != percent and hasattr(self, "save_user_settings"):
+            if self.save_user_settings(KEY_INTERFACE_SCALE, percent):
+                logging.info("Saved Qt Live interface scale: %d%%", percent)
 
     def _apply_responsive_layout_mins(self, *, apply_density: bool = True):
         """Lerp panel mins + chrome density with window width + physical PPI."""

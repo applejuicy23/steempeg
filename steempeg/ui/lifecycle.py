@@ -719,6 +719,8 @@ class LifecycleMixin:
             self._library_ui_persist_ready = True
         if hasattr(self, "_persist_library_ui_state"):
             self._persist_library_ui_state()
+        if hasattr(self, "_flush_live_interface_scale_save"):
+            self._flush_live_interface_scale_save()
 
         if hasattr(self.ui, "main_splitter"):
             self.save_layout_setting("main_splitter_sizes", self.ui.main_splitter.sizes())
@@ -761,6 +763,8 @@ class LifecycleMixin:
             self._library_ui_persist_ready = True
         if hasattr(self, "_persist_library_ui_state"):
             self._persist_library_ui_state()
+        if hasattr(self, "_flush_live_interface_scale_save"):
+            self._flush_live_interface_scale_save()
         print("CLEANING BEFORE CLOSING...")
         if hasattr(self, '_stop_timeline_thumb_batch'):
             self._stop_timeline_thumb_batch()

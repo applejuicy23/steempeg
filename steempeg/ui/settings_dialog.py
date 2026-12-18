@@ -4637,6 +4637,8 @@ def schedule_settings_warmup(app, *, initial_delay_ms: int = 250) -> None:
 
 def show_settings_dialog(app, *, settings_layout: str | None = None) -> None:
     """Opens Settings modally; Dev passes ``settings_layout`` to preview the other frames."""
+    if hasattr(app, "_flush_live_interface_scale_save"):
+        app._flush_live_interface_scale_save()
     opened_at = time.perf_counter()
     warmup = None
     if settings_layout is None and isinstance(getattr(app, "ui", None), QWidget):
