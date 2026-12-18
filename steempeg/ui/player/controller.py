@@ -3350,21 +3350,19 @@ class PlayerMixin(VideoSurfaceInput):
             return False
         player = self.player
         try:
-            # On Windows and Linux the FFmpeg DASH demuxer can remain latched
-            # in EOF after the clip finishes.  A regular seek then either raises
-            # MPV_ERROR or is silently ignored, which makes the playhead appear
-            # stuck at the right edge until the centre Play button restarts the
-            # stream.  Re-open the same MPD at the requested position, just
-            # like the transport restart path does, so dragging works from
-            # the finished state as well.
-            if (
-                bool(getattr(player, "eof_reached", False))
-                and not getattr(self, "_restart_from_eof", False)
-                and str(getattr(player, "path", "") or "").lower().rsplit(",", 2)[0].endswith(".mpd")
-            ):
+            # On Windows and Linux the FFmpeg DASH demuxer latches in EOF once
+            # playback finishes or once read-ahead consumes the final chunk
+            # (demuxer_cache_state["eof"] == True, even before eof_reached).
+            # A regular seek then raises MPV_ERROR or returns AVERROR_EOF and
+            # teleports the playhead to the end. Re-open the MPD at target_sec.
+            from steempeg.core.dash.mpd_playback import mpv_dash_demuxer_at_eof
+
+            if mpv_dash_demuxer_at_eof(player):
                 path = player.path
-                player.loadfile(path, start=max(0.0, float(position_sec)))
+                target_sec = max(0.0, float(position_sec))
+                player.loadfile(path, start=target_sec)
                 self._restart_from_eof = True
+                self._restart_from_eof_target_ms = target_sec * 1000.0
                 until = time.time() + 0.75
                 self._ignore_vlc_until = until
                 canvas = getattr(getattr(self, "custom_timeline", None), "canvas", None)

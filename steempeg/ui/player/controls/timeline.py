@@ -497,6 +497,7 @@ class TimelineCanvas(QWidget):
         self._MARKER_DRAG_THRESHOLD_PX = 6.0
         self.last_frame_time = time.perf_counter()
         self._last_drag_seek_at = 0.0
+        self._last_emitted_seek_ms: float | None = None
         self._drag_seek_timer = QTimer(self)
         self._drag_seek_timer.setSingleShot(True)
         self._drag_seek_timer.timeout.connect(self._flush_drag_seek)
@@ -1797,6 +1798,7 @@ class TimelineCanvas(QWidget):
         # visual_ms from the previous clip cannot clamp to "end of bar".
         if self.duration_ms <= 0:
             self._eof_gliding = False
+            self._last_emitted_seek_ms = None
             self.visual_ms = 0.0
             self.target_ms = 0.0
             self.vlc_last_update_time = time.perf_counter()
@@ -1888,9 +1890,14 @@ class TimelineCanvas(QWidget):
                     )
                     if not in_seg:
                         first_start = float(segs[0].start_ms)
-                        player.seek(
-                            first_start / 1000.0, reference="absolute", precision="exact"
-                        )
+                        from steempeg.core.dash.mpd_playback import mpv_dash_demuxer_at_eof
+
+                        if mpv_dash_demuxer_at_eof(player):
+                            player.loadfile(player.path, start=max(0.0, first_start / 1000.0))
+                        else:
+                            player.seek(
+                                first_start / 1000.0, reference="absolute", precision="exact"
+                            )
                         self.force_jump(first_start, seek=False)
                         return False
             return True
@@ -1912,7 +1919,12 @@ class TimelineCanvas(QWidget):
             self._remember_repeat_range()
             self._repeat_last_ms = None
             if bounds and (position is None or not start <= position * 1000 < end):
-                player.seek(start / 1000.0, reference="absolute", precision="exact")
+                from steempeg.core.dash.mpd_playback import mpv_dash_demuxer_at_eof
+
+                if mpv_dash_demuxer_at_eof(player):
+                    player.loadfile(player.path, start=max(0.0, start / 1000.0))
+                else:
+                    player.seek(start / 1000.0, reference="absolute", precision="exact")
                 self.force_jump(start, seek=False)
                 return False
         return True
@@ -3389,7 +3401,15 @@ class TimelineCanvas(QWidget):
         if event.button() != Qt.LeftButton: return
         if self.drag_state == 'playhead':
             self.user_seek_lock_time = time.time() + 0.15
-            self.update_playhead(event.position().x())
+            release_ms = self._clamp_playhead(self.x_to_ms(event.position().x()))
+            if (
+                self._drag_seek_timer.isActive()
+                or self._last_emitted_seek_ms is None
+                or abs(release_ms - self._last_emitted_seek_ms) >= 1.0
+            ):
+                self.update_playhead(event.position().x())
+            else:
+                self._drag_seek_timer.stop()
             self._begin_seek_hold(self.visual_ms)
             self.resume_requested.emit()
         elif self.drag_state in ['trim_l', 'trim_r']:
@@ -3561,7 +3581,9 @@ class TimelineCanvas(QWidget):
             last_seg = self.trim_controller.segments[-1]
             if target >= last_seg.end_ms:
                 target = max(float(last_seg.start_ms), float(last_seg.end_ms) - 1.0)
-        self.seek_requested.emit(int(target))
+        target_int = int(target)
+        self._last_emitted_seek_ms = float(target_int)
+        self.seek_requested.emit(target_int)
     def leaveEvent(self, event):
         # Popup grab (context menu) synthesizes Leave even while the cursor is
         # still over this canvas — keep marker hover so selection/RMB stay alive.

@@ -699,3 +699,34 @@ def existing_playback_cache_for_play(
     if not os.path.isfile(sibling):
         return None
     return existing_playback_cache(sibling, quality_id=quality_id)
+
+
+def mpv_dash_demuxer_at_eof(player) -> bool:
+    """True when *player* holds a DASH ``.mpd`` whose playback or demuxer hit EOF.
+
+    FFmpeg's ``dashdec`` with ``<SegmentTimeline>`` can latch at EOF once the
+    demuxer finishes reading the final chunk — even while ``eof_reached`` is
+    still False. Subsequent ``seek`` calls then return ``AVERROR_EOF`` and
+    teleport the playhead to the end unless the MPD is reopened with
+    ``loadfile(path, start=...)``.
+    """
+    if player is None:
+        return False
+    try:
+        path = str(getattr(player, "path", "") or "")
+    except Exception:
+        return False
+    if not path.lower().rsplit(",", 2)[0].endswith(".mpd"):
+        return False
+    try:
+        if bool(getattr(player, "eof_reached", False)):
+            return True
+    except Exception:
+        pass
+    try:
+        state = getattr(player, "demuxer_cache_state", None)
+        if isinstance(state, dict) and bool(state.get("eof", False)):
+            return True
+    except Exception:
+        pass
+    return False

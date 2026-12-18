@@ -1096,22 +1096,24 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         """Seeks mpv to an absolute position in milliseconds."""
         if self._player is None:
             return False
+        from steempeg.core.dash.mpd_playback import mpv_dash_demuxer_at_eof
+
         player = self._player
         target_ms = max(0.0, ms)
+        at_end = bool(getattr(player, "eof_reached", False))
+        reopen = mpv_dash_demuxer_at_eof(player)
         try:
-            at_end = bool(player.eof_reached)
-            path = player.path if at_end and sys.platform.startswith("linux") else None
-            if path and path.lower().rsplit(",", 2)[0].endswith(".mpd"):
-                # A completed DASH stream can keep returning EOF on a normal seek.
-                player.loadfile(path, start=target_ms / 1000.0)
+            if reopen:
+                # A completed/EOF DASH stream can return EOF on a normal seek.
+                player.loadfile(player.path, start=target_ms / 1000.0)
             else:
                 player.seek(target_ms / 1000.0, reference="absolute", precision="exact")
         except Exception:
             logging.debug("Express player: seek failed", exc_info=True)
             return False
         else:
-            self._replay_deadline = time.monotonic() + 1.5 if at_end else None
-            if at_end:
+            self._replay_deadline = time.monotonic() + 1.5 if (at_end or reopen) else None
+            if at_end or reopen:
                 self._timeline.force_jump(target_ms, seek=False)
             return True
 
