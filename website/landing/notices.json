@@ -25,12 +25,12 @@
       "message": "Thanks for installing Steempeg v63! :3"
     },
     {
-      "id": "v63-known-issues-qt-live",
+      "id": "v63-hotfix-v63f-available",
       "versions": ["63"],
       "critical": true,
-      "title": "Known issues in v63: Qt Live scaling",
-      "message": "Qt Live (Live Interface Scale) currently does not work on Windows and does not save scale/window sizes on Linux.",
-      "details": "We are aware of two Qt Live (Live Interface Scale) regressions in Steempeg v63:\n\n- Windows: Qt Live scaling currently does not work.\n- Linux: interface scale and window sizes are not saved across restarts.\n\nA fix is in progress and will be shipped in an upcoming update."
+      "title": "Hotfix v63f is available (v63 users only)",
+      "message": "If you are on v63, reinstall Steempeg with v63f, or restore a backup / downgrade to v62 and update to v63f again. If you are already on v63f, you can ignore this notice.",
+      "details": "Note: If your About / Update Center already shows v63f, you do NOT need to take any action — you can close and ignore this notice.\n\nFor users still running v63:\n1. Option 1 (Recommended): Download the v63f build from the GitHub v63 release page and reinstall/replace the app files.\n2. Option 2 (Update Center): Restore your previous backup or downgrade to v62 in Update Center, then run the update to v63f again.\n\nv63f fixes Qt Live scaling on Windows compiled builds, Live Interface Scale saving on Windows & Linux, fractional DPI font rendering, Linux Btrfs freezes, and Linux restart issues."
     },
     {
       "id": "v62-smart-renderer-feedback",
