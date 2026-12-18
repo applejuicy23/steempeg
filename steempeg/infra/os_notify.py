@@ -119,12 +119,12 @@ def _toast_exe_candidate() -> str | None:
     Dev/Code Runner processes are ``python.exe``; binding the AUMID shortcut to a
     different exe leaves the taskbar on the blank white file icon.
     """
-    from steempeg.infra.paths import is_frozen_build
+    from steempeg.infra.paths import is_frozen_build, running_executable
 
     if not is_frozen_build():
         return None
-    exe = os.path.abspath(sys.executable)
-    if exe.lower().endswith(".exe") and os.path.isfile(exe):
+    exe = running_executable() or os.path.abspath(sys.executable or "")
+    if exe and exe.lower().endswith(".exe") and os.path.isfile(exe):
         return exe
     return None
 
@@ -133,15 +133,14 @@ def _shortcut_launch_target() -> tuple[str, str, str] | None:
     """``(target, arguments, workdir)`` for the Start Menu AUMID shortcut."""
     if sys.platform != "win32":
         return None
+    exe = _toast_exe_candidate()
+    if exe:
+        return exe, "", str(Path(exe).parent)
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
         installed = Path(local_app_data) / "Programs" / "Steempeg" / "Steempeg.exe"
         if installed.is_file():
             return str(installed), "", str(installed.parent)
-
-    exe = _toast_exe_candidate()
-    if exe:
-        return exe, "", str(Path(exe).parent)
     from steempeg.infra.paths import is_frozen_build
 
     if is_frozen_build():
@@ -278,6 +277,14 @@ Add-Type -TypeDefinition $code -Language CSharp
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         subprocess.run(**kwargs, timeout=20, check=True)
         _shortcut_ready = lnk_path.is_file()
+        if _shortcut_ready and sys.platform == "win32":
+            try:
+                import ctypes
+
+                # SHCNE_UPDATEITEM (0x2000) | SHCNF_PATHW (0x0005)
+                ctypes.windll.shell32.SHChangeNotify(0x00002000, 0x0005, str(lnk_path), None)
+            except Exception:
+                pass
         if _shortcut_ready:
             _log.info(
                 "AUMID shortcut ready: %s → %s %s (icon=%s)",

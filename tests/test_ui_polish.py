@@ -2347,6 +2347,33 @@ class UiPolishTests(unittest.TestCase):
                 {os.path.normpath(clip_p), os.path.normpath(fg_p), os.path.normpath(bg_p)},
             )
 
+    def test_windows_nuitka_aumid_shortcut_uses_running_executable(self) -> None:
+        import tempfile
+        from unittest.mock import patch
+
+        from steempeg.infra import os_notify, paths
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = os.path.join(tmp, "PortableSteempeg")
+            os.makedirs(app_dir, exist_ok=True)
+            real_exe = os.path.join(app_dir, "Steempeg.exe")
+            fake_py = os.path.join(app_dir, "python.exe")
+            with open(real_exe, "wb") as fh:
+                fh.write(b"MZ")
+
+            with (
+                patch.object(os_notify.sys, "platform", "win32"),
+                patch.object(os_notify.sys, "executable", fake_py),
+                patch.object(paths, "is_frozen_build", return_value=True),
+                patch.object(paths, "running_executable", return_value=real_exe),
+                patch.dict(os.environ, {"LOCALAPPDATA": os.path.join(tmp, "empty_localappdata")}),
+            ):
+                self.assertEqual(os_notify._toast_exe_candidate(), real_exe)
+                self.assertEqual(
+                    os_notify._shortcut_launch_target(),
+                    (real_exe, "", app_dir),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
