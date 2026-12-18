@@ -66,6 +66,131 @@ class WindowsLiveScaleTests(unittest.TestCase):
         finally:
             mw.close()
 
+    def test_resolve_set_global_factor_supports_nuitka_root_layout(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from PySide6 import QtGui
+        from PySide6.QtCore import QLibraryInfo
+
+        from steempeg.ui import windows_native_scale as wns
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pyd = root / "PySide6" / "QtGui.pyd"
+            pyd.parent.mkdir(parents=True, exist_ok=True)
+            pyd.write_bytes(b"")
+            root_dll = root / "Qt6Gui.dll"
+            root_dll.write_bytes(b"")
+            other_exe = root / "other" / "python.exe"
+            other_exe.parent.mkdir(parents=True, exist_ok=True)
+            other_exe.write_bytes(b"")
+            loaded_dll = root / "loaded" / "Qt6Gui.dll"
+            loaded_dll.parent.mkdir(parents=True, exist_ok=True)
+            loaded_dll.write_bytes(b"")
+
+            cdll_calls: list[str] = []
+
+            def fake_cdll(path: str):
+                cdll_calls.append(path)
+                return SimpleNamespace(
+                    **{wns._SET_GLOBAL_FACTOR_WINDOWS: lambda _factor: None}
+                )
+
+            with (
+                patch.object(wns.sys, "platform", "win32"),
+                patch.object(wns, "_loaded_windows_qt6_gui_path", return_value=None),
+                patch.object(QtGui, "__file__", str(pyd)),
+                patch.object(QLibraryInfo, "path", return_value=""),
+                patch.object(wns.sys, "executable", str(other_exe)),
+                patch.object(wns.ctypes, "CDLL", side_effect=fake_cdll),
+            ):
+                setter, loaded_from = wns._resolve_set_global_factor(
+                    wns._SET_GLOBAL_FACTOR_WINDOWS
+                )
+            self.assertTrue(callable(setter))
+            self.assertEqual(os.path.normcase(loaded_from), os.path.normcase(str(root_dll)))
+
+            cdll_calls.clear()
+            with (
+                patch.object(wns.sys, "platform", "win32"),
+                patch.object(wns, "_loaded_windows_qt6_gui_path", return_value=loaded_dll),
+                patch.object(QtGui, "__file__", str(pyd)),
+                patch.object(QLibraryInfo, "path", return_value=""),
+                patch.object(wns.sys, "executable", str(other_exe)),
+                patch.object(wns.ctypes, "CDLL", side_effect=fake_cdll),
+            ):
+                _, loaded_from_handle = wns._resolve_set_global_factor(
+                    wns._SET_GLOBAL_FACTOR_WINDOWS
+                )
+            self.assertEqual(
+                os.path.normcase(loaded_from_handle), os.path.normcase(str(loaded_dll))
+            )
+            self.assertEqual(
+                os.path.normcase(cdll_calls[0]), os.path.normcase(str(loaded_dll))
+            )
+
+    def test_live_interface_scale_persists_and_flushes_to_settings(self):
+        import json
+        import tempfile
+
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        _app = QApplication.instance() or QApplication([])
+
+        from steempeg.app import SteempegApp
+        from steempeg.ui.interface_scale import InterfaceScale
+        from steempeg.ui.settings.controller import SettingsMixin
+        from steempeg.ui.settings_prefs import KEY_INTERFACE_SCALE, normalize_interface_scale
+
+        class _ScaleSaveStub(QObject, SettingsMixin):
+            _schedule_live_interface_scale_save = (
+                SteempegApp._schedule_live_interface_scale_save
+            )
+            _flush_live_interface_scale_save = SteempegApp._flush_live_interface_scale_save
+
+            def __init__(self, cache_dir: str) -> None:
+                super().__init__()
+                self.cache_dir = cache_dir
+                self.ui = None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = os.path.join(tmp, "settings.json")
+            stub = _ScaleSaveStub(tmp)
+
+            stub._schedule_live_interface_scale_save(InterfaceScale(110, 100))
+            stub._schedule_live_interface_scale_save(InterfaceScale(125, 100))
+            stub._flush_live_interface_scale_save()
+            with open(settings_path, "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertEqual(saved[KEY_INTERFACE_SCALE], 125)
+            self.assertEqual(normalize_interface_scale(saved[KEY_INTERFACE_SCALE]), 125)
+
+            stub._schedule_live_interface_scale_save(InterfaceScale(100, 125))
+            QTest.qWait(220)
+            with open(settings_path, "r", encoding="utf-8") as fh:
+                saved_after_timer = json.load(fh)
+            self.assertEqual(saved_after_timer[KEY_INTERFACE_SCALE], 100)
+
+    def test_pin_ui_font_uses_vertical_hinting_for_live_fractional_scale(self):
+        from PySide6.QtGui import QFont
+
+        from steempeg.ui.design_tokens import pin_ui_font, ui_qfont
+
+        pinned = pin_ui_font(QFont())
+        self.assertEqual(
+            pinned.hintingPreference(),
+            QFont.HintingPreference.PreferVerticalHinting,
+        )
+        self.assertEqual(
+            ui_qfont(10).hintingPreference(),
+            QFont.HintingPreference.PreferVerticalHinting,
+        )
+
 
 def _check_native_windows():
     import ctypes
