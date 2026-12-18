@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import webbrowser
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl, Signal
@@ -268,7 +269,16 @@ class WhatsNewDialog(SteempegDialog):
         self._notes = QTextEdit()
         self._notes.setReadOnly(True)
         self._notes.setMinimumHeight(80)
-        self._notes.setStyleSheet(ut.update_center_notes_stylesheet())
+        notes_style = ut.update_center_notes_stylesheet()
+        if sys.platform.startswith("linux"):
+            from steempeg.ui.library.library_styles import (
+                LIBRARY_SCROLLBAR_VERTICAL,
+                install_library_vertical_scrollbar,
+            )
+
+            install_library_vertical_scrollbar(self._notes)
+            notes_style += LIBRARY_SCROLLBAR_VERTICAL
+        self._notes.setStyleSheet(notes_style)
         self._notes.setPlaceholderText("Open the full changelog to read the release notes.")
         card.addWidget(self._notes, 1)
 
