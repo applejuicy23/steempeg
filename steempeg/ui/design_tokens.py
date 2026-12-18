@@ -363,11 +363,11 @@ def pin_ui_font(font, *, point_size: int | None = None, pixel_size: int | None =
     if weight is not None:
         font.setWeight(weight)
     font.setStyleHint(QFont.StyleHint.SansSerif)
-    if ui_font_preference_supported():
-        try:
-            font.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
-        except Exception:
-            pass
+    # Keep horizontal kerning consistent under live fractional DPI scaling (110%-150%).
+    try:
+        font.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
+    except Exception:
+        pass
     return font
 
 
