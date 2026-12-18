@@ -1218,8 +1218,10 @@ class UiPolishTests(unittest.TestCase):
     def test_screenshot_toast_uses_modern_chrome_and_no_emojis(self) -> None:
         import tempfile
 
+        from PySide6.QtGui import QFont
         from PySide6.QtWidgets import QApplication, QWidget
 
+        from steempeg.ui import ui_theme as ut
         from steempeg.ui.player.controller import PlayerMixin
         from steempeg.ui.widgets.chrome_buttons import AlignedIconTextButton
 
@@ -1236,15 +1238,39 @@ class UiPolishTests(unittest.TestCase):
             def _hide_screenshot_toast(self) -> None:
                 pass
 
+        prev_theme = ut.get_ui_theme()
         host = _ToastHost()
         with tempfile.TemporaryDirectory() as tmp:
-            host._show_screenshot_toast(tmp)
             try:
+                ut.apply_palette(ut.UI_THEME_TRUE_DARK_OLED)
+                host._show_screenshot_toast(tmp)
                 self.assertEqual(host._screenshot_toast_title.text(), "Screenshot saved")
+                self.assertEqual(
+                    host._screenshot_toast_title.font().weight(), QFont.Weight.Bold
+                )
                 self.assertIsInstance(host._screenshot_toast_btn, AlignedIconTextButton)
                 self.assertIsInstance(
                     host._screenshot_toast_open_btn, AlignedIconTextButton
                 )
+                self.assertEqual(host._screenshot_toast_btn.height(), 32)
+                self.assertEqual(host._screenshot_toast_open_btn.height(), 32)
+                self.assertIn(
+                    "border-radius: 16px",
+                    host._screenshot_toast_btn.styleSheet(),
+                )
+                self.assertIn(
+                    "border-radius: 16px",
+                    host._screenshot_toast_open_btn.styleSheet(),
+                )
+                oled_bg = ut.palette_for(ut.UI_THEME_TRUE_DARK_OLED).bg_elevated
+                self.assertIn(oled_bg, host._screenshot_toast_panel.styleSheet())
+
+                # Re-showing after switching theme re-tints the cached toast.
+                ut.apply_palette(ut.UI_THEME_DEFAULT)
+                host._show_screenshot_toast(tmp)
+                default_bg = ut.palette_for(ut.UI_THEME_DEFAULT).bg_elevated
+                self.assertIn(default_bg, host._screenshot_toast_panel.styleSheet())
+
                 for text in (
                     host._screenshot_toast_title.text(),
                     host._screenshot_toast_label.text(),
@@ -1262,8 +1288,11 @@ class UiPolishTests(unittest.TestCase):
                 self.assertEqual(host._screenshot_toast_btn.text(), "Copied")
                 self.assertEqual(QApplication.clipboard().text(), os.path.normpath(tmp))
             finally:
-                host._screenshot_toast_timer.stop()
-                host._screenshot_toast.close()
+                ut.apply_palette(prev_theme)
+                if hasattr(host, "_screenshot_toast_timer"):
+                    host._screenshot_toast_timer.stop()
+                if hasattr(host, "_screenshot_toast"):
+                    host._screenshot_toast.close()
                 host.ui.close()
 
     def test_original_help_popup_modern_card_and_dismiss(self) -> None:
@@ -2023,6 +2052,300 @@ class UiPolishTests(unittest.TestCase):
             ctrl.grid_clips.close()
             ctrl.ui.table_clips.close()
             ctrl.ui.close()
+
+    def test_progressive_preseed_paints_first_screen_and_reconciles_worker(self) -> None:
+        import os
+        import shutil
+        import tempfile
+
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QIcon
+        from PySide6.QtWidgets import QComboBox, QListWidget, QTableWidget, QWidget
+
+        from steempeg.library.clips_library_cache import save_clips_library_cache
+        from steempeg.library.scan import ScannedClip
+        from steempeg.ui.library.controller import LibraryMixin
+        from steempeg.ui.library.grid_view import ClipCard
+
+        class _ProgressiveStub(LibraryMixin):
+            def __init__(self, cache_dir: str, clips_dir: str) -> None:
+                ui = QWidget()
+                ui.resize(1600, 960)
+                table = QTableWidget(0, 4, ui)
+                ui.table_clips = table
+                grid = QListWidget(ui)
+                grid.setViewMode(QListWidget.ViewMode.IconMode)
+                grid.setGeometry(0, 0, 560, 760)
+                combo = QComboBox(ui)
+                combo.addItem("Default")
+                self.ui = ui
+                self.grid_clips = grid
+                self.combo_sort = combo
+                self.cache_dir = cache_dir
+                self.clips_folders = [clips_dir]
+                self.saved_filter_state = None
+                self._clips_progressive_active = True
+                self._clips_scan_active = False
+                self._scan_snapshot_restore = False
+                self._clips_eager_cards_pending = False
+                self._clip_health_cache = {}
+                self._library_clip_rows = []
+                self._clip_live_paths = set()
+                self._reset_clips_seen()
+
+            def get_game_icon(self, _app_id: str, *, allow_download: bool = False) -> QIcon:
+                return QIcon()
+
+            def _sync_cured_role_on_item(self, _item, _clip_path: str) -> None:
+                pass
+
+            def _is_clip_cured(self, _clip_path: str) -> bool:
+                return False
+
+            def _clip_live_visible(self) -> bool:
+                return True
+
+            def _update_library_count_label(self) -> None:
+                pass
+
+            def sync_clip_card_edge_roles(self) -> None:
+                pass
+
+            def _notify_update_center_library_ready(self) -> None:
+                pass
+
+            def _save_clip_health_cache(self) -> None:
+                pass
+
+            def _purge_inferior_session_siblings(self) -> int:
+                return 0
+
+            def _progressive_clips_post_settle(self) -> None:
+                pass
+
+            def _schedule_clip_duration_backfill(self, *_a, **_kw) -> None:
+                pass
+
+        def _row(path: str) -> ScannedClip:
+            return ScannedClip(
+                full_path=path,
+                game_name="   Wuthering Waves",
+                rec_type="🎬 Clip",
+                date_display="18 December 2026\n01:30 AM",
+                duration_str="11s",
+                app_id="3513350",
+                icon_disk_path="",
+                use_unknown_icon=False,
+                health_level="healthy",
+                health_issues=[],
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clips_dir = os.path.join(tmp, "clips")
+            cache_dir = os.path.join(tmp, "cache")
+            os.makedirs(clips_dir, exist_ok=True)
+            os.makedirs(cache_dir, exist_ok=True)
+
+            p1 = os.path.join(clips_dir, "clip_3513350_20261218_000010")
+            p2 = os.path.join(clips_dir, "clip_3513350_20261218_000020")
+            p3 = os.path.join(clips_dir, "clip_3513350_20261218_000030")
+            p_ghost = os.path.join(clips_dir, "clip_3513350_20261218_000040")
+            p_new = os.path.join(clips_dir, "clip_3513350_20261218_000050")
+            for p in (p1, p2, p3, p_new):
+                os.makedirs(p, exist_ok=True)
+
+            save_clips_library_cache(
+                cache_dir,
+                library_roots=[clips_dir],
+                clips=[_row(p_ghost), _row(p1), _row(p2), _row(p3)],
+            )
+
+            ctrl = _ProgressiveStub(cache_dir, clips_dir)
+            try:
+                ctrl._progressive_seeded_keys = ctrl._seed_progressive_clips_from_cache(
+                    [clips_dir]
+                )
+                ctrl._progressive_live_keys = set()
+                ctrl._progressive_new_rows_added = False
+
+                # Pre-seed dropped vanished p_ghost and materialized visible cards BEFORE show().
+                self.assertEqual(ctrl.ui.table_clips.rowCount(), 3)
+                self.assertEqual(ctrl.grid_clips.count(), 3)
+                initial_paths = [
+                    ctrl.grid_clips.item(i).data(Qt.ItemDataRole.UserRole + 1)
+                    for i in range(3)
+                ]
+                self.assertEqual(initial_paths, [p3, p2, p1])
+                cards_by_path = {}
+                for i, path in enumerate(initial_paths):
+                    card = ctrl.grid_clips.itemWidget(ctrl.grid_clips.item(i))
+                    self.assertIsInstance(card, ClipCard)
+                    cards_by_path[path] = card
+
+                # Simulate p1 disappearing before worker scan finishes while p_new is discovered.
+                shutil.rmtree(p1)
+                ctrl._on_progressive_clips_batch([_row(p3), _row(p2), _row(p_new)])
+                ctrl._on_progressive_clips_finished(3)
+
+                final_paths = [
+                    ctrl.grid_clips.item(i).data(Qt.ItemDataRole.UserRole + 1)
+                    for i in range(ctrl.grid_clips.count())
+                ]
+                self.assertEqual(final_paths, [p_new, p3, p2])
+                self.assertEqual(ctrl.ui.table_clips.rowCount(), 3)
+                # Pre-painted cards for p3 and p2 stayed intact without rebuilding.
+                self.assertIs(
+                    ctrl.grid_clips.itemWidget(ctrl.grid_clips.item(1)),
+                    cards_by_path[p3],
+                )
+                self.assertIs(
+                    ctrl.grid_clips.itemWidget(ctrl.grid_clips.item(2)),
+                    cards_by_path[p2],
+                )
+            finally:
+                posters = getattr(ctrl, "_progressive_clip_posters", None)
+                if posters is not None and hasattr(posters, "clear"):
+                    posters.clear()
+                ctrl.grid_clips.close()
+                ctrl.ui.close()
+
+    def test_about_round_pixmap_cache_warmup_and_timing_log(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtGui import QColor
+        from PySide6.QtWidgets import QDialog, QWidget
+
+        from steempeg.infra.paths import get_resource_path
+        from steempeg.ui.lifecycle import (
+            LifecycleMixin,
+            _round_pixmap,
+            _round_pixmap_cached,
+            warmup_about_assets,
+        )
+
+        _round_pixmap_cached.cache_clear()
+        p1 = _round_pixmap(
+            get_resource_path("ffmpeg.png"),
+            68,
+            plate=QColor("#121317"),
+            ring=QColor("#2f9a35"),
+            ring_width=1.25,
+            content_scale=0.72,
+        )
+        self.assertFalse(p1.isNull())
+        info_after_first = _round_pixmap_cached.cache_info()
+        p2 = _round_pixmap(
+            get_resource_path("ffmpeg.png"),
+            68,
+            plate=QColor("#121317"),
+            ring=QColor("#2f9a35"),
+            ring_width=1.25,
+            content_scale=0.72,
+        )
+        self.assertFalse(p2.isNull())
+        self.assertEqual(p2.cacheKey(), p1.cacheKey())
+        self.assertGreater(
+            _round_pixmap_cached.cache_info().hits, info_after_first.hits
+        )
+
+        with self.assertLogs(level="INFO") as warmup_logs:
+            warmup_about_assets()
+        self.assertTrue(
+            any("About warmup: done in " in msg for msg in warmup_logs.output),
+            warmup_logs.output,
+        )
+
+        class _AboutHost(LifecycleMixin):
+            def __init__(self) -> None:
+                self.ui = QWidget()
+                self.ui.resize(1600, 960)
+
+            def load_user_settings(self) -> dict:
+                return {"steempeg_pro": True}
+
+            def show_report_dialog(self) -> None:
+                pass
+
+            def show_kofi_dialog(self) -> None:
+                pass
+
+        host = _AboutHost()
+        try:
+            with (
+                patch.object(QDialog, "exec", return_value=0),
+                self.assertLogs(level="INFO") as logs,
+            ):
+                host.show_about_dialog()
+            self.assertTrue(
+                any(
+                    "About opening: build_ms=" in msg
+                    and "(shell=" in msg
+                    and "center=" in msg
+                    for msg in logs.output
+                ),
+                logs.output,
+            )
+        finally:
+            host.ui.close()
+
+    def test_clips_from_library_cache_keeps_sibling_video_fg_and_bg(self) -> None:
+        import tempfile
+
+        from steempeg.library.clips_library_cache import (
+            clips_from_library_cache,
+            save_clips_library_cache,
+        )
+        from steempeg.library.scan import ScannedClip
+
+        def _row(path: str, rec_type: str) -> ScannedClip:
+            return ScannedClip(
+                full_path=path,
+                game_name="   Wuthering Waves",
+                rec_type=rec_type,
+                date_display="24 November 2026\n05:34 PM",
+                duration_str="3s",
+                app_id="3513350",
+                icon_disk_path="",
+                use_unknown_icon=False,
+                health_level="healthy",
+                health_issues=[],
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gamerec = os.path.join(tmp, "gamerecordings")
+            clips_dir = os.path.join(gamerec, "clips")
+            video_dir = os.path.join(gamerec, "video")
+            other_dir = os.path.join(tmp, "other")
+            cache_dir = os.path.join(tmp, "cache")
+            os.makedirs(cache_dir, exist_ok=True)
+
+            clip_p = os.path.join(clips_dir, "clip_3513350_20261218_000010")
+            fg_p = os.path.join(video_dir, "fg_3513350_20261124_143405")
+            bg_p = os.path.join(video_dir, "bg_3513350_20261124_143500")
+            off_p = os.path.join(other_dir, "clip_3513350_20261218_000099")
+            for p in (clip_p, fg_p, bg_p, off_p):
+                os.makedirs(p, exist_ok=True)
+
+            save_clips_library_cache(
+                cache_dir,
+                library_roots=[clips_dir],
+                clips=[
+                    _row(clip_p, "🎬 Clip"),
+                    _row(fg_p, "🎥 FG"),
+                    _row(bg_p, "🔄 BG"),
+                    _row(off_p, "🎬 Clip"),
+                ],
+            )
+
+            restored = clips_from_library_cache(
+                cache_dir,
+                library_roots=[clips_dir],
+                require_exists=True,
+            )
+            self.assertEqual(
+                {os.path.normpath(row.full_path) for row in restored},
+                {os.path.normpath(clip_p), os.path.normpath(fg_p), os.path.normpath(bg_p)},
+            )
 
 
 if __name__ == "__main__":
