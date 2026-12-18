@@ -21,7 +21,7 @@ from steempeg.ui.interface_scale import InterfaceScale, InterfaceScaleController
 _LOG = logging.getLogger(__name__)
 _TESTED_QT_VERSIONS = {
     "win32": {"6.11.2"},
-    "linux": {"6.11.1", "6.11.2", "6.12.0"},
+    "linux": {"6.11.1", "6.11.2", "6.12.0", "6.12.1"},
 }
 _SET_GLOBAL_FACTOR_WINDOWS = "?setGlobalFactor@QHighDpiScaling@@SAXN@Z"
 _SET_GLOBAL_FACTOR_LINUX = "_ZN15QHighDpiScaling15setGlobalFactorEd"
