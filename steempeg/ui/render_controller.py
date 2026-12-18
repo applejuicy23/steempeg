@@ -8129,10 +8129,23 @@ class RenderMixin:
         self._start_render_job(job, batch_mode=True)
 
     def _apply_render_performance_prefs(self) -> None:
-        """Pause preview if requested; CPU priority belongs to render children."""
+        """Pause preview & defer background batch thumbnails during render."""
         from steempeg.ui.settings_dialog import (
             KEY_PAUSE_PREVIEW_DURING_RENDER,
         )
+
+        thread = getattr(self, "thumb_thread", None)
+        if (
+            thread is not None
+            and thread.isRunning()
+            and not getattr(thread, "_cancelled", False)
+            and hasattr(self, "_stop_timeline_thumb_batch")
+        ):
+            self._deferred_thumb_batch_after_render = (
+                thread.mpd_path,
+                float(thread.duration_sec),
+            )
+            self._stop_timeline_thumb_batch()
 
         settings = {}
         if hasattr(self, "load_user_settings"):
@@ -8168,6 +8181,34 @@ class RenderMixin:
                 except Exception:
                     pass
             self._preview_paused_for_render = False
+
+        deferred = getattr(self, "_deferred_thumb_batch_after_render", None)
+        self._deferred_thumb_batch_after_render = None
+        if (
+            deferred
+            and not getattr(self, "_is_rendering", False)
+            and not getattr(self, "_queue_batch_active", False)
+            and hasattr(self, "_start_timeline_thumb_batch")
+        ):
+            deferred_path, deferred_dur = deferred
+            try:
+                from steempeg.ui.player.thumbnails import PreviewSniperWorker
+                norm_fn = PreviewSniperWorker._norm_media_path
+            except Exception:
+                norm_fn = lambda p: os.path.normcase(os.path.abspath(p)) if p else ""
+
+            target_norm = norm_fn(deferred_path)
+            active_candidates = [
+                getattr(self, "_current_play_abs_path", None),
+                getattr(self, "_current_mpd_abs_path", None),
+            ]
+            timeline = getattr(self, "custom_timeline", None)
+            if timeline is not None:
+                active_candidates.append(getattr(timeline, "current_video_path", None))
+                active_candidates.append(getattr(timeline, "sniper_source_path", None))
+
+            if target_norm and any(norm_fn(c) == target_norm for c in active_candidates if c):
+                self._start_timeline_thumb_batch(deferred_path, deferred_dur)
 
     def _start_render_job(self, job, batch_mode: bool = False) -> None:
         from steempeg.ui.settings_prefs import resolve_app_export_folder
@@ -8816,7 +8857,7 @@ class RenderMixin:
         self._active_render_job = None
         self.refresh_render_queue_panel()
         self.update_playback_badge()
-        self._persist_render_queue()
+        self._persist_render_queue_async()
 
         if getattr(self, "_queue_batch_active", False):
             if success:

@@ -85,9 +85,18 @@ def _copy_timeline_ok(info: dict, expected_seconds: float) -> bool:
         if audio:
             audio_start = float(audio["start_time"])
             audio_end = audio_start + float(audio["duration"])
-            if not (abs(start - audio_start) <= 0.08 and abs(end - audio_end) <= 0.08):
+            # Steam's final AAC chunk typically extends 0.2-0.4s past the last
+            # video frame; allow small tail differences while rejecting real clock skew.
+            if not (abs(start - audio_start) <= 0.1 and abs(end - audio_end) <= 0.6):
                 return False
-        return abs(float(info["format"]["duration"]) - end) <= 0.1
+            media_start = min(start, audio_start)
+            media_end = max(end, audio_end)
+        else:
+            media_start = start
+            media_end = end
+        media_span = media_end - media_start
+        fmt_dur = float(info["format"]["duration"])
+        return abs(fmt_dur - media_span) <= 0.1 and abs(fmt_dur - duration) <= 0.6
     except (KeyError, TypeError, ValueError):
         return False
 

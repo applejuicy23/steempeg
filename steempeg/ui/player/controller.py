@@ -3841,6 +3841,10 @@ class PlayerMixin(VideoSurfaceInput):
             if hasattr(self, "custom_timeline"):
                 self.custom_timeline.thumb_dir = None
             return
+        if getattr(self, "_is_rendering", False) or getattr(self, "_queue_batch_active", False):
+            self._deferred_thumb_batch_after_render = (abs_path, float(duration_sec))
+            self._stop_timeline_thumb_batch()
+            return
 
         thread = getattr(self, "thumb_thread", None)
         if (thread is not None and thread.isRunning() and thread.mpd_path == abs_path

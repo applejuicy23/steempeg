@@ -36,6 +36,21 @@ class SmartRendererPerfTest(unittest.TestCase):
         info = {"video": video, "audio": audio, "format": {"duration": "182.897"}}
         self.assertTrue(_copy_timeline_ok(info, 183))
         self.assertTrue(_copy_timeline_ok(dict(info, audio=None), 183))
+        # Real Steam AAC chunk tail (~0.21s past video) passes single-pass check.
+        steam_cs2 = {
+            "video": {"start_time": "0.033366", "duration": "1006.489261"},
+            "audio": {"start_time": "0.100646", "duration": "1006.634667"},
+            "format": {"duration": "1006.701947"},
+        }
+        self.assertTrue(_copy_timeline_ok(steam_cs2, 1008))
+        # Excess A/V end divergence (> 0.6s) or bogus container duration (> 0.1s) must still remux.
+        self.assertFalse(
+            _copy_timeline_ok(
+                dict(steam_cs2, audio={"start_time": "0.100646", "duration": "1008.600"}),
+                1008,
+            )
+        )
+        self.assertFalse(_copy_timeline_ok(dict(info, format={"duration": "183.15"}), 183))
         self.assertFalse(_copy_timeline_ok(info, 18))
         self.assertFalse(_copy_timeline_ok(dict(info, format={"duration": "1082"}), 183))
         self.assertFalse(_copy_timeline_ok(dict(info, audio=dict(audio, start_time="4")), 183))
@@ -473,6 +488,71 @@ class SmartRendererPerfTest(unittest.TestCase):
             src = probe_nvdec_source("ffprobe.exe", "in.mpd")
         self.assertTrue(src.opens)
         self.assertEqual((src.width, src.height), (2560, 1440))
+
+    def test_batch_thumbs_stop_and_defer_during_render(self) -> None:
+        from steempeg.ui.player.controller import PlayerMixin
+        from steempeg.ui.render_controller import RenderMixin
+
+        class _FakeThread:
+            def __init__(self, mpd_path: str, duration_sec: float) -> None:
+                self.mpd_path = mpd_path
+                self.duration_sec = duration_sec
+                self._cancelled = False
+
+            def isRunning(self) -> bool:
+                return True
+
+        class _Host(RenderMixin, PlayerMixin):
+            def __init__(self, mpd_path: str) -> None:
+                self._current_mpd_abs_path = mpd_path
+                self._current_play_abs_path = mpd_path
+                self._is_rendering = False
+                self._queue_batch_active = False
+                self.thumb_thread = _FakeThread(mpd_path, 1006.0)
+                self.stopped_count = 0
+                self.started_calls: list[tuple[str, float]] = []
+
+            def load_user_settings(self) -> dict:
+                return {}
+
+            def _stop_timeline_thumb_batch(self) -> None:
+                self.stopped_count += 1
+                self.thumb_thread = None
+
+        mpd = "/clips/clip_730/session_fixed.mpd"
+        host = _Host(mpd)
+        orig_start = PlayerMixin._start_timeline_thumb_batch
+
+        # Wrap _start_timeline_thumb_batch so we see both deferral and post-render resume.
+        def tracked_start(abs_path: str, duration_sec: float) -> None:
+            if getattr(host, "_is_rendering", False) or getattr(host, "_queue_batch_active", False):
+                orig_start(host, abs_path, duration_sec)
+                return
+            host.started_calls.append((abs_path, duration_sec))
+
+        host._start_timeline_thumb_batch = tracked_start
+
+        # 1. Starting render stops active Batch thumbs and stores deferred entry.
+        host._apply_render_performance_prefs()
+        self.assertEqual(host.stopped_count, 1)
+        self.assertIsNone(host.thumb_thread)
+        self.assertEqual(host._deferred_thumb_batch_after_render, (mpd, 1006.0))
+
+        # 2. Any new batch thumb start while rendering is deferred, not launched.
+        host._is_rendering = True
+        new_mpd = "/clips/clip_other/session_fixed.mpd"
+        host._current_mpd_abs_path = new_mpd
+        host._current_play_abs_path = new_mpd
+        host._start_timeline_thumb_batch(new_mpd, 200.0)
+        self.assertEqual(host.started_calls, [])
+        self.assertEqual(host.stopped_count, 2)
+        self.assertEqual(host._deferred_thumb_batch_after_render, (new_mpd, 200.0))
+
+        # 3. Once rendering ends, deferred batch resumes only for the currently active clip.
+        host._is_rendering = False
+        host._restore_render_performance_prefs()
+        self.assertEqual(host.started_calls, [(new_mpd, 200.0)])
+        self.assertIsNone(host._deferred_thumb_batch_after_render)
 
 
 if __name__ == "__main__":
