@@ -7,13 +7,21 @@ import re
 from steempeg.services.release_catalog import parse_version, version_key
 
 NOTICES_URL = "https://applejuicy23.github.io/steempeg/notices.json"
-_VERSION = re.compile(r"v?[0-9]{1,6}(?:\.[0-9]{1,6}){0,2}[a-z]?", re.IGNORECASE)
+_VERSION = re.compile(r"v?([0-9]{1,6}(?:\.[0-9]{1,6}){0,2})([a-z])?", re.IGNORECASE)
 
 
-def release_key(value: object) -> tuple[int, int, int] | None:
-    if not isinstance(value, str) or not _VERSION.fullmatch(value):
+def release_key(value: object) -> tuple[int, int, int, str] | None:
+    if not isinstance(value, str):
         return None
-    return version_key(parse_version(value) or ())
+    match = _VERSION.fullmatch(value)
+    if match is None:
+        return None
+    numeric, suffix = match.group(1), (match.group(2) or "").lower()
+    parsed = parse_version(numeric)
+    if not parsed:
+        return None
+    major, minor, patch = version_key(parsed)
+    return (major, minor, patch, suffix)
 
 
 @dataclass(frozen=True)
