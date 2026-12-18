@@ -188,6 +188,31 @@ class ClientInfoTests(unittest.TestCase):
             host.close()
             host.deleteLater()
 
+    def test_resolve_pyside_version_falls_back_when_top_level_version_is_none(self) -> None:
+        from types import SimpleNamespace
+
+        from steempeg.infra.client_info import _resolve_pyside_version
+
+        self.assertEqual(
+            _resolve_pyside_version(
+                SimpleNamespace(__version__=None),
+                SimpleNamespace(__version__="6.12.1"),
+            ),
+            "6.12.1",
+        )
+
+    def test_collect_client_info_reports_real_pyside_and_linux_channel(self) -> None:
+        from steempeg.infra.client_info import _static_sections, collect_client_info
+        from steempeg.services.release_catalog import update_channel
+
+        _static_sections.cache_clear()
+        sections = dict(collect_client_info())
+        runtime = dict(sections["Runtime"])
+        app = dict(sections["Steempeg"])
+        self.assertNotEqual(runtime["PySide6"], "Unknown")
+        self.assertNotEqual(runtime["PySide6"], "Not found")
+        self.assertEqual(app["Update channel"], update_channel())
+
 
 if __name__ == "__main__":
     unittest.main()

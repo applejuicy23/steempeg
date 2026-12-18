@@ -299,6 +299,39 @@ def _system_os_summary() -> str:
     return plat.label
 
 
+def _resolve_update_channel() -> str:
+    """Resolve the effective update channel (honoring Linux/Deck fallback when unbaked)."""
+    try:
+        from steempeg.services.release_catalog import update_channel
+
+        channel = str(update_channel() or "").strip().lower()
+        if channel:
+            return channel
+    except Exception:
+        pass
+    baked = str(APP_UPDATE_CHANNEL or "").strip().lower()
+    if baked:
+        return baked
+    return "windows" if sys.platform == "win32" else "linux"
+
+
+def _resolve_pyside_version(pyside_mod=None, qtcore_mod=None) -> str:
+    """Return PySide6 version even when top-level ``PySide6.__version__`` is ``None``."""
+    for mod in (pyside_mod, qtcore_mod):
+        ver = getattr(mod, "__version__", None) if mod is not None else None
+        if isinstance(ver, str) and ver.strip():
+            return ver.strip()
+    try:
+        import importlib.metadata
+
+        meta_ver = str(importlib.metadata.version("PySide6") or "").strip()
+        if meta_ver:
+            return meta_ver
+    except Exception:
+        pass
+    return "Unknown"
+
+
 @functools.lru_cache(maxsize=1)
 def _static_sections() -> tuple[
     list[tuple[str, str]],
@@ -322,7 +355,7 @@ def _static_sections() -> tuple[
     ]
     steempeg_rows = [
         ("Version", f"v{APP_VERSION_STR}"),
-        ("Update channel", APP_UPDATE_CHANNEL or "windows"),
+        ("Update channel", _resolve_update_channel()),
         ("Build", "Packaged" if is_frozen_build() else "Source"),
     ]
 
@@ -342,9 +375,10 @@ def _static_sections() -> tuple[
 
     try:
         import PySide6
+        from PySide6 import QtCore
         from PySide6.QtCore import qVersion
 
-        pyside_ver = str(getattr(PySide6, "__version__", "") or "Unknown")
+        pyside_ver = _resolve_pyside_version(PySide6, QtCore)
         qt_ver = str(qVersion() or "Unknown")
     except Exception:
         pyside_ver = "Not found"
