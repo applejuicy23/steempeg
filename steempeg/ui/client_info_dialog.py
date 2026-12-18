@@ -23,6 +23,7 @@ from steempeg.infra.paths import get_resource_path
 from steempeg.ui import ui_theme as ut
 from steempeg.ui.icon_utils import primary_device_pixel_ratio
 from steempeg.ui.ui_density import scaled_dialog_size
+from steempeg.ui.widgets.dialog_chrome import center_dialog_on_host
 from steempeg.ui.widgets.vertical_scrollbar import (
     ensure_steempg_vertical_scrollbar,
     error_dialog_scrollbar_chrome,
@@ -78,7 +79,7 @@ class ClientInfoDialog(QDialog):
         self.setWindowTitle("Client Information")
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        w, h = scaled_dialog_size(900, 560, parent=parent)
+        w, h = scaled_dialog_size(1040, 680, parent=parent)
         self.setFixedSize(w, h)
 
         shell = QWidget(self)
@@ -162,11 +163,20 @@ class ClientInfoDialog(QDialog):
 
         self._bridge = _CollectorBridge(self)
         self._bridge.ready.connect(self._on_ready)
+        self._live_scale_keep_centered = True
+        self._centered_once = False
+        center_dialog_on_host(self)
 
         if run_async:
             threading.Thread(target=self._run_collector, daemon=True).start()
         else:
             self._run_collector(emit_direct=True)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self._centered_once:
+            self._centered_once = True
+            center_dialog_on_host(self)
 
     def _run_collector(self, *, emit_direct: bool = False) -> None:
         try:

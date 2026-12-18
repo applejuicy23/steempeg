@@ -117,9 +117,76 @@ class ClientInfoTests(unittest.TestCase):
         try:
             self.assertIn("TestOS", dlg._text_edit.toPlainText())
             self.assertTrue(dlg._btn_copy.isEnabled())
+            self.assertGreaterEqual(dlg.width(), 1000)
+            self.assertGreaterEqual(dlg.height(), 660)
         finally:
             dlg.close()
             dlg.deleteLater()
+
+    def test_client_info_and_nested_about_center_on_outer_host(self) -> None:
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QDialog, QWidget
+
+        from steempeg.ui.client_info_dialog import ClientInfoDialog
+        from steempeg.ui.widgets.dialog_chrome import center_dialog_on_host
+
+        host = QWidget(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        host.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        host.setGeometry(20, 20, 760, 740)
+        host.show()
+
+        nested_about = QDialog(host)
+        nested_about.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        nested_about.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        nested_about.setFixedSize(426, 491)
+        center_dialog_on_host(nested_about, host)
+        nested_about.show()
+
+        # Deliberately test both a nested dialog centered via center_dialog_on_host
+        # and ClientInfoDialog opened from a shifted nested About parent.
+        nested_about.move(40, 30)
+        child_modal = QDialog(nested_about)
+        child_modal.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        child_modal.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        child_modal.setFixedSize(360, 260)
+        center_dialog_on_host(child_modal)
+        child_modal.show()
+
+        dlg = ClientInfoDialog(
+            parent=nested_about,
+            collector=lambda: [("System", [("OS", "TestOS")])],
+            run_async=False,
+        )
+        dlg.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        dlg.show()
+        try:
+            host_geo = host.geometry()
+            child_geo = child_modal.geometry()
+            self.assertLessEqual(
+                abs((child_geo.left() - host_geo.left()) - (host_geo.right() - child_geo.right())),
+                1,
+            )
+            self.assertLessEqual(
+                abs((child_geo.top() - host_geo.top()) - (host_geo.bottom() - child_geo.bottom())),
+                1,
+            )
+
+            self.assertTrue(getattr(dlg, "_live_scale_keep_centered", False))
+            dlg_geo = dlg.geometry()
+            self.assertEqual(dlg.y(), 20 + (740 - dlg.height()) // 2)
+            self.assertLessEqual(
+                abs((dlg_geo.top() - host_geo.top()) - (host_geo.bottom() - dlg_geo.bottom())),
+                1,
+            )
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+            child_modal.close()
+            child_modal.deleteLater()
+            nested_about.close()
+            nested_about.deleteLater()
+            host.close()
+            host.deleteLater()
 
 
 if __name__ == "__main__":
