@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 from typing import Any
 
+from steempeg.core.clip_identity import expand_library_root_aliases
 from steempeg.core.dash import health as dash_health
 from steempeg.core.games import game_icon_cache_path
 from steempeg.core.steam_recording_metadata import is_temporary_steam_clip
@@ -205,7 +206,12 @@ def clips_from_library_cache(
     if not isinstance(raw_clips, list):
         return []
 
-    roots = [os.path.normpath(r) for r in (library_roots or []) if r]
+    roots = [
+        os.path.normpath(alias)
+        for r in (library_roots or [])
+        if r
+        for alias in expand_library_root_aliases(r)
+    ]
     root_norms = {os.path.normcase(r) for r in roots}
 
     def _under_root(path: str) -> bool:
@@ -360,7 +366,12 @@ def seed_clips_from_health_cache(
     if not cache_dir:
         return []
     # String filter only — never ``isdir`` here (Skip must stay instantaneous).
-    roots = [os.path.normpath(r) for r in library_roots if r]
+    roots = [
+        os.path.normpath(alias)
+        for r in library_roots
+        if r
+        for alias in expand_library_root_aliases(r)
+    ]
     root_norms = {os.path.normcase(r) for r in roots}
 
     def _under_root(path: str) -> bool:

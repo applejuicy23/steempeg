@@ -6184,6 +6184,108 @@ class LibraryMixin:
             except RuntimeError:
                 pass
 
+    def _seed_progressive_clips_from_cache(self, library_roots: list[str]) -> set[str]:
+        """Paint cached clip placeholders + first visible shelf before ``show()``."""
+        from steempeg.core.steam_recording_metadata import is_temporary_steam_clip
+        from steempeg.library.scan import clip_folder_default_sort_key
+
+        rows = clips_from_library_cache(
+            getattr(self, "cache_dir", None),
+            library_roots=library_roots,
+            require_exists=False,
+        )
+        if not rows:
+            return set()
+
+        root_keys = {os.path.normcase(os.path.normpath(r)) for r in library_roots if r}
+        rows = [
+            row
+            for row in rows
+            if os.path.normcase(os.path.normpath(row.full_path)) not in root_keys
+        ]
+        if not rows:
+            return set()
+
+        rows.sort(
+            key=lambda r: (
+                -float(clip_folder_default_sort_key(r.full_path)),
+                os.path.normcase(os.path.normpath(str(r.full_path or ""))),
+            )
+        )
+
+        # Synchronously validate only the top visible window so deleted/temporary
+        # Steam folders never flash on screen, without scanning off-screen rows.
+        seeded: list[ScannedClip] = []
+        validated = 0
+        for idx, row in enumerate(rows):
+            if validated < 24:
+                path = row.full_path
+                if not os.path.isdir(path):
+                    continue
+                if (
+                    os.path.basename(path).lower().startswith("clip_")
+                    and is_temporary_steam_clip(path)
+                ):
+                    continue
+                validated += 1
+                seeded.append(row)
+            else:
+                seeded.extend(rows[idx:])
+                break
+        if not seeded:
+            return set()
+
+        table = self.ui.table_clips
+        grid = getattr(self, "grid_clips", None)
+        seeded_keys: set[str] = set()
+        table.setUpdatesEnabled(False)
+        if grid is not None:
+            grid.setUpdatesEnabled(False)
+        try:
+            for row in seeded:
+                key = os.path.normcase(os.path.normpath(row.full_path))
+                if not key or key in seeded_keys:
+                    continue
+                seeded_keys.add(key)
+                self._insert_scanned_clip_row(row)
+
+            saved = getattr(self, "saved_filter_state", None)
+            if isinstance(saved, dict) and saved.get("active"):
+                match_none = bool(saved.get("match_none"))
+                for r in range(table.rowCount()):
+                    if not match_none and self._library_filter_row_matches(r, saved):
+                        continue
+                    table.setRowHidden(r, True)
+                    if grid is not None and r < grid.count():
+                        gitem = grid.item(r)
+                        if gitem is not None:
+                            gitem.setHidden(True)
+        finally:
+            table.setUpdatesEnabled(True)
+            if grid is not None:
+                grid.setUpdatesEnabled(True)
+
+        if hasattr(self, "_update_library_count_label"):
+            self._update_library_count_label()
+
+        painted = 0
+        if grid is not None and grid.count():
+            slots = self._clips_fitted_slot_count()
+            if slots <= 0:
+                slots = min(grid.count(), 12)
+            for item in self._clips_shelf_items(slots):
+                if grid.itemWidget(item) is None:
+                    self._materialize_clip_grid_item(item)
+                    painted += 1
+            if painted and hasattr(self, "sync_clip_card_edge_roles"):
+                self.sync_clip_card_edge_roles()
+        logging.info(
+            "Progressive Clips pre-seed: %d cached placeholders, %d initial cards painted",
+            len(seeded_keys),
+            painted,
+        )
+        return seeded_keys
+
     def start_progressive_clips_library(self) -> bool:
         """Paint Clips placeholders fast; materialize cards as the viewport scrolls."""
         if not hasattr(self, "ui") or not hasattr(self.ui, "table_clips"):
@@ -6235,8 +6337,13 @@ class LibraryMixin:
 
         self._scan_generation = getattr(self, "_scan_generation", 0) + 1
         self._clips_scan_active = False
+        self._progressive_seeded_keys: set[str] = set()
+        self._progressive_live_keys: set[str] = set()
+        self._progressive_new_rows_added = False
         self._sync_library_scan_interaction_lock(busy=False)
         self._ensure_clip_health_cache()
+
+        self._progressive_seeded_keys = self._seed_progressive_clips_from_cache(library_roots)
 
         if hasattr(self, "_update_library_count_label"):
             self._update_library_count_label()
@@ -6275,6 +6382,13 @@ class LibraryMixin:
         grid = getattr(self, "grid_clips", None)
         if table is None:
             return
+        root_keys = {
+            os.path.normcase(os.path.normpath(root))
+            for root in (getattr(self, "clips_folders", None) or [])
+            if root
+        }
+        seeded_keys = getattr(self, "_progressive_seeded_keys", set())
+        live_keys = getattr(self, "_progressive_live_keys", None)
         table.setUpdatesEnabled(False)
         if grid is not None:
             grid.setUpdatesEnabled(False)
@@ -6284,15 +6398,17 @@ class LibraryMixin:
                 if not isinstance(row, ScannedClip):
                     continue
                 path = os.path.normcase(os.path.normpath(row.full_path))
-                if any(
-                    path == os.path.normcase(os.path.normpath(root))
-                    for root in (getattr(self, "clips_folders", None) or [])
-                ):
+                if path in root_keys:
+                    continue
+                if isinstance(live_keys, set):
+                    live_keys.add(path)
+                if path in seeded_keys:
                     continue
                 self._insert_scanned_clip_row(row)
+                self._progressive_new_rows_added = True
             # Hide new non-matches (placeholders only — no ClipCards yet).
             saved = getattr(self, "saved_filter_state", None)
-            if isinstance(saved, dict) and saved.get("active"):
+            if table.rowCount() > start_row and isinstance(saved, dict) and saved.get("active"):
                 for r in range(start_row, table.rowCount()):
                     if self._library_filter_row_matches(r, saved):
                         continue
@@ -6306,10 +6422,11 @@ class LibraryMixin:
             table.setUpdatesEnabled(True)
             if grid is not None:
                 grid.setUpdatesEnabled(True)
-        if hasattr(self, "_update_library_count_label"):
-            self._update_library_count_label()
-        self._schedule_clips_viewport_refresh(50, keep=True)
-        self._schedule_clip_card_edge_sync()
+        if table.rowCount() > start_row:
+            if hasattr(self, "_update_library_count_label"):
+                self._update_library_count_label()
+            self._schedule_clips_viewport_refresh(50, keep=True)
+            self._schedule_clip_card_edge_sync()
 
     def _on_progressive_clips_finished(self, total: int) -> None:
         worker = getattr(self, "_progressive_clips_worker", None)
@@ -6323,12 +6440,37 @@ class LibraryMixin:
         picker = getattr(self, "folder_picker", None)
         if picker is not None:
             picker.set_busy(False)
+        seeded_keys = set(getattr(self, "_progressive_seeded_keys", set()) or ())
+        live_keys = set(getattr(self, "_progressive_live_keys", set()) or ())
+        new_added = bool(getattr(self, "_progressive_new_rows_added", False))
+        self._progressive_seeded_keys = set()
+        self._progressive_live_keys = set()
+        self._progressive_new_rows_added = False
+
         if not getattr(self, "_clips_progressive_active", False):
             return
         table = getattr(getattr(self, "ui", None), "table_clips", None)
         if table is not None:
             table.horizontalHeader().setSectionsClickable(False)
-        if hasattr(self, "fast_sync_grid"):
+        if seeded_keys and hasattr(self, "_remove_library_clip_paths_from_ui"):
+            stale_keys = seeded_keys - live_keys
+            if stale_keys:
+                stale_paths = [
+                    r.full_path
+                    for r in (getattr(self, "_library_clip_rows", None) or [])
+                    if os.path.normcase(os.path.normpath(r.full_path)) in stale_keys
+                ]
+                if not stale_paths and table is not None:
+                    for row in range(table.rowCount()):
+                        item = table.item(row, 0)
+                        p = item.data(Qt.UserRole) if item is not None else None
+                        if p and os.path.normcase(os.path.normpath(str(p))) in stale_keys:
+                            stale_paths.append(str(p))
+                if stale_paths:
+                    self._remove_library_clip_paths_from_ui(stale_paths)
+        if new_added and hasattr(self, "apply_sorting"):
+            self.apply_sorting()
+        elif hasattr(self, "fast_sync_grid"):
             self.fast_sync_grid()
         self._purge_inferior_session_siblings()
         # Do NOT call sync_library_filter_view → apply_sorting here — that was the
@@ -6390,6 +6532,9 @@ class LibraryMixin:
         if getattr(getattr(self, "_startup_measurement", None), "result", True) is None:
             self._startup_metrics_failed = True
         self._progressive_clips_worker = None
+        self._progressive_seeded_keys = set()
+        self._progressive_live_keys = set()
+        self._progressive_new_rows_added = False
         self._notify_update_center_library_ready()
         picker = getattr(self, "folder_picker", None)
         if picker is not None and hasattr(picker, "set_busy"):
