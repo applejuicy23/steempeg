@@ -14,31 +14,45 @@
     },
     {
       "id": "v62-welcome",
-      "versions": ["62"],
+      "versions": ["62", "62.1"],
       "title": "Welcome to Steempeg v62!",
       "message": "Thanks for installing Steempeg v62! :3"
     },
     {
+      "id": "v63-welcome",
+      "versions": ["63"],
+      "title": "Welcome to Steempeg v63!",
+      "message": "Thanks for installing Steempeg v63! :3"
+    },
+    {
       "id": "v62-smart-renderer-feedback",
-      "versions": ["62"],
+      "versions": ["62", "62.1"],
       "title": "Help test Smart Renderer & Multi-Trim",
       "message": "If you notice any rendering issues with Smart Renderer or Multi-Trim, please report them on GitHub Issues.",
       "details": "Smart Renderer and Multi-Trim are major new features in v62 and need real-world testing across different clips and GPUs. If an export fails, stalls, or looks wrong, open an issue at https://github.com/applejuicy23/steempeg/issues and attach the render log."
     },
     {
-      "id": "v60-update-to-v62",
+      "id": "v60-update-to-v63",
       "versions": ["60", "60.1", "60.2", "60.3"],
       "title": "Steempeg v60 is out of date",
-      "message": "Update to Steempeg v62 and keep a backup so you can restore your current version if needed.",
-      "details": "Open Update Center, select v62, and choose Update & keep backup in the confirmation window.",
+      "message": "Update to Steempeg v63 and keep a backup so you can restore your current version if needed.",
+      "details": "Open Update Center, select v63, and choose Update & keep backup in the confirmation window.",
       "action": "update"
     },
     {
-      "id": "v61-update-to-v62",
+      "id": "v61-update-to-v63",
       "versions": ["61"],
       "title": "Steempeg v61 is out of date",
-      "message": "Update to Steempeg v62 and keep a backup so you can restore your current version if needed.",
-      "details": "Open Update Center, select v62, and choose Update & keep backup in the confirmation window.",
+      "message": "Update to Steempeg v63 and keep a backup so you can restore your current version if needed.",
+      "details": "Open Update Center, select v63, and choose Update & keep backup in the confirmation window.",
+      "action": "update"
+    },
+    {
+      "id": "v62-update-to-v63",
+      "versions": ["62", "62.1"],
+      "title": "Steempeg v62 is out of date",
+      "message": "Update to Steempeg v63 for major startup and rendering speedups, and keep a backup so you can restore your current version if needed.",
+      "details": "Open Update Center, select v63, and choose Update & keep backup in the confirmation window.",
       "action": "update"
     }
   ]

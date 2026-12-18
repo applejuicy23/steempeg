@@ -1,4 +1,8 @@
 {
+  "63": {
+    "label": "Instant Engine",
+    "detail": "One-second startup, ultra-fast Original and Smart Renderer exports, streamlined library and screenshot loading, Client Information, and broad playback & UI fixes."
+  },
   "62": {
     "label": "Multi-Trim and Smart Renderer v2",
     "detail": "Multi-Trim editing with the non-modal Trim Advanced window, Original stream-copy Multi-Trim export with GPU-accelerated Smart Renderer repair, Steam game banners and Smart Deletor improvements, and playback & Linux polish."
