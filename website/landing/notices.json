@@ -25,6 +25,14 @@
       "message": "Thanks for installing Steempeg v63! :3"
     },
     {
+      "id": "v63-known-issues-qt-live",
+      "versions": ["63"],
+      "critical": true,
+      "title": "Known issues in v63: Qt Live scaling",
+      "message": "Qt Live (Live Interface Scale) currently does not work on Windows and does not save scale/window sizes on Linux.",
+      "details": "We are aware of two Qt Live (Live Interface Scale) regressions in Steempeg v63:\n\n- Windows: Qt Live scaling currently does not work.\n- Linux: interface scale and window sizes are not saved across restarts.\n\nA fix is in progress and will be shipped in an upcoming update."
+    },
+    {
       "id": "v62-smart-renderer-feedback",
       "versions": ["62", "62.1"],
       "title": "Help test Smart Renderer & Multi-Trim",
