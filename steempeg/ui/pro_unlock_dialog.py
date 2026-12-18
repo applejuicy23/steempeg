@@ -242,6 +242,10 @@ def ask_steempeg_pro_unlock(parent=None, *, show_kofi: bool = True) -> ProUnlock
     if linux:
         _seal_linux_unlock_dialog(dialog)
 
+    from steempeg.ui.widgets.dialog_chrome import center_dialog_on_host
+
+    dialog._live_scale_keep_centered = True
+    center_dialog_on_host(dialog, parent)
     dialog.exec()
     return choice["value"]
 

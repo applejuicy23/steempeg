@@ -140,7 +140,18 @@ class _CardDialog(QDialog):
         col.addLayout(actions)
         main_layout.addLayout(col, 1)
         self._main_layout = main_layout
+        self._live_scale_keep_centered = True
+        self._centered_once = False
         self._fit_height()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self._centered_once:
+            from steempeg.ui.widgets.dialog_chrome import center_dialog_on_host
+
+            self._centered_once = True
+            self.adjustSize()
+            center_dialog_on_host(self)
 
     def _fit_height(self) -> None:
         """Lock height to the wrapped content (call again after adding extras)."""

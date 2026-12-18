@@ -174,6 +174,39 @@ def _check_maximized_main_window():
             _step(Qt.Key_Plus, percent)
         for percent in (140, 130, 125, 100):
             _step(Qt.Key_Minus, percent)
+
+        from PySide6.QtWidgets import QDialog
+        from steempeg.ui.widgets.dialog_chrome import center_dialog_on_host
+
+        modal = QDialog(window)
+        modal.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        modal.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        modal.setWindowOpacity(0)
+        modal.setFixedSize(420, 300)
+        modal._live_scale_keep_centered = True
+        center_dialog_on_host(modal, window)
+        modal.show()
+        QTest.qWait(60)
+        try:
+            for key, percent in (
+                (Qt.Key_Plus, 125),
+                (Qt.Key_Plus, 130),
+                (Qt.Key_Plus, 140),
+                (Qt.Key_Minus, 130),
+                (Qt.Key_Minus, 125),
+                (Qt.Key_Minus, 100),
+            ):
+                _step(key, percent)
+                host_geo = window.windowHandle().geometry()
+                dlg_geo = modal.windowHandle().geometry()
+                left_m = dlg_geo.left() - host_geo.left()
+                right_m = host_geo.right() - dlg_geo.right()
+                top_m = dlg_geo.top() - host_geo.top()
+                bottom_m = host_geo.bottom() - dlg_geo.bottom()
+                assert abs(left_m - right_m) <= 2, (percent, left_m, right_m, host_geo, dlg_geo)
+                assert abs(top_m - bottom_m) <= 2, (percent, top_m, bottom_m, host_geo, dlg_geo)
+        finally:
+            modal.hide()
     finally:
         window.hide()
 

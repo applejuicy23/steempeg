@@ -8701,6 +8701,10 @@ class RenderMixin:
             )
 
         dialog.apply_ui_theme_chrome = apply_ui_theme_chrome  # type: ignore[attr-defined]
+        dialog._live_scale_keep_centered = True
+        from steempeg.ui.widgets.dialog_chrome import center_dialog_on_host
+
+        center_dialog_on_host(dialog, self.ui)
 
         if batch_continue:
             accepted = dialog.exec() == QDialog.DialogCode.Accepted

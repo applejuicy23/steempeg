@@ -181,7 +181,10 @@ class WindowsNativeScale(InterfaceScaleController):
         return windows, visible
 
     def _apply_native_factor(self, previous, target, windows, visible, *, verify=True):
+        from PySide6.QtWidgets import QDialog
+
         from steempeg.ui.main_window import MainWindow
+        from steempeg.ui.widgets.dialog_chrome import center_dialog_on_host
 
         main_window_type = MainWindow
 
@@ -243,10 +246,26 @@ class WindowsNativeScale(InterfaceScaleController):
                     else:
                         min_w = max(0, host.minimumWidth())
                         min_h = max(0, host.minimumHeight())
-                        w = min(avail.width(), max(min_w, round(frame.width() / factor)))
-                        h = min(avail.height(), max(min_h, round(frame.height() / factor)))
-                        gx = origin.x() + round(frame.x() / factor)
-                        gy = origin.y() + round(frame.y() / factor)
+                        if isinstance(widget, QDialog):
+                            max_w = max(min_w, host.maximumWidth())
+                            max_h = max(min_h, host.maximumHeight())
+                            w = min(
+                                avail.width(),
+                                max(min_w, min(max_w, round(frame.width() / factor))),
+                            )
+                            h = min(
+                                avail.height(),
+                                max(min_h, min(max_h, round(frame.height() / factor))),
+                            )
+                            cx = frame.x() + frame.width() / 2.0
+                            cy = frame.y() + frame.height() / 2.0
+                            gx = origin.x() + round(cx / factor - w / 2.0)
+                            gy = origin.y() + round(cy / factor - h / 2.0)
+                        else:
+                            w = min(avail.width(), max(min_w, round(frame.width() / factor)))
+                            h = min(avail.height(), max(min_h, round(frame.height() / factor)))
+                            gx = origin.x() + round(frame.x() / factor)
+                            gy = origin.y() + round(frame.y() / factor)
                         gx = max(avail.left(), min(gx, avail.right() - w + 1))
                         gy = max(avail.top(), min(gy, avail.bottom() - h + 1))
                         geometry = QRect(gx, gy, w, h)
@@ -256,6 +275,21 @@ class WindowsNativeScale(InterfaceScaleController):
                     if (sys.platform == "win32" and widget is not None
                             and window.geometry() != widget.geometry()):
                         window.setGeometry(widget.geometry())
+            window.requestUpdate()
+
+        # Re-center unmovable modal dialogs after the main window finishes resizing.
+        for window, widget, _, _, _, _ in visible:
+            if (
+                widget is None
+                or not isValid(widget)
+                or not isValid(window)
+                or not window.isVisible()
+                or not getattr(widget, "_live_scale_keep_centered", False)
+            ):
+                continue
+            center_dialog_on_host(widget)
+            if sys.platform == "win32" and window.geometry() != widget.geometry():
+                window.setGeometry(widget.geometry())
             window.requestUpdate()
 
         for window, _, screen, dpr, _, _ in visible:

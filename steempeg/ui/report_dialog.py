@@ -141,5 +141,9 @@ def show_report_dialog(app):
     btn_save.clicked.connect(on_save)
     btn_github.clicked.connect(on_github)
 
+    from steempeg.ui.widgets.dialog_chrome import center_dialog_on_host
+
+    dialog._live_scale_keep_centered = True
+    center_dialog_on_host(dialog, app.ui)
     dialog.exec()
     app._report_dialog_open = False

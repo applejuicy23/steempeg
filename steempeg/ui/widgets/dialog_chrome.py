@@ -10,7 +10,7 @@ import os
 import sys
 
 from PySide6.QtCore import Qt, QPoint, QRect, QRectF, QSize, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -37,6 +37,73 @@ from steempeg.ui.window_chrome import (
 )
 
 _CARD_RADIUS_PX = 10
+
+
+def _resolve_center_host(dialog: QWidget, host: QWidget | None) -> QWidget | None:
+    """Resolve the outer visible window (main window, never nested QDialog)."""
+    ref: QWidget | None = host if isinstance(host, QWidget) else dialog.parentWidget()
+    if isinstance(ref, QWidget) and ref.window() is not None:
+        ref = ref.window()
+    while isinstance(ref, QDialog):
+        outer = ref.parentWidget()
+        outer_win = outer.window() if isinstance(outer, QWidget) else None
+        if outer_win is None or outer_win is ref or not outer_win.isVisible():
+            break
+        ref = outer_win
+    if ref is None or ref is dialog or not ref.isVisible():
+        aw = QApplication.activeWindow()
+        ref = aw if isinstance(aw, QWidget) and aw is not dialog else None
+        while isinstance(ref, QDialog):
+            outer = ref.parentWidget()
+            outer_win = outer.window() if isinstance(outer, QWidget) else None
+            if outer_win is None or outer_win is ref or not outer_win.isVisible():
+                break
+            ref = outer_win
+    return ref if (ref is not None and ref is not dialog and ref.isVisible()) else None
+
+
+def center_dialog_on_host(dialog: QWidget, host: QWidget | None = None) -> None:
+    """Center ``dialog`` over its host window (or screen), clamping to work area."""
+    ref = _resolve_center_host(dialog, host)
+    dw, dh = dialog.width(), dialog.height()
+    if dw <= 1 or dh <= 1:
+        hint = dialog.sizeHint()
+        dw = max(dw, hint.width(), 1)
+        dh = max(dh, hint.height(), 1)
+    dw, dh = max(dw, 1), max(dh, 1)
+
+    screen = None
+    if ref is not None:
+        wh = ref.windowHandle()
+        if (
+            ref.isWindow()
+            and wh is not None
+            and wh.isVisible()
+            and wh.width() > 0
+            and wh.height() > 0
+        ):
+            ref_rect = QRect(wh.geometry())
+        else:
+            ref_rect = QRect(ref.mapToGlobal(QPoint(0, 0)), ref.size())
+        rw, rh = max(ref_rect.width(), 1), max(ref_rect.height(), 1)
+        x = ref_rect.x() + (rw - dw) // 2
+        y = ref_rect.y() + (rh - dh) // 2
+        screen = QGuiApplication.screenAt(ref_rect.center()) or ref.screen()
+    else:
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        x = avail.x() + (avail.width() - dw) // 2
+        y = avail.y() + (avail.height() - dh) // 2
+
+    if screen is None:
+        screen = QGuiApplication.primaryScreen()
+    if screen is not None:
+        avail = screen.availableGeometry()
+        x = max(avail.x(), min(x, avail.x() + max(0, avail.width() - dw)))
+        y = max(avail.y(), min(y, avail.y() + max(0, avail.height() - dh)))
+    dialog.move(x, y)
 
 
 class _DialogTitleBar(QWidget):
@@ -586,50 +653,7 @@ class SteempegDialog(QDialog):
 
     def _center_on_parent(self) -> None:
         """Place the dialog on the parent (or available screen) so HD/Deck windows stay in view."""
-        from PySide6.QtGui import QGuiApplication
-        from PySide6.QtWidgets import QApplication, QWidget
-
-        ref: QWidget | None = None
-        parent = self.parentWidget()
-        if isinstance(parent, QWidget) and parent.isVisible():
-            ref = parent.window() if parent.window() is not None else parent
-        if ref is None:
-            aw = QApplication.activeWindow()
-            if isinstance(aw, QWidget):
-                ref = aw
-
-        # Use the dialog's current size only — do not resize here.
-        dw, dh = max(self.width(), 1), max(self.height(), 1)
-
-        if ref is not None and ref.isVisible():
-            # Client rect in global coords — more reliable than frameGeometry for
-            # frameless custom-chrome main windows under DWM.
-            origin = ref.mapToGlobal(QPoint(0, 0))
-            rw, rh = max(ref.width(), 1), max(ref.height(), 1)
-            x = origin.x() + max(0, (rw - dw) // 2)
-            y = origin.y() + max(0, (rh - dh) // 2)
-            # Prefer staying inside the app window (Steam Deck / small shells).
-            x = max(origin.x(), min(x, origin.x() + max(0, rw - dw)))
-            y = max(origin.y(), min(y, origin.y() + max(0, rh - dh)))
-        else:
-            screen = QGuiApplication.primaryScreen()
-            if screen is None:
-                return
-            avail = screen.availableGeometry()
-            x = avail.x() + max(0, (avail.width() - dw) // 2)
-            y = avail.y() + max(0, (avail.height() - dh) // 2)
-
-        # Then keep fully inside the screen that contains the reference point.
-        screen = None
-        if ref is not None:
-            screen = QGuiApplication.screenAt(ref.mapToGlobal(ref.rect().center()))
-        if screen is None:
-            screen = QGuiApplication.primaryScreen()
-        if screen is not None:
-            avail = screen.availableGeometry()
-            x = max(avail.x(), min(x, avail.x() + max(0, avail.width() - dw)))
-            y = max(avail.y(), min(y, avail.y() + max(0, avail.height() - dh)))
-        self.move(x, y)
+        center_dialog_on_host(self)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

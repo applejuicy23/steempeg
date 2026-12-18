@@ -479,10 +479,16 @@ def _build_kofi_dialog(parent) -> QDialog:
 
 def show_kofi_dialog(parent=None) -> None:
     from steempeg.services.kofi_remote import display_kofi_host, refresh_kofi_url_async, resolve_kofi_url
+    from steempeg.ui.widgets.dialog_chrome import center_dialog_on_host
 
     dialog = prepare_kofi_dialog(parent)
     if dialog.isVisible():
         return
     dialog.findChild(QLabel, "KofiDim").setText(display_kofi_host(resolve_kofi_url()))
+    dialog._live_scale_keep_centered = True
+    if dialog.layout() is not None:
+        dialog.layout().activate()
+    dialog.adjustSize()
+    center_dialog_on_host(dialog, parent)
     QTimer.singleShot(0, dialog, refresh_kofi_url_async)
     dialog.exec()
