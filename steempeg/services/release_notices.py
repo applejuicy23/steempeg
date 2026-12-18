@@ -7,7 +7,7 @@ import re
 from steempeg.services.release_catalog import parse_version, version_key
 
 NOTICES_URL = "https://applejuicy23.github.io/steempeg/notices.json"
-_VERSION = re.compile(r"v?[0-9]{1,6}(?:\.[0-9]{1,6}){0,2}", re.IGNORECASE)
+_VERSION = re.compile(r"v?[0-9]{1,6}(?:\.[0-9]{1,6}){0,2}[a-z]?", re.IGNORECASE)
 
 
 def release_key(value: object) -> tuple[int, int, int] | None:
