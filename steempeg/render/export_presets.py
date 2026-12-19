@@ -24,6 +24,7 @@ from steempeg.core import capabilities
 from steempeg.render import pro_encoding as pro
 from steempeg.render.output_formats import resolve_video_encoder
 from steempeg.render.queue import RenderJob, RenderJobSettings, settings_from_dict
+from steempeg.render.quality_presets import is_direct_copy_text
 
 SETTINGS_KEY = "export_presets"
 FAVOURITES_KEY = "export_preset_favourites"
@@ -198,7 +199,7 @@ def _short_res(settings: RenderJobSettings) -> str:
     quality = (settings.quality_text or "").strip()
     if "Target File Size" in quality:
         return "Target size"
-    if "Original" in quality and "Target" not in quality:
+    if is_direct_copy_text(quality) and "Target" not in quality:
         return "Original"
     match = re.match(r"^(\d+p)", quality)
     if match:
@@ -232,7 +233,7 @@ def _format_video_bitrate_kbps(kbps: float | int) -> str:
 def _short_video_bitrate(settings: RenderJobSettings) -> str:
     quality = (settings.quality_text or "").strip()
     bitrate = (settings.bitrate_text or "").strip()
-    if "Original" in quality and "Target" not in quality:
+    if is_direct_copy_text(quality) and "Target" not in quality:
         return "source"
     if "Custom" in bitrate and settings.custom_vbitrate is not None:
         return _format_video_bitrate_mbps(settings.custom_vbitrate)

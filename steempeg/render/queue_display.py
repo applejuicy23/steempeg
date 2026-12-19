@@ -9,6 +9,7 @@ from steempeg.core.trim_model import format_trim_ms, snapshot_from_settings
 from steempeg.infra.paths import format_display_path
 from steempeg.render.bitrate import format_video_mbps
 from steempeg.render.queue import RenderJob, RenderJobSettings
+from steempeg.render.quality_presets import is_direct_copy_text
 
 
 def ms_to_clock(ms: int) -> str:
@@ -97,8 +98,8 @@ def _short_preset(settings: RenderJobSettings) -> str:
     quality = (settings.quality_text or "").strip()
     if "Target File Size" in quality:
         return "Target size"
-    if "Original" in quality:
-        return "Original"
+    if is_direct_copy_text(quality):
+        return "Direct Copy"
     match = re.match(r"^(\d+p)", quality)
     if match:
         return match.group(1)
@@ -136,7 +137,7 @@ def _short_bitrate_original(settings: RenderJobSettings) -> str:
 def _short_bitrate(settings: RenderJobSettings) -> str:
     bitrate = (settings.bitrate_text or "").strip()
     quality = (settings.quality_text or "").strip()
-    if "Original" in quality or "Original" in bitrate:
+    if is_direct_copy_text(quality) or "Original" in bitrate:
         return ""
     if "Custom" in bitrate and settings.custom_vbitrate is not None:
         s = f"{settings.custom_vbitrate:.1f}".rstrip("0").rstrip(".")
@@ -166,7 +167,7 @@ def format_job_preset(settings: RenderJobSettings) -> str:
             return f"{audio} only · {br_bit}"
         return f"{audio} only"
 
-    is_original = "Original" in (settings.quality_text or "") and "Target" not in (
+    is_original = is_direct_copy_text((settings.quality_text or "")) and "Target" not in (
         settings.quality_text or ""
     )
 

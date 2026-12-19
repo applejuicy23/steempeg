@@ -16,6 +16,7 @@ from steempeg.core import capabilities
 from steempeg.render import pro_encoding as pro
 from steempeg.render.encode_speed import encode_speed_hint, encoder_family
 from steempeg.render.output_formats import resolve_video_encoder
+from steempeg.render.quality_presets import is_direct_copy_text
 
 if TYPE_CHECKING:
     from steempeg.render.queue import RenderJobSettings
@@ -117,7 +118,7 @@ def _ui_mode(ui) -> str:
     text = ui.combo_quality.currentText() if hasattr(ui, "combo_quality") else ""
     if "Target File Size" in text:
         return MODE_TARGET
-    if "Original" in text:
+    if is_direct_copy_text(text):
         return MODE_ORIGINAL
     if re.match(r"^\d+p", text or ""):
         return MODE_HEIGHT

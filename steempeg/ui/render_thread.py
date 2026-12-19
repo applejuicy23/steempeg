@@ -37,6 +37,7 @@ from steempeg.render.multi_trim import (
 )
 from steempeg.core.dash.mpd import estimate_render_duration_sec
 from steempeg.core.dash.repair import DASH_COPY_TIMESTAMP_FILTER
+from steempeg.render.quality_presets import is_direct_copy_text
 
 
 def _popen_cmdline(cmd: str | list[str], *, cwd: str | None, creation_flags: int, priority: str = "normal", **kwargs):
@@ -766,7 +767,7 @@ class RenderThread(QThread):
 
     def _multi_trim_video_profile(self, encoder: str, upload: str) -> tuple[str, str, bool]:
         """Return ``(scale_filter, encode_rate_args, use_two_pass)`` for Multi-Trim."""
-        if "Original" in self.quality_text and "Target File" not in self.quality_text:
+        if is_direct_copy_text(self.quality_text) and "Target File" not in self.quality_text:
             bitrate = self.video_bitrate or "12M"
             return (
                 f"scale=trunc(iw/2)*2:trunc(ih/2)*2{upload}",
@@ -1015,7 +1016,7 @@ class RenderThread(QThread):
                     f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" '
                     f'-vn {base_audio} -y "{temp_mp4}"'
                 )
-            elif "Original" in self.quality_text and "Target File" not in self.quality_text:
+            elif is_direct_copy_text(self.quality_text) and "Target File" not in self.quality_text:
                 if is_trim or repair_fallback:
                     bitrate = self.video_bitrate or "12M"
                     cut_start = f"-ss {self.trim_start_sec:.3f} " if is_trim else ""

@@ -7,6 +7,7 @@ from dataclasses import fields, replace
 from steempeg.render.queue import RenderJobSettings
 from steempeg.render.pro_encoding import normalize_rate_control
 from steempeg.ui.render_pro_controls import pro_enabled
+from steempeg.render.quality_presets import is_direct_copy_text
 
 KEY_SKIP_PRO_PRESET_WARNING = "skip_pro_preset_warning"
 _DEFAULTS = RenderJobSettings()
@@ -17,7 +18,7 @@ _PRO_DEFAULTS = {f.name: getattr(_DEFAULTS, f.name)
 def preset_uses_pro(settings: RenderJobSettings) -> bool:
     """Ignore a remembered CQ number while ordinary bitrate mode is selected."""
     quality = settings.quality_text or ""
-    if settings.audio_only or ("Original" in quality and "Target File" not in quality):
+    if settings.audio_only or (is_direct_copy_text(quality) and "Target File" not in quality):
         return False
     return bool(normalize_rate_control(settings.pro_rate_control) == "quality" or settings.pro_two_pass
                 or settings.pro_ten_bit or settings.pro_preset or settings.pro_tune

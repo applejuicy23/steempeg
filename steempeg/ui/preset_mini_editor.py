@@ -62,6 +62,7 @@ from steempeg.ui.widgets.dialog_chrome import SteempegDialog
 from steempeg.ui.widgets.toggle_switch import ToggleSwitch
 from steempeg.ui.widgets.vertical_scrollbar import ensure_steempg_vertical_scrollbar
 from steempeg.ui.widgets.no_wheel_filter import install_no_wheel_value_filter
+from steempeg.render.quality_presets import is_direct_copy_text
 
 _log = logging.getLogger(__name__)
 
@@ -339,7 +340,7 @@ class PresetMiniEditor(SteempegDialog):
             self._quality.addItem(label, height)
 
         self._fallback = _PresetCombo()
-        self._fallback.addItem("Original (always last resort)", _FALLBACK_ORIGINAL)
+        self._fallback.addItem("Direct Copy (always last resort)", _FALLBACK_ORIGINAL)
         for label, _height in build_quality_presets(4320):
             self._fallback.addItem(f"Then {label}", label)
         self._fallback.setToolTip(
@@ -660,7 +661,7 @@ class PresetMiniEditor(SteempegDialog):
 
     def _load_settings(self, settings: RenderJobSettings) -> None:
         q = settings.quality_text or ""
-        if "Original" in q and "Target" not in q:
+        if is_direct_copy_text(q) and "Target" not in q:
             _set_combo_data(self._quality, "original")
         else:
             h = parse_quality_height(q)
@@ -670,7 +671,7 @@ class PresetMiniEditor(SteempegDialog):
                 _set_combo_text(self._quality, q)
 
         fb = (getattr(settings, "quality_fallback", None) or _FALLBACK_ORIGINAL).strip()
-        if fb.lower().startswith("original") or not fb:
+        if fb.lower().startswith(("original", "direct copy")) or not fb:
             _set_combo_data(self._fallback, _FALLBACK_ORIGINAL)
         else:
             idx = self._fallback.findData(fb)

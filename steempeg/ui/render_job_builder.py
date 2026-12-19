@@ -22,6 +22,7 @@ from steempeg.ui.render_pro_controls import (
 )
 from steempeg.ui.widgets.combo_chrome import set_combo_index_if_enabled
 from steempeg.render.output_formats import is_original_video_export, resolve_video_encoder
+from steempeg.render.quality_presets import is_direct_copy_text
 from steempeg.render.queue import (
     RenderJob,
     RenderJobSettings,
@@ -399,7 +400,7 @@ def probe_clip_render_defaults(
             "orig_fps": 60,
             "orig_video_mbps": 0.0,
             "orig_audio_kbps": 192,
-            "quality_text": "Original (Lossless)",
+            "quality_text": "Direct Copy (Lossless)",
             "fps_text": "60 FPS (Original)",
             "bitrate_text": "Unknown Mbps (Original)",
             "duration_label": "",
@@ -472,7 +473,7 @@ def probe_clip_render_defaults(
             pass
 
     quality_text = (
-        f"Original (Lossless, {max_height}p)" if max_height > 0 else "Original (Lossless)"
+        f"Direct Copy (Lossless, {max_height}p)" if max_height > 0 else "Direct Copy (Lossless)"
     )
     fps_text = f"{orig_fps} FPS (Original)"
     if orig_video_mbps > 0:
@@ -979,7 +980,7 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
             final_bitrate = max(int(float(match.group(1)) * 1000), 100)
             video_bitrate = f"{final_bitrate}k"
 
-    if "Original" in quality_text and "Target File Size" not in quality_text:
+    if is_direct_copy_text(quality_text) and "Target File Size" not in quality_text:
         # Unused while Original stream-copies. A trim re-encodes this window
         # at the source rate, because copy cannot start mid-chunk.
         video_bitrate = f"{max(int(round(float(orig_v_bitrate) * 1000)), 100)}k"

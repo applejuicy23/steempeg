@@ -6,6 +6,7 @@ from __future__ import annotations
 
 
 from steempeg.render.encode_speed import video_encoder_extra_args  # noqa: F401 — re-export
+from steempeg.render.quality_presets import is_direct_copy_text
 
 CONTAINERS = ("MP4", "MKV", "MOV", "WebM")
 
@@ -131,7 +132,7 @@ def is_valid_output_combo(
 
 def is_original_video_export(quality: str, fps: str, audio_only: bool) -> bool:
     """Original video at source frame rate uses copy or local edge repair."""
-    return not audio_only and "Original" in quality and "Target File" not in quality and "Original" in fps
+    return not audio_only and is_direct_copy_text(quality) and "Target File" not in quality and "Original" in fps
 
 
 def resolve_video_encoder(codec_text: str, base_encoder: str, available_av1: bool = True) -> str:

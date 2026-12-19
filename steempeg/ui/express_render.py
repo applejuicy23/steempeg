@@ -23,6 +23,7 @@ from PySide6.QtCore import QObject, Signal
 
 from steempeg.core.dash import health
 from steempeg.render.queue import RenderJob
+from steempeg.render.quality_presets import is_direct_copy_text
 
 EXPRESS_PRESET_KEY = "express_last_preset"
 AUTO_RECIPE_LABEL = "Original"
@@ -45,7 +46,7 @@ class ExpressJob:
         settings = self.job.settings
         if settings.audio_only:
             return "Audio export"
-        if "Original" in settings.quality_text:
+        if is_direct_copy_text(settings.quality_text):
             return "Re-encode for exact trim" if settings.is_trim_mode else "Stream copy"
         return "Re-encode"
 
@@ -168,7 +169,7 @@ def build_express_job(
 
             preset = preset_settings_for_plan(app, preset, name)
             apply_preset_to_job(job, preset, preset_name=name)
-            if report.level != health.ClipHealth.HEALTHY and "Original" in job.settings.quality_text and not job.settings.audio_only:
+            if report.level != health.ClipHealth.HEALTHY and is_direct_copy_text(job.settings.quality_text) and not job.settings.audio_only:
                 apply_max_reencode(job, source_height=source_height)
             return ExpressJob(job, name, report)
         logging.warning("Express: preset %r is gone, using the automatic recipe", name)

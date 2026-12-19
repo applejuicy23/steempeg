@@ -66,7 +66,7 @@ def format_quality_item(height: int) -> str:
 def parse_quality_height(quality_text: str | None) -> int:
     """Extract ``2160`` from ``2160p (Divine Quality)``; 0 if Original / unknown."""
     text = quality_text or ""
-    if "Original" in text and "Target" not in text:
+    if is_direct_copy_text(text) and "Target" not in text:
         return 0
     if "Target File" in text:
         return 0
@@ -93,7 +93,7 @@ def resolve_quality_for_source(
     text = (quality_text or "").strip()
     if not text:
         return original_quality_label(src or None)
-    if "Original" in text and "Target" not in text:
+    if is_direct_copy_text(text) and "Target" not in text:
         return original_quality_label(src or None) if src else text
     if "Target File" in text:
         return text
@@ -103,7 +103,7 @@ def resolve_quality_for_source(
         return text
 
     fb = (fallback or "").strip()
-    if fb and not fb.lower().startswith("original"):
+    if fb and not fb.lower().startswith(("original", "direct copy")):
         fb_h = parse_quality_height(fb)
         if fb_h <= 0:
             # Bare height token.
@@ -162,11 +162,17 @@ def build_quality_presets(source_height: int | None = None) -> list[tuple[str, i
     return [(format_quality_item(h), h) for h in heights]
 
 
+def is_direct_copy_text(text: str | None) -> bool:
+    """True for the Direct Copy preset label (also legacy saved ``Original`` labels)."""
+    value = text or ""
+    return "Direct Copy" in value or "Original" in value
+
+
 def original_quality_label(source_height: int | None = None) -> str:
     src = int(source_height) if source_height and source_height > 0 else 0
     if src > 0:
-        return f"Original (Lossless, {src}p)"
-    return "Original (Lossless)"
+        return f"Direct Copy (Lossless, {src}p)"
+    return "Direct Copy (Lossless)"
 
 
 def quality_item_meta(

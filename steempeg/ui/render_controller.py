@@ -36,6 +36,7 @@ from steempeg.infra.paths import format_display_path, is_frozen_build
 from steempeg.infra.render_priority import load_render_priority
 from steempeg.ui.design_tokens import ACCENT_PRIMARY
 from steempeg.ui.cq_size_estimator import cq_size_text
+from steempeg.render.quality_presets import is_direct_copy_text
 from steempeg.ui.render_pro_controls import (
     pro_summary_tags,
     sync_bitrate_lock as sync_pro_bitrate_lock,
@@ -453,7 +454,7 @@ class RenderMixin:
             return
         quality_text = self.ui.combo_quality.currentText() if hasattr(self.ui, 'combo_quality') else ""
         audio_only = self.ui.check_audio_only.isChecked() if hasattr(self.ui, 'check_audio_only') else False
-        is_original_copy = "Original" in quality_text and "Target File" not in quality_text and not audio_only
+        is_original_copy = is_direct_copy_text(quality_text) and "Target File" not in quality_text and not audio_only
 
         if is_original_copy and hasattr(self.ui, 'combo_audio_bitrate') and self.ui.combo_audio_bitrate.count() > 0:
             self.ui.combo_audio_bitrate.setCurrentIndex(0)
@@ -587,7 +588,7 @@ class RenderMixin:
         mute = ui.check_mute_audio.isChecked() if hasattr(ui, "check_mute_audio") else False
         quality_text = ui.combo_quality.currentText() if hasattr(ui, "combo_quality") else ""
         is_original_copy = (
-            "Original" in quality_text and "Target File" not in quality_text and not audio_only
+            is_direct_copy_text(quality_text) and "Target File" not in quality_text and not audio_only
         )
 
         _tip_webm_copy = (
@@ -687,7 +688,7 @@ class RenderMixin:
         mute = ui.check_mute_audio.isChecked() if hasattr(ui, "check_mute_audio") else False
         quality_text = ui.combo_quality.currentText() if hasattr(ui, "combo_quality") else ""
         is_original_copy = (
-            "Original" in quality_text and "Target File" not in quality_text and not audio_only
+            is_direct_copy_text(quality_text) and "Target File" not in quality_text and not audio_only
         )
         return container, codec, audio_fmt, audio_only, mute, is_original_copy
 
@@ -768,7 +769,7 @@ class RenderMixin:
         quality_text = ui.combo_quality.currentText() if hasattr(ui, "combo_quality") else ""
         audio_only = ui.check_audio_only.isChecked() if hasattr(ui, "check_audio_only") else False
         is_original_copy = (
-            "Original" in quality_text and "Target File" not in quality_text and not audio_only
+            is_direct_copy_text(quality_text) and "Target File" not in quality_text and not audio_only
         )
 
         self._applying_output_preset = True
@@ -2050,7 +2051,7 @@ class RenderMixin:
                 expected_sec = None
 
             quality = getattr(s, "quality_text", "") or ""
-            stream_copy = "Original" in quality and "Target File" not in quality
+            stream_copy = is_direct_copy_text(quality) and "Target File" not in quality
             if stream_copy and trim_snap.is_trim_mode and trim_snap.total_duration_ms > 0:
                 # Trimmed Original is re-encoded so the cut can start mid-chunk.
                 stream_copy = False
@@ -2344,7 +2345,7 @@ class RenderMixin:
 
         combo_q = getattr(ui, "combo_quality", None)
         quality_text = str(combo_q.currentText() or "") if combo_q is not None else ""
-        if "original" in quality_text.lower():
+        if is_direct_copy_text(quality_text) or "direct copy" in quality_text.lower():
             return "original"
 
         combo_enc = getattr(ui, "combo_encoder", None)
@@ -4262,7 +4263,7 @@ class RenderMixin:
                 return
         # Fallback: set by text match (Original height suffix may differ).
         idx = find_enabled_combo_text(combo, label)
-        if idx < 0 and label.startswith("Original"):
+        if idx < 0 and label.startswith(("Original", "Direct Copy")):
             for i in range(combo.count()):
                 meta = combo.itemData(i, Qt.ItemDataRole.UserRole)
                 if isinstance(meta, dict) and meta.get("name") == "original":
@@ -4607,7 +4608,7 @@ class RenderMixin:
         quality_text = self.ui.combo_quality.currentText()
         self._sync_original_audio_controls()
 
-        if "Original" in quality_text:
+        if is_direct_copy_text(quality_text):
             source_cap_mbps = self._refresh_source_video_bitrate()
             if source_cap_mbps > 0:
                 self.ui.combo_bitrate.addItem(
@@ -5089,7 +5090,7 @@ class RenderMixin:
         elif "Custom" in audio_bitrate:
             val = self._audio_kbps_from_ui()
             audio_bitrate_clean = f"⚙️ {val} kbps"
-        elif "Original" in quality and "Target File Size" not in quality and not audio_only:
+        elif is_direct_copy_text(quality) and "Target File Size" not in quality and not audio_only:
             audio_bitrate_clean = "Original audio (copy)"
         else:
             # Clean up "(Original Copy)" just "192 kbps"
@@ -5131,7 +5132,7 @@ class RenderMixin:
                 f"Other settings: >> NO SOUND (MUTED){pro_suffix}\n"
                 f"Est. File Size: {size_str}"
             )
-        elif "Original" in quality and "Target File Size" not in quality:
+        elif is_direct_copy_text(quality) and "Target File Size" not in quality:
             detailed_text = (
                 f"Clip time: {duration_str}\n"
                 f"{container_line}"
@@ -5169,7 +5170,7 @@ class RenderMixin:
             audio_only=audio_only,
             mute_audio=mute_audio,
             stream_copy=(
-                "Original" in quality and "Target File Size" not in quality and not audio_only
+                is_direct_copy_text(quality) and "Target File Size" not in quality and not audio_only
             ),
         )
         if hasattr(self.ui, 'btn_start') and not getattr(self, '_is_rendering', False):
