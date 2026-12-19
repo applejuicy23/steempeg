@@ -53,6 +53,7 @@ from steempeg.ui.widgets.elided_label import ElidedLabel
 from steempeg.ui.widgets.gradient_slider import GradientSlider
 from steempeg.ui.widgets.toggle_switch import ToggleSwitch
 from steempeg.ui.widgets.preset_apply_button import PresetApplyButton
+from steempeg.render.quality_presets import is_direct_copy_text
 
 
 class RenderSettingsFrame(QWidget):
@@ -669,7 +670,7 @@ def _quality_field(ui, label, combo):
         dismissed = bool(help_btn.property("warning_dismissed"))
         smart_toggle = getattr(ui, "check_smart_renderer", None)
         smart_on = bool(smart_toggle.isChecked()) if smart_toggle is not None else False
-        help_btn.setVisible("Original" in (text or "") and not smart_on and not dismissed)
+        help_btn.setVisible(is_direct_copy_text((text or "")) and not smart_on and not dismissed)
 
     help_btn._sync_help = _sync_help
     combo.currentTextChanged.connect(_sync_help)
@@ -849,7 +850,7 @@ def restyle_video_page(ui):
     toggle.setObjectName("check_mute_audio")
     toggle.setChecked(was_muted)
     ui.check_mute_audio = toggle
-    grid.addLayout(_toggle_row(toggle, "Disable Audio (Video Only)"), 5, 0)
+    grid.addLayout(_toggle_row(toggle, "Disable Audio"), 5, 0)
 
     smart_renderer = ToggleSwitch()
     smart_renderer.setObjectName("check_smart_renderer")
@@ -1004,7 +1005,7 @@ def restyle_audio_page(ui):
     toggle.setObjectName("check_audio_only")
     toggle.setChecked(was_audio_only)
     ui.check_audio_only = toggle
-    root.addLayout(_toggle_row(toggle, "Disable Video (Extract Audio Only)"))
+    root.addLayout(_toggle_row(toggle, "Disable Video"))
 
     root.addStretch()
 
