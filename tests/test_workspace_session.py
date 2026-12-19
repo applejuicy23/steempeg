@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QListWidget, QListWidgetItem, QWidget
@@ -21,6 +22,7 @@ class SessionHost(QObject):
         self.ui = SimpleNamespace()
         self.queue_path = str(Path(directory) / "queue.json")
         self.render_queue = load_queue_from_file(self.queue_path)
+        self.settings = {}
         self._clip_session_memory = {}
         self._startup_library_scan_active = True
         self.grid_clips = QListWidget()
@@ -34,6 +36,9 @@ class SessionHost(QObject):
 
     def _flush_clip_session_state(self):
         pass
+
+    def load_user_settings(self):
+        return self.settings
 
     def _persist_render_queue(self):
         save_queue_to_file(self.queue_path, self.render_queue)
@@ -77,13 +82,36 @@ class WorkspaceSessionTests(unittest.TestCase):
         self.addCleanup(host.grid_clips.close)
         return host
 
-    def test_opt_out_is_available_except_in_skip(self):
+    def test_only_skip_is_enabled_by_default_and_each_mode_accepts_an_override(self):
         for mode in ("progressive", "quick", "full", SCAN_CACHE):
             with self.subTest(mode=mode):
                 settings = {KEY_STARTUP_LIBRARY_SCAN: mode}
-                self.assertTrue(restore_workspace_enabled(settings))
-                settings[RESTORE_WORKSPACE] = False
                 self.assertEqual(restore_workspace_enabled(settings), mode == SCAN_CACHE)
+                settings[RESTORE_WORKSPACE] = False
+                self.assertFalse(restore_workspace_enabled(settings))
+                settings[RESTORE_WORKSPACE] = True
+                self.assertTrue(restore_workspace_enabled(settings))
+
+    def test_advanced_checkbox_follows_startup_default_until_explicitly_changed(self):
+        from steempeg.ui.settings_dialog import SettingsDialog
+
+        dialog = SettingsDialog(app=None, prepared_settings={"restore_workspace_session": True})
+        self.addCleanup(dialog.close)
+        dialog.finish_preparation()
+        checkbox = dialog._chk_workspace_session
+        advanced = next(page for name, page, _ in dialog._settings_pages if name == "Advanced")
+        self.assertTrue(advanced.isAncestorOf(checkbox))
+        self.assertFalse(checkbox.isChecked())
+        startup = dialog._combo_startup_scan
+        startup.setCurrentIndex(startup.findData(SCAN_CACHE))
+        self.assertTrue(checkbox.isChecked())
+        self.assertIsNone(dialog._workspace_session_override)
+        checkbox.click()
+        self.assertFalse(checkbox.isChecked())
+        self.assertIs(dialog._workspace_session_override, False)
+        startup.setCurrentIndex(startup.findData("quick"))
+        startup.setCurrentIndex(startup.findData(SCAN_CACHE))
+        self.assertFalse(checkbox.isChecked())
 
     def test_drafts_seek_and_scroll_restore_after_library_is_ready(self):
         first = self._host()
@@ -94,13 +122,13 @@ class WorkspaceSessionTests(unittest.TestCase):
         first._preview_clip_path = "clip-6"
         first._library_panel_mode = "clips"
         first.grid_clips.verticalScrollBar().setValue(12)
-        writer = WorkspaceSession(first, {})
+        writer = WorkspaceSession(first, {RESTORE_WORKSPACE: True})
         writer.save(manual=True)
         first._clip_session_memory["clip-7"]["trim_end_ms"] = 2000
         writer.close()
 
         fresh = self._host()
-        reader = WorkspaceSession(fresh, {KEY_STARTUP_LIBRARY_SCAN: "quick"})
+        reader = WorkspaceSession(fresh, {KEY_STARTUP_LIBRARY_SCAN: "quick", RESTORE_WORKSPACE: True})
         self.addCleanup(reader.close)
         reader._restore_when_ready()
         self.assertIsNotNone(reader.pending)
@@ -124,7 +152,7 @@ class WorkspaceSessionTests(unittest.TestCase):
         first._active_render_job = active
         first._last_render_progress_text = "Rendering (50.0%)"
         first._is_rendering = True
-        writer = WorkspaceSession(first, {})
+        writer = WorkspaceSession(first, {KEY_STARTUP_LIBRARY_SCAN: SCAN_CACHE})
         writer.close()
 
         for _ in range(2):
@@ -137,17 +165,54 @@ class WorkspaceSessionTests(unittest.TestCase):
             self.assertEqual(recovered.settings.trim_ranges, active.settings.trim_ranges)
             self.assertIn("50.0%", recovered.error_message)
 
-    def test_title_bar_save_works_when_autosave_is_off(self):
+    def test_toggle_hides_controls_and_stops_saving_until_reenabled(self):
         host = self._host()
         title = QWidget()
         self.addCleanup(title.close)
         title.workspace_actions = QHBoxLayout(title)
         host.ui.title_bar = title
-        session = WorkspaceSession(host, {RESTORE_WORKSPACE: False})
+        session = WorkspaceSession(host, host.settings)
         self.addCleanup(session.close)
         self.assertFalse(session.timer.isActive())
-        layout = title.workspace_actions
-        layout.itemAt(0).widget().click()
+        self.assertTrue(session.save_button.isHidden())
+        self.assertTrue(session.status.isHidden())
+        self.assertFalse(session.save_button.icon().isNull())
+        session.save_button.click()
+        session.save(manual=True)
+        self.assertIsNone(session.popup)
+        self.assertIsNone(session._read("manual"))
+
+        host.settings[RESTORE_WORKSPACE] = True
+        session.refresh_settings()
+        self.assertTrue(session.timer.isActive())
+        self.assertFalse(session.save_button.isHidden())
+        session.save_button.click()
+        self.assertIsNone(session._read("manual"))
+        popup = session.popup
+        self.assertIsNotNone(popup)
+        self.addCleanup(popup.close)
+        self.assertEqual(session.status.text(), "●")
+        self.assertFalse(popup._rows["auto"][1].isEnabled())
+        self.assertFalse(popup._rows["manual"][1].isEnabled())
+        popup.save_now.click()
+        self.qt.processEvents()
         self.assertIsNotNone(session._read("manual"))
-        self.assertIsNone(session._read("auto"))
-        self.assertIn("Saved manually", layout.itemAt(1).widget().toolTip())
+        self.assertIsNotNone(session._read("auto"))
+        self.assertIn("Saved manually", session.status.toolTip())
+        self.assertLessEqual(popup._scroll.widget().width(), popup._scroll.viewport().width())
+        self.assertTrue(popup._rows["manual"][1].isEnabled())
+        with (
+            patch("steempeg.ui.message_dialog.steempeg_question", return_value=True),
+            patch.object(session, "_restore") as restore,
+        ):
+            popup._rows["manual"][1].click()
+        restore.assert_called_once_with(session._read("manual"), startup=False)
+        self.assertIsNone(session.popup)
+
+        session.save_button.click()
+        host.settings[RESTORE_WORKSPACE] = False
+        session.refresh_settings()
+        self.assertIsNone(session.popup)
+        self.assertFalse(session.timer.isActive())
+        self.assertTrue(session.save_button.isHidden())
+        self.assertTrue(session.status.isHidden())
