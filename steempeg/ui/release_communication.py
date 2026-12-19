@@ -378,21 +378,17 @@ class WhatsNewDialog(SteempegDialog):
             self._notes_image_loader = None
 
 
-class ReleaseNoticesPopup(QWidget):
-    """A scrollable inbox and notice details anchored to the title bar bell."""
+class TitleBarCardPopup(QWidget):
+    """A themed card anchored to a title-bar button."""
 
     closed = Signal()
-    update_requested = Signal()
 
-    def __init__(self, bell):
-        super().__init__(bell, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
-        self._bell = bell
-        self._notices = []
-        self._unread: set[str] = set()
-        self._list_scroll = 0
+    def __init__(self, anchor, title):
+        super().__init__(anchor, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self._anchor = anchor
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAccessibleName("Steempeg announcements")
+        self.setAccessibleName(title)
 
         colors = ut.card_size_popup_chrome()
         foreground = ut.menu_popup_colors().fg
@@ -430,23 +426,15 @@ class ReleaseNoticesPopup(QWidget):
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
 
-        heading = QHBoxLayout()
-        self._back = release_button(heading, "‹ Back", self._show_list)
-        self._back.hide()
-        heading.addWidget(self._label("Announcements", "NoticeHeading"), 1)
-        layout.addLayout(heading)
+        self._heading = QHBoxLayout()
+        self._heading.addWidget(self._label(title, "NoticeHeading"), 1)
+        layout.addLayout(self._heading)
 
         self._scroll = QScrollArea(self)
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self._scroll, 1)
-
-    def set_notices(self, notices, unread_ids: set[str]) -> None:
-        self._notices = notices
-        self._unread = unread_ids
-        self._list_scroll = 0
-        self._show_list()
 
     def _label(self, text: str, name: str = "") -> QLabel:
         label = QLabel(self)
@@ -468,9 +456,9 @@ class ReleaseNoticesPopup(QWidget):
         return layout
 
     def _place(self, desired_height: int) -> None:
-        area = self._bell.screen().availableGeometry()
-        below = self._bell.mapToGlobal(QPoint(self._bell.width(), self._bell.height() + 5))
-        above = self._bell.mapToGlobal(QPoint(0, -5)).y()
+        area = self._anchor.screen().availableGeometry()
+        below = self._anchor.mapToGlobal(QPoint(self._anchor.width(), self._anchor.height() + 5))
+        above = self._anchor.mapToGlobal(QPoint(0, -5)).y()
         room_below = area.bottom() - below.y() - 5
         room_above = above - area.top() - 6
         open_below = desired_height <= room_below or room_below >= room_above
@@ -479,6 +467,44 @@ class ReleaseNoticesPopup(QWidget):
         self.setFixedSize(width, max(100, height))
         x = max(area.left() + 6, min(below.x() + 8 - width, area.right() - width - 5))
         self.move(x, below.y() if open_below else above - self.height())
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        anchor_pos = self._anchor.mapFromGlobal(event.globalPosition().toPoint())
+        if self._anchor.rect().contains(anchor_pos):
+            self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+        else:
+            super().keyPressEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        self.closed.emit()
+
+
+class ReleaseNoticesPopup(TitleBarCardPopup):
+    """A scrollable inbox and notice details anchored to the title bar bell."""
+
+    update_requested = Signal()
+
+    def __init__(self, bell):
+        super().__init__(bell, "Announcements")
+        self.setAccessibleName("Steempeg announcements")
+        self._notices = []
+        self._unread: set[str] = set()
+        self._list_scroll = 0
+        self._back = release_button(self._heading, "‹ Back", self._show_list)
+        self._heading.insertWidget(0, self._back)
+        self._back.hide()
+
+    def set_notices(self, notices, unread_ids: set[str]) -> None:
+        self._notices = notices
+        self._unread = unread_ids
+        self._list_scroll = 0
+        self._show_list()
 
     def _show_list(self) -> None:
         self._back.hide()
@@ -559,19 +585,3 @@ class ReleaseNoticesPopup(QWidget):
     def _choose_update(self) -> None:
         self.close()
         self.update_requested.emit()
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802
-        bell_pos = self._bell.mapFromGlobal(event.globalPosition().toPoint())
-        if self._bell.rect().contains(bell_pos):
-            self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
-        super().mousePressEvent(event)
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802
-        if event.key() == Qt.Key.Key_Escape:
-            self.close()
-        else:
-            super().keyPressEvent(event)
-
-    def hideEvent(self, event) -> None:  # noqa: N802
-        super().hideEvent(event)
-        self.closed.emit()
