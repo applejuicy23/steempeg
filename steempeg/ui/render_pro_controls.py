@@ -339,12 +339,12 @@ def refresh_pro_controls(app) -> None:
         )
         deep_ok = state.mode == MODE_ORIGINAL and sr_on
         if state.mode != MODE_ORIGINAL:
-            deep_tip = "Only for Original preset trims."
+            deep_tip = "Only for Direct Copy trims."
         elif not sr_on:
             deep_tip = "Turn on Smart Renderer to enable deep bitstream verification."
         else:
             deep_tip = (
-                "Decodes every Original Trim segment on CPU to catch silent mid-file "
+                "Decodes every Direct Copy Trim segment on CPU to catch silent mid-file "
                 "bitstream corruption even when timestamps look healthy. "
                 "Much slower on long clips."
             )

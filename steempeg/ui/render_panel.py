@@ -656,8 +656,8 @@ def _quality_field(ui, label, combo):
         " QPushButton:hover { background-color: rgba(240, 192, 0, 0.12); border-radius: 3px; }"
     )
     help_btn.setToolTip(
-        "<b>Original preset warning</b><br>"
-        "Original uses fast stream copy / block merge without full "
+        "<b>Direct Copy warning</b><br>"
+        "Direct Copy copies streams without full "
         "re-encoding.<br><br>"
         "Smart Renderer is currently turned off — broken Steam DASH "
         "segments will not be repaired automatically. If a clip outputs with "
@@ -856,7 +856,7 @@ def restyle_video_page(ui):
     smart_renderer.setObjectName("check_smart_renderer")
     smart_renderer.setAccessibleName("Smart Renderer")
     smart_renderer.setToolTip(
-        "Check Original MP4 exports for recording problems and repair them when possible."
+        "Check Direct Copy MP4 exports for recording problems and repair them when possible."
     )
     smart_renderer.setChecked(True)
     ui.check_smart_renderer = smart_renderer

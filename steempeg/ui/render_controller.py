@@ -465,7 +465,7 @@ class RenderMixin:
             self.ui.combo_audio_bitrate.setCurrentIndex(0)
 
         tooltip = (
-            "Original preset uses stream copy: audio is copied as-is, without re-encoding."
+            "Direct Copy copies the audio stream without re-encoding."
             if is_original_copy else ""
         )
         for name in ("label_audio_format", "combo_audio_format", "label_audio_bitrate", "combo_audio_bitrate"):
@@ -597,7 +597,7 @@ class RenderMixin:
         )
 
         _tip_webm_copy = (
-            "Original copies the source stream as-is (H.264/AAC). WebM cannot hold that — use MP4 or MKV."
+            "Direct Copy preserves the source streams (H.264/AAC). For those streams, use MP4 or MKV."
         )
         _tip_wav_mp4 = "WAV (PCM) does not fit in MP4 — use MKV/MOV or pick AAC/FLAC."
         _tip_wav_webm = "WebM only supports Opus/Vorbis audio — not WAV."
@@ -4713,9 +4713,7 @@ class RenderMixin:
             if hasattr(self.ui, 'combo_encoder'):
                 self.ui.combo_encoder.setEnabled(False)
                 self.ui.combo_encoder.setToolTip(
-                    "Original copies the source stream as-is (no re-encode), so no encoder "
-                    "is used. Pick a quality preset (e.g. 1440p) to re-encode and choose "
-                    "NVENC / CPU."
+                    "Direct Copy does not use a video encoder. Turn on Re-encoding to choose an encoder."
                 )
             if hasattr(self.ui, 'combo_encode_speed'):
                 self.ui.combo_encode_speed.setEnabled(False)
@@ -5230,10 +5228,10 @@ class RenderMixin:
                 f"Quality: {q_clean}\n"
                 f"FPS: {fps_display}\n"
                 f"Bitrate: {video_bitrate_display}\n"
-                f"Codec: Original copy\n"
+                f"Codec: Source video (copy)\n"
                 f"Encoder: —\n"
                 f"Sound: Original audio\n"
-                f"Other settings: Original stream copy\n"
+                f"Other settings: Direct Copy\n"
                 f"Est. File Size: {size_str}"
             )
         else:
@@ -5484,7 +5482,7 @@ class RenderMixin:
             icon_lbl.setPixmap(warn_pix)
         icon_lbl.setFixedSize(16, 16)
 
-        title = QLabel("Original preset warning")
+        title = QLabel("Direct Copy warning")
         title.setStyleSheet(
             "color: #ffffff; font-weight: bold; font-size: 14px;"
             " font-family: " + tok.FONT_APP + ";"
@@ -5510,7 +5508,7 @@ class RenderMixin:
         div_top.setStyleSheet(f"background-color: {pal.border_subtle};")
 
         body = QLabel(
-            "Original uses fast stream copy / block merge without full "
+            "Direct Copy copies streams without full "
             "re-encoding.\n\n"
             "Smart Renderer is currently turned off — broken Steam DASH "
             "segments will not be repaired automatically. If a clip outputs "
