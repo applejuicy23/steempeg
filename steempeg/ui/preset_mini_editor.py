@@ -62,7 +62,11 @@ from steempeg.ui.widgets.dialog_chrome import SteempegDialog
 from steempeg.ui.widgets.toggle_switch import ToggleSwitch
 from steempeg.ui.widgets.vertical_scrollbar import ensure_steempg_vertical_scrollbar
 from steempeg.ui.widgets.no_wheel_filter import install_no_wheel_value_filter
-from steempeg.render.quality_presets import is_direct_copy_text
+from steempeg.render.quality_presets import (
+    is_direct_copy_text,
+    is_original_reencode_text,
+    original_reencode_label,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -335,7 +339,10 @@ class PresetMiniEditor(SteempegDialog):
         root.addWidget(_section_title("Video", 1))
 
         self._quality = _PresetCombo()
-        self._quality.addItem(original_quality_label(None), "original")
+        from steempeg.ui.icon_assets import start_render_mode_icon
+
+        self._quality.addItem(start_render_mode_icon("original", 16), original_quality_label(None), "original")
+        self._quality.addItem(original_reencode_label(), "reencode")
         for label, height in build_quality_presets(4320):
             self._quality.addItem(label, height)
 
@@ -345,7 +352,7 @@ class PresetMiniEditor(SteempegDialog):
             self._fallback.addItem(f"Then {label}", label)
         self._fallback.setToolTip(
             "If this quality cannot apply to the clip (taller than source), "
-            "try this instead. Original is always the final fallback."
+            "try this instead. Direct Copy is the final fallback."
         )
 
         self._bitrate = _PresetCombo()
@@ -562,7 +569,7 @@ class PresetMiniEditor(SteempegDialog):
         self._codec.setEnabled(not is_orig)
         self._encoder.setEnabled(not is_orig)
         self._speed.setEnabled(not is_orig)
-        self._fallback.setEnabled(not is_orig)
+        self._fallback.setEnabled(isinstance(self._quality.currentData(), int))
         self._sync_pro()
 
     def _current_encoder(self) -> str:
@@ -606,7 +613,7 @@ class PresetMiniEditor(SteempegDialog):
         self._pro_rate.setEnabled(cq_ok)
         quality_on = cq_ok and self._pro_rate.currentData() == pro.RATE_QUALITY
         self._pro_quality.setEnabled(quality_on)
-        self._bitrate.setEnabled(video and not quality_on)
+        self._bitrate.setEnabled(video and not quality_on and self._quality.currentData() != "reencode")
         preset_on = video and pro.supports_preset(encoder)
         self._pro_preset.setEnabled(preset_on)
         self._speed.setEnabled(video and not (preset_on and self._pro_preset.currentData()))
@@ -663,6 +670,8 @@ class PresetMiniEditor(SteempegDialog):
         q = settings.quality_text or ""
         if is_direct_copy_text(q) and "Target" not in q:
             _set_combo_data(self._quality, "original")
+        elif is_original_reencode_text(q):
+            _set_combo_data(self._quality, "reencode")
         else:
             h = parse_quality_height(q)
             if h > 0:
@@ -737,16 +746,16 @@ class PresetMiniEditor(SteempegDialog):
             encode_speed = "balanced"
             fallback = _FALLBACK_ORIGINAL
         else:
-            height = int(qdata or 1080)
             quality_text = self._quality.currentText()
-            level = str(self._bitrate.currentData() or "High")
-            from steempeg.render.quality_presets import bitrate_mbps_for
-
-            presets = getattr(self._app, "steam_bitrate_presets", None) or {}
-            mbps = bitrate_mbps_for(presets, level, height)
-            if mbps is None:
-                bitrate_text = f"{level} - 0 Mbps"
+            if qdata == "reencode":
+                bitrate_text = "Source Max"
             else:
+                from steempeg.render.quality_presets import bitrate_mbps_for
+
+                height = int(qdata or 1080)
+                level = str(self._bitrate.currentData() or "High")
+                presets = getattr(self._app, "steam_bitrate_presets", None) or {}
+                mbps = bitrate_mbps_for(presets, level, height) or 0
                 bitrate_text = f"{level} - {mbps:g} Mbps"
             codec_text = self._codec.currentText() or "H.265 (HEVC)"
             encoder_codec = str(self._encoder.currentData() or "libx264")

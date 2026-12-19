@@ -762,6 +762,10 @@ def _apply_export_memory_to_settings(
     existing_export: Optional[dict[str, Any]],
 ) -> None:
     if clip_memory:
+        saved_quality = clip_memory.get("source_quality")
+        if is_original_reencode_text(saved_quality):
+            settings.quality_text = saved_quality
+            settings.bitrate_text = "Source Max"
         settings.container_format = clip_memory.get("container", "MP4")
         settings.codec_text = clip_memory.get("codec_text", "H.265 (HEVC)")
         settings.audio_format = clip_memory.get("audio_format", "AAC")

@@ -3585,6 +3585,9 @@ class RenderMixin:
             )
             return state
         ui = self.ui
+        quality = getattr(ui, "combo_quality", None)
+        if quality is not None and is_original_reencode_text(quality.currentText()):
+            state["source_quality"] = quality.currentText()
         if hasattr(ui, "combo_container"):
             state["container"] = ui.combo_container.currentText()
         if hasattr(ui, "combo_codec"):
@@ -4563,6 +4566,10 @@ class RenderMixin:
                         self, settings_from_dict(session["render_settings"]),
                         refresh_summary=False, restore_exact_encoder=True,
                     )
+                elif is_original_reencode_text(session.get("source_quality")):
+                    self.select_source_quality(session["source_quality"])
+                    self.update_bitrate_options()
+                    self.on_quality_mode_changed(self.ui.combo_quality.currentText())
             if not preserve_ui_selection:
                 job = self._queue_job_for_preview_sync(clip_path)
                 if job is not None:
