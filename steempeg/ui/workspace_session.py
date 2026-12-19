@@ -7,22 +7,91 @@ import os
 import re
 from datetime import datetime
 
-from PySide6.QtCore import QObject, QPoint, Qt, QTimer
-from PySide6.QtWidgets import QAbstractItemView, QMenu, QStyle, QToolButton
+from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer
+from PySide6.QtWidgets import (
+    QAbstractItemView, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout,
+)
 
 from steempeg.infra.cache import write_text_atomic
 from steempeg.render.queue import JobStatus, job_from_dict, job_to_dict
+from steempeg.ui.icon_assets import load_icon
+from steempeg.ui.release_communication import TitleBarCardPopup, release_button
 from steempeg.ui.settings_prefs import SCAN_CACHE, load_startup_library_scan
 
 
-RESTORE_WORKSPACE = "restore_workspace_session"
+RESTORE_WORKSPACE = "save_session_enabled"
 _PANELS = ("clips", "rendered", "screenshots")
 
 
 def restore_workspace_enabled(settings):
-    return load_startup_library_scan(settings) == SCAN_CACHE or bool(
-        settings.get(RESTORE_WORKSPACE, True)
-    )
+    override = settings.get(RESTORE_WORKSPACE)
+    if isinstance(override, bool):
+        return override
+    return load_startup_library_scan(settings) == SCAN_CACHE
+
+
+class SessionSavesPopup(TitleBarCardPopup):
+    def __init__(self, anchor, session):
+        super().__init__(anchor, "Session saves")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._session = session
+        layout = self._body_layout()
+        self._status = self._label("", "NoticeSummary")
+        self._status.setWordWrap(True)
+        self._status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        layout.addWidget(self._status)
+        self._rows = {}
+        for kind, title in (("auto", "Autosave"), ("manual", "Manual save")):
+            row = QFrame(self)
+            row.setObjectName("NoticeRow")
+            content = QHBoxLayout(row)
+            content.setContentsMargins(9, 6, 9, 6)
+            labels = QVBoxLayout()
+            labels.setSpacing(2)
+            labels.addWidget(self._label(title, "NoticeTitle"))
+            time = self._label("", "NoticeSummary")
+            time.setWordWrap(True)
+            time.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+            labels.addWidget(time)
+            content.addLayout(labels, 1)
+            restore = release_button(
+                content, "Restore", lambda _checked=False, key=kind: self._restore(key)
+            )
+            restore.setAccessibleName(f"Restore {title.lower()}")
+            layout.addWidget(row)
+            self._rows[kind] = (time, restore)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        self.save_now = release_button(actions, "Save now", self._save, primary=True)
+        layout.addLayout(actions)
+        layout.addStretch()
+        self.refresh()
+        self._place(290)
+
+    def refresh(self):
+        session = self._session
+        self._status.setText(session.status_message)
+        for kind, (time, restore) in self._rows.items():
+            snapshot = session._read(kind)
+            stamp = snapshot.get("saved_at") if snapshot else None
+            try:
+                when = datetime.fromisoformat(stamp).strftime("%d %b %Y · %H:%M:%S")
+            except (TypeError, ValueError):
+                when = "No save yet" if snapshot is None else "Saved"
+            time.setText(when)
+            restore.setEnabled(
+                snapshot is not None and not session.pending
+                and not getattr(session.app, "_is_rendering", False)
+            )
+        self.save_now.setEnabled(not session.pending)
+
+    def _save(self):
+        self._session.save(manual=True)
+
+    def _restore(self, kind):
+        session = self._session
+        self.close()
+        session.restore_save(kind)
 
 
 class WorkspaceSession(QObject):
@@ -38,6 +107,8 @@ class WorkspaceSession(QObject):
         self.last_state = None
         self.last_queue = app.render_queue.to_json_list()
         self.closed = False
+        self.popup = None
+        self.status_message = ""
         self.timer = QTimer(self, interval=8000)
         self.timer.timeout.connect(self.save)
         self.restore_timer = QTimer(self, interval=250)
@@ -71,37 +142,51 @@ class WorkspaceSession(QObject):
         title = getattr(self.app.ui, "title_bar", None)
         layout = getattr(title, "workspace_actions", None)
         self.status = None
+        self._title_widgets = []
         if layout is None:
             return
         button = QToolButton(title)
         button.setAutoRaise(True)
-        button.setIcon(title.style().standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
-        button.setAccessibleName("Save session")
-        button.setToolTip("Save session")
-        button.clicked.connect(lambda: self.save(manual=True))
-        self.save_button = button
-        layout.addWidget(button)
-        self.status = QToolButton(title)
-        self.status.setAutoRaise(True)
-        self.status.setText("●")
-        self.status.setAccessibleName("Session status and recovery")
-        menu = QMenu(self.status)
-        restore = menu.addAction("Restore manual save")
-        restore.triggered.connect(self.restore_manual)
-        menu.aboutToShow.connect(
-            lambda: restore.setEnabled(
-                not getattr(self.app, "_is_rendering", False) and self._read("manual") is not None
-            )
+        button.setIcon(load_icon("saveskip.svg", 18))
+        button.setIconSize(QSize(18, 18))
+        button.setFixedSize(22, 22)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setStyleSheet(
+            "QToolButton { background: transparent; border: none; }"
+            "QToolButton:hover { background: rgba(255, 255, 255, 20); border-radius: 11px; }"
         )
-        self.status.setMenu(menu)
-        self.status.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        layout.addWidget(self.status)
+        button.setAccessibleName("Session saves")
+        button.setToolTip("Session saves")
+        button.clicked.connect(self.show_saves)
+        self.save_button = button
+        self.status = QLabel("●", title)
+        self.status.setFixedWidth(13)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status.setAccessibleName("Session status")
+        for widget in (button, self.status):
+            divider = QFrame(title)
+            divider.setObjectName("TitleBarShellDivider")
+            divider.setFrameShape(QFrame.Shape.VLine)
+            divider.setFixedSize(1, 14)
+            layout.addWidget(divider, 0, Qt.AlignmentFlag.AlignVCenter)
+            layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._title_widgets.extend((divider, widget))
         self._set_status()
 
-    def _set_status(self, error=False):
-        if self.status is None:
+    def show_saves(self):
+        if not self.enabled:
             return
-        self.save_button.setEnabled(not self.pending)
+        if self.popup is not None:
+            self.popup.close()
+            return
+        self.popup = SessionSavesPopup(self.save_button, self)
+        self.popup.closed.connect(self._clear_popup)
+        self.popup.show()
+
+    def _clear_popup(self):
+        self.popup = None
+
+    def _set_status(self, error=False):
         if error:
             message, color = "Couldn’t save session", "#ff6967"
         elif self.pending:
@@ -111,10 +196,15 @@ class WorkspaceSession(QObject):
             message, color = f"{action} at {self.saved[11:16]}", "#56c989"
         else:
             message, color = "Session hasn’t been saved yet", "#a29ba9"
-        if not self.enabled:
-            message += " · Autosave off"
-        self.status.setStyleSheet(f"QToolButton {{ color: {color}; }}")
-        self.status.setToolTip(message)
+        self.status_message = message
+        for widget in self._title_widgets:
+            widget.setVisible(self.enabled)
+        if self.status is not None:
+            self.status.setStyleSheet(f"QLabel {{ color: {color}; background: transparent; }}")
+            self.status.setToolTip(message)
+            self.status.setAccessibleDescription(message)
+        if self.popup is not None:
+            self.popup.refresh()
 
     def refresh_settings(self):
         self.enabled = restore_workspace_enabled(self.app.load_user_settings())
@@ -122,6 +212,10 @@ class WorkspaceSession(QObject):
             self.timer.start()
         else:
             self.timer.stop()
+            self.restore_timer.stop()
+            self.pending = None
+            if self.popup is not None:
+                self.popup.close()
         self._set_status()
 
     def _preview_path(self):
@@ -211,7 +305,7 @@ class WorkspaceSession(QObject):
         )
 
     def save(self, *, manual=False, closing=False, render_changed=False):
-        if self.closed or (not manual and not self.enabled) or self.pending:
+        if self.closed or not self.enabled or self.pending:
             return
         if not (closing or manual or render_changed) and self._opening_media():
             return
@@ -295,16 +389,17 @@ class WorkspaceSession(QObject):
             self._restore(snapshot, startup=True)
         self._set_status()
 
-    def restore_manual(self):
-        if getattr(self.app, "_is_rendering", False) or self.pending:
+    def restore_save(self, kind):
+        if not self.enabled or getattr(self.app, "_is_rendering", False) or self.pending:
             return
-        snapshot = self._read("manual")
+        snapshot = self._read(kind)
         if snapshot is None:
             return
         from steempeg.ui.message_dialog import steempeg_question
 
+        source = "last autosave" if kind == "auto" else "manual save"
         if steempeg_question(
-            self.app.ui, "Restore session", "Restore the manually saved clip drafts and view?"
+            self.app.ui, "Restore session", f"Restore clip drafts and view from the {source}?"
         ):
             self._restore(snapshot, startup=False)
 

@@ -1712,20 +1712,9 @@ class SettingsDialog(SteempegDialog):
         summary.setStyleSheet(_HINT)
         summary.setWordWrap(True)
         p.addWidget(summary)
-        from steempeg.ui.settings_prefs import SCAN_CACHE
-        from steempeg.ui.workspace_session import RESTORE_WORKSPACE
-
-        self._chk_workspace_session = QCheckBox("Autosave and restore workspace")
-        self._chk_workspace_session.setChecked(bool(settings.get(RESTORE_WORKSPACE, True)))
-        p.addWidget(self._chk_workspace_session)
-        workspace_skip_hint = self._hint("Workspace autosave and restore are always on in Skip.")
-        p.addWidget(workspace_skip_hint)
-
         def refresh_startup_mode():
             mode = self._combo_startup_scan.currentData()
             summary.setText(MODE_SUMMARIES.get(mode, ""))
-            self._chk_workspace_session.setVisible(mode != SCAN_CACHE)
-            workspace_skip_hint.setVisible(mode == SCAN_CACHE)
             startup_hint.refresh_diagram()
 
         self._combo_startup_scan.currentIndexChanged.connect(refresh_startup_mode)
@@ -1908,6 +1897,30 @@ class SettingsDialog(SteempegDialog):
         a.addWidget(self._hint(
             "Scale the whole interface live with Ctrl + and Ctrl − on supported Qt builds. "
             "Restart required when toggling."
+        ))
+        from steempeg.ui.workspace_session import RESTORE_WORKSPACE, restore_workspace_enabled
+
+        override = settings.get(RESTORE_WORKSPACE)
+        self._workspace_session_override = override if isinstance(override, bool) else None
+        self._chk_workspace_session = SteempegCheckBox("Save Session")
+
+        def refresh_workspace_default():
+            if self._workspace_session_override is None:
+                self._chk_workspace_session.setChecked(restore_workspace_enabled({
+                    KEY_STARTUP_LIBRARY_SCAN: self._combo_startup_scan.currentData(),
+                }))
+
+        def set_workspace_override(checked):
+            self._workspace_session_override = checked
+            self._update_apply_state()
+
+        self._chk_workspace_session.setChecked(restore_workspace_enabled(settings))
+        self._chk_workspace_session.clicked.connect(set_workspace_override)
+        self._combo_startup_scan.currentIndexChanged.connect(refresh_workspace_default)
+        a.addWidget(self._chk_workspace_session)
+        a.addWidget(self._hint(
+            "Save and restore the working session and show its controls in the title bar. "
+            "On by default in Skip, off by default in Progressive, Quick and Full."
         ))
 
         a.addWidget(self._section("Fullscreen"))
@@ -2771,6 +2784,7 @@ class SettingsDialog(SteempegDialog):
                 values[name] = widget.value()
             else:
                 values[name] = widget.text()
+        values["workspace_session_override"] = getattr(self, "_workspace_session_override", None)
         return values
 
     def _reset_apply_baseline(self) -> None:
@@ -4194,7 +4208,8 @@ class SettingsDialog(SteempegDialog):
         )
         from steempeg.ui.workspace_session import RESTORE_WORKSPACE
 
-        pending[RESTORE_WORKSPACE] = self._chk_workspace_session.isChecked()
+        if self._workspace_session_override is not None:
+            pending[RESTORE_WORKSPACE] = self._workspace_session_override
 
         cache_gb = normalize_media_cache_limit_gb(self._combo_cache_limit.currentData())
         pending[KEY_MEDIA_CACHE_LIMIT_GB] = cache_gb

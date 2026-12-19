@@ -1002,7 +1002,7 @@ class SteempegTitleBar(QWidget):
             scale_controller.changed.connect(self._update_scale_badge)
             self._update_scale_badge(scale_controller.scale)
         self.workspace_actions = QHBoxLayout()
-        self.workspace_actions.setSpacing(0)
+        self.workspace_actions.setSpacing(3)
         title_actions.addLayout(self.workspace_actions)
         root.addLayout(title_actions)
 
