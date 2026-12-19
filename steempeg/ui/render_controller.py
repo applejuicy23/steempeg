@@ -8327,6 +8327,7 @@ class RenderMixin:
         # Mark this job only — find_by_clip_path would hit an earlier duplicate of the same clip.
         live = self.render_queue.get(getattr(job, "id", "")) or job
         live.status = JobStatus.RENDERING
+        live.error_message = ""
         self._apply_status_strip_summary(live)
         self.update_status_indicator(label, "rendering" if batch_mode else "preparing")
         logging.info("--- RENDER STARTED ---")
@@ -8400,6 +8401,9 @@ class RenderMixin:
             self._last_render_elapsed_sec = None
             self._last_render_pause_sec = None
             self.render_thread.start()
+            workspace = getattr(self, "_workspace_session", None)
+            if workspace is not None:
+                QTimer.singleShot(0, workspace.render_changed)
         except Exception as e:
             logging.error(f"Thread Start Error: {e}")
             self._render_started_monotonic = None
@@ -8887,6 +8891,9 @@ class RenderMixin:
         self.refresh_render_queue_panel()
         self.update_playback_badge()
         self._persist_render_queue_async()
+        workspace = getattr(self, "_workspace_session", None)
+        if workspace is not None:
+            QTimer.singleShot(0, workspace.render_changed)
 
         if getattr(self, "_queue_batch_active", False):
             if success:

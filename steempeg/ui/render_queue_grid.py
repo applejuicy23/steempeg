@@ -194,6 +194,7 @@ class QueueGridJobCard(QWidget):
             if p
         )
         self.setToolTip(tip)
+        self._index_badge.setToolTip(job.error_message)
 
         self._title_label = ElidedLabel()
         self._title_label.setText(title_text)
@@ -280,6 +281,7 @@ class QueueGridJobCard(QWidget):
         self._selected = selected
         self._drop_highlight = False
         self._index_badge.setText(str(job.queue_index))
+        self._index_badge.setToolTip(job.error_message)
         color = render_status_color(job.status, "#ffcc00")
         self._index_badge.setStyleSheet(
             _status_dot_style(color, dense=getattr(self, "_dense", None))

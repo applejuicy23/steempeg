@@ -625,6 +625,7 @@ class QueueJobCard(QFrame):
         return bool(getattr(self, "_loading", False))
 
     def _refresh_num_style(self) -> None:
+        self._num_label.setToolTip(self._job.error_message)
         color = render_status_color(self._job.status, "#ffcc00")
         self._num_label.setStyleSheet(
             _status_dot_style(color, dense=getattr(self, "_dense", None))
