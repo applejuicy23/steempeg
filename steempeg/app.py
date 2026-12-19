@@ -3257,6 +3257,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             self.ui.check_mute_audio.toggled.connect(self.on_mute_audio_toggled)
         self.ui.check_smart_renderer.toggled.connect(lambda _: self._schedule_update_final_setup())
         self.ui.check_smart_renderer.toggled.connect(self._refresh_pro_encoding_controls)
+        self.ui.check_reencode.toggled.connect(self.on_reencode_toggled)
         if hasattr(self.ui, 'combo_audio_format'):
             self.ui.combo_audio_format.currentTextChanged.connect(self.update_final_setup)
             self.ui.combo_audio_format.currentTextChanged.connect(self._mark_output_preset_custom)

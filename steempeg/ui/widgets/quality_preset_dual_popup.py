@@ -229,6 +229,7 @@ class QualityPresetDualPopup(QFrame):
                 starred = text.startswith("★ ")
                 text = f"✓ ★ {name}" if starred else f"✓ {name}"
             item = QListWidgetItem(text)
+            item.setIcon(combo.itemIcon(i))
             item.setData(Qt.ItemDataRole.UserRole, i)
             item.setSizeHint(QSize(0, row_h))
             if kind in ("custom", "target"):

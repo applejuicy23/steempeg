@@ -36,7 +36,12 @@ from steempeg.infra.paths import format_display_path, is_frozen_build
 from steempeg.infra.render_priority import load_render_priority
 from steempeg.ui.design_tokens import ACCENT_PRIMARY
 from steempeg.ui.cq_size_estimator import cq_size_text
-from steempeg.render.quality_presets import is_direct_copy_text
+from steempeg.render.quality_presets import (
+    is_direct_copy_text,
+    is_original_reencode_text,
+    original_quality_label,
+    original_reencode_label,
+)
 from steempeg.ui.render_pro_controls import (
     pro_summary_tags,
     sync_bitrate_lock as sync_pro_bitrate_lock,
@@ -2339,7 +2344,7 @@ class RenderMixin:
 
         ui = getattr(self, "ui", None)
         deep_chk = getattr(ui, "check_pro_deep_verify", None)
-        if deep_chk is not None and bool(deep_chk.isChecked()):
+        if deep_chk is not None and deep_chk.isEnabled() and deep_chk.isChecked():
             from steempeg.ui.render_pro_controls import pro_enabled
 
             if pro_enabled(self):
@@ -4108,7 +4113,6 @@ class RenderMixin:
             KIND_TARGET,
             TARGET_FILE_SIZE_LABEL,
             build_quality_presets,
-            original_quality_label,
         )
         from steempeg.ui.widgets.combo_chrome import install_quality_section_header_delegate
         from steempeg.ui.widgets.quality_preset_dual_popup import (
@@ -4136,6 +4140,11 @@ class RenderMixin:
         # Unknown source → conservative 1080 ladder (same as populate fallback),
         # never ``None`` (that used to dump 4320p/2160p for every clip).
         ladder_h = src_h if src_h > 0 else 1080
+        reencode = is_original_reencode_text(want)
+        if want and not is_direct_copy_text(want) and not reencode:
+            reencode = any(
+                is_original_reencode_text(combo.itemText(i)) for i in range(combo.count())
+            )
 
         combo.blockSignals(True)
         combo.clear()
@@ -4146,8 +4155,8 @@ class RenderMixin:
             kind=KIND_HEADER,
             enabled=False,
         )
-        orig = original_quality_label(src_h if src_h > 0 else None)
-        self._add_quality_combo_item(orig, kind=KIND_STANDARD, name="original")
+        source_index = self._add_quality_combo_item("", kind=KIND_STANDARD, name="original")
+        self._set_source_quality_row(source_index, reencode, src_h)
         for preset_name, preset_height in self.all_qualities:
             self._add_quality_combo_item(
                 preset_name,
@@ -4199,7 +4208,10 @@ class RenderMixin:
                     restored = True
                     break
         if not restored and want:
-            index = find_enabled_combo_text(combo, want)
+            index = (
+                source_index if is_direct_copy_text(want) or is_original_reencode_text(want)
+                else find_enabled_combo_text(combo, want)
+            )
             if index >= 0:
                 meta = combo.itemData(index, Qt.ItemDataRole.UserRole)
                 row_h = (
@@ -4222,6 +4234,54 @@ class RenderMixin:
         combo.blockSignals(False)
         self.update_bitrate_options()
         self.on_quality_mode_changed(combo.currentText())
+
+    def _set_source_quality_row(self, index: int, reencode: bool, height: int) -> None:
+        from PySide6.QtGui import QIcon
+        from steempeg.ui.icon_assets import start_render_mode_icon
+
+        combo = self.ui.combo_quality
+        combo.setItemIcon(index, QIcon() if reencode else start_render_mode_icon("original", 16))
+        combo.setItemText(
+            index, original_reencode_label(height) if reencode else original_quality_label(height)
+        )
+
+    def select_source_quality(self, text: str) -> bool:
+        reencode = is_original_reencode_text(text)
+        if not reencode and not is_direct_copy_text(text):
+            return False
+        combo = self.ui.combo_quality
+        for index in range(combo.count()):
+            if self._quality_combo_item_meta(index).get("name") == "original":
+                height = int(getattr(self, "current_orig_height", 0) or 0)
+                self._set_source_quality_row(index, reencode, height)
+                combo.setCurrentIndex(index)
+                return True
+        return False
+
+    def on_reencode_toggled(self, enabled: bool) -> None:
+        index = self.ui.combo_quality.currentIndex()
+        if self._quality_combo_item_meta(index).get("name") == "original":
+            height = int(getattr(self, "current_orig_height", 0) or 0)
+            self._set_source_quality_row(index, enabled, height)
+            self._mark_output_preset_custom()
+
+    def _sync_reencode_toggle(self, text: str) -> None:
+        toggle = getattr(self.ui, "check_reencode", None)
+        if toggle is None:
+            return
+        source = self._quality_combo_item_meta().get("name") == "original"
+        enabled = source and self.ui.combo_quality.isEnabled() and not getattr(
+            self, "_is_rendering", False
+        )
+        was_blocked = toggle.blockSignals(True)
+        copy = is_direct_copy_text(text)
+        toggle.setChecked(not copy and bool(text))
+        toggle.blockSignals(was_blocked)
+        toggle.setEnabled(enabled)
+        self.ui.label_reencode.setEnabled(enabled)
+        smart = getattr(self.ui, "check_smart_renderer", None)
+        if smart is not None:
+            smart.setEnabled(copy and self.ui.combo_quality.isEnabled())
 
     def on_quality_preset_combo_changed(self, text: str = "") -> None:
         """Video Settings Quality Preset: Standard ladder vs apply Custom recipe."""
@@ -4278,13 +4338,9 @@ class RenderMixin:
                 preset_apply_state(self).mark(("standard", label))
                 return
         # Fallback: set by text match (Original height suffix may differ).
+        if self.select_source_quality(label):
+            return
         idx = find_enabled_combo_text(combo, label)
-        if idx < 0 and label.startswith(("Original", "Direct Copy")):
-            for i in range(combo.count()):
-                meta = combo.itemData(i, Qt.ItemDataRole.UserRole)
-                if isinstance(meta, dict) and meta.get("name") == "original":
-                    idx = i
-                    break
         if idx >= 0:
             combo.setCurrentIndex(idx)
             self.on_quality_preset_combo_changed(combo.itemText(idx))
@@ -4688,8 +4744,9 @@ class RenderMixin:
             self.ui.combo_encode_speed.setEnabled(True)
         sync_pro_bitrate_lock(self)
         
+        reencode = is_original_reencode_text(quality_text)
         match = re.search(r'^(\d+)p', quality_text)
-        if not match: 
+        if not match and not reencode:
             self.ui.combo_bitrate.blockSignals(False)
             return
             
@@ -4718,10 +4775,13 @@ class RenderMixin:
         )
         from steempeg.render.quality_presets import bitrate_mbps_for
 
-        try:
-            height_px = int(match.group(1))
-        except (TypeError, ValueError):
-            height_px = 0
+        height_px = int(match.group(1)) if match else int(
+            getattr(self, "current_orig_height", 0) or 0
+        )
+        if reencode:
+            display_val = _fmt_mbps((source_cap_mbps or 10.0) * fps_multiplier)
+            self.ui.combo_bitrate.addItem(f"Source Max - {display_val} Mbps")
+            added_any = True
 
         for quality_level in ["Ultra", "High", "Medium", "Low"]:
             preset_bitrate = bitrate_mbps_for(
@@ -5324,6 +5384,7 @@ class RenderMixin:
     def on_quality_mode_changed(self, text):
         """ Hides or shows the slider and target inputs depending on the mode """
         self._last_quality_text = text
+        self._sync_reencode_toggle(text)
         is_target_mode = "Target File Size" in (text or "")
 
         if hasattr(self.ui, 'size_slider'):

@@ -127,9 +127,11 @@ def apply_job_settings_to_ui(
                 blockers.append((w, w.blockSignals(True)))
 
         if hasattr(ui, "combo_quality") and settings.quality_text:
-            _set_combo_text(ui.combo_quality, settings.quality_text)
+            select_source = getattr(app, "select_source_quality", None)
+            if not callable(select_source) or not select_source(settings.quality_text):
+                _set_combo_text(ui.combo_quality, settings.quality_text)
             if hasattr(app, "on_quality_mode_changed"):
-                app.on_quality_mode_changed(settings.quality_text)
+                app.on_quality_mode_changed(ui.combo_quality.currentText())
 
         if hasattr(ui, "combo_fps") and settings.fps_text:
             _set_combo_text(ui.combo_fps, settings.fps_text)

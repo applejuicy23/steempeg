@@ -861,6 +861,15 @@ def restyle_video_page(ui):
     smart_renderer.setChecked(True)
     ui.check_smart_renderer = smart_renderer
     grid.addLayout(_toggle_row(smart_renderer, "Smart Renderer"), 5, 1)
+    reencode = ToggleSwitch()
+    reencode.setObjectName("check_reencode")
+    reencode.setAccessibleName("Re-encoding")
+    reencode.setToolTip("Switch between Direct Copy and re-encoding at the source resolution.")
+    reencode.setEnabled(False)
+    row, ui.label_reencode = _toggle_row_with_caption(reencode, "Re-encoding")
+    ui.label_reencode.setEnabled(False)
+    ui.check_reencode = reencode
+    grid.addLayout(row, 6, 0)
     help_btn = getattr(ui, "btn_quality_original_help", None)
     sync_help = getattr(help_btn, "_sync_help", None)
     if callable(sync_help):
@@ -1289,6 +1298,8 @@ def set_settings_panel_locked(app, locked: bool):
             if wheel_filter is not None:
                 widget.removeEventFilter(wheel_filter)
             widget.setEnabled(True)
+        if hasattr(app, "_sync_reencode_toggle"):
+            app._sync_reencode_toggle(app.ui.combo_quality.currentText())
 
     for btn in getattr(app, 'neo_nav_buttons', []):
         btn.setEnabled(True)
