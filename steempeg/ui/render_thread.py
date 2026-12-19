@@ -37,7 +37,7 @@ from steempeg.render.multi_trim import (
 )
 from steempeg.core.dash.mpd import estimate_render_duration_sec
 from steempeg.core.dash.repair import DASH_COPY_TIMESTAMP_FILTER
-from steempeg.render.quality_presets import is_direct_copy_text
+from steempeg.render.quality_presets import is_direct_copy_text, is_original_reencode_text
 
 
 def _popen_cmdline(cmd: str | list[str], *, cwd: str | None, creation_flags: int, priority: str = "normal", **kwargs):
@@ -1070,8 +1070,11 @@ class RenderThread(QThread):
                 cmd = f'"{self.ffmpeg_exe}" {video}{base_audio} -y "{temp_mp4}"'
             else:
                 match = re.search(r"^(\d+)p", self.quality_text)
-                if match:
-                    target_height = match.group(1)
+                if match or is_original_reencode_text(self.quality_text):
+                    scale_filter = (
+                        f"scale=-2:{match.group(1)}" if match
+                        else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+                    )
                     if (
                         self.rate_control == pro.RATE_QUALITY
                         and pro.supports_constant_quality(enc)
@@ -1081,7 +1084,7 @@ class RenderThread(QThread):
                         rate_args = f"-b:v {self.video_bitrate} "
                     cmd = (
                         f'"{self.ffmpeg_exe}" {device_args}{trim_args}-i "{safe_mpd}" '
-                        f'-vf "scale=-2:{target_height}{upload}" {fps_arg}{v_extra}'
+                        f'-vf "{scale_filter}{upload}" {fps_arg}{v_extra}'
                         f'-c:v {enc} {rate_args}{pix_args}{base_audio} -y "{temp_mp4}"'
                     )
                 else:

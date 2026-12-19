@@ -22,7 +22,7 @@ from steempeg.ui.render_pro_controls import (
 )
 from steempeg.ui.widgets.combo_chrome import set_combo_index_if_enabled
 from steempeg.render.output_formats import is_original_video_export, resolve_video_encoder
-from steempeg.render.quality_presets import is_direct_copy_text
+from steempeg.render.quality_presets import is_direct_copy_text, is_original_reencode_text
 from steempeg.render.queue import (
     RenderJob,
     RenderJobSettings,
@@ -957,6 +957,9 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
     video_bitrate = "12M"
     orig_v_bitrate = s.orig_video_mbps or 10.0
     target_scale_h = -1
+    reencode = is_original_reencode_text(quality_text)
+    if reencode:
+        video_bitrate = f"{max(int(orig_v_bitrate * fps_multiplier * 1000), 100)}k"
 
     if "Target File Size" in quality_text:
         from steempeg.render.target_size import retarget_job_file_size
@@ -977,8 +980,10 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
     elif "Original" not in bitrate_text:
         match = re.search(r"-\s*([\d.]+)\s*Mbps", bitrate_text)
         if match:
-            final_bitrate = max(int(float(match.group(1)) * 1000), 100)
-            video_bitrate = f"{final_bitrate}k"
+            mbps = float(match.group(1))
+            if not reencode or mbps > 0:
+                final_bitrate = max(int(mbps * 1000), 100)
+                video_bitrate = f"{final_bitrate}k"
 
     if is_direct_copy_text(quality_text) and "Target File Size" not in quality_text:
         # Unused while Original stream-copies. A trim re-encodes this window

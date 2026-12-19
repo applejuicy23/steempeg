@@ -93,6 +93,8 @@ def resolve_quality_for_source(
     text = (quality_text or "").strip()
     if not text:
         return original_quality_label(src or None)
+    if is_original_reencode_text(text):
+        return original_reencode_label(src) if src else text
     if is_direct_copy_text(text) and "Target" not in text:
         return original_quality_label(src or None) if src else text
     if "Target File" in text:
@@ -165,7 +167,18 @@ def build_quality_presets(source_height: int | None = None) -> list[tuple[str, i
 def is_direct_copy_text(text: str | None) -> bool:
     """True for the Direct Copy preset label (also legacy saved ``Original`` labels)."""
     value = text or ""
-    return "Direct Copy" in value or "Original" in value
+    return not is_original_reencode_text(value) and (
+        "Direct Copy" in value or "Original" in value
+    )
+
+
+def is_original_reencode_text(text: str | None) -> bool:
+    return (text or "").startswith("Original (Re-encoded")
+
+
+def original_reencode_label(source_height: int = 0) -> str:
+    resolution = f", {int(source_height)}p" if source_height > 0 else ""
+    return f"Original (Re-encoded{resolution})"
 
 
 def original_quality_label(source_height: int | None = None) -> str:
