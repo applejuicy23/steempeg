@@ -627,6 +627,9 @@ class LifecycleMixin:
             return
         self._force_pause = True
         self._is_closing = True
+        workspace = getattr(self, "_workspace_session", None)
+        if workspace is not None:
+            workspace.close()
 
         # A real close quits the app; an Express player left open would keep the
         # process (and the new-clip watcher) alive after the ffmpeg kill below.
@@ -759,6 +762,9 @@ class LifecycleMixin:
     def on_app_exit(self):
         """ Global Intercept: Triggers when the entire program closes. """
         self._is_closing = True
+        workspace = getattr(self, "_workspace_session", None)
+        if workspace is not None:
+            workspace.close()
         if hasattr(self, "_library_ui_persist_ready"):
             self._library_ui_persist_ready = True
         if hasattr(self, "_persist_library_ui_state"):

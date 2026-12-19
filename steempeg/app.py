@@ -4967,6 +4967,9 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             self._force_full_startup_scan = False
 
         self._startup_scan_mode = mode
+        from steempeg.ui.workspace_session import WorkspaceSession
+
+        self._workspace_session = WorkspaceSession(self, settings)
 
         def _restore_session_side_libraries(*, restored_clips: bool) -> None:
             """Paint Rendered + Screenshots from session JSON (Skip / Smart)."""

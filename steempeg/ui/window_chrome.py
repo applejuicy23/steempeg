@@ -1001,6 +1001,9 @@ class SteempegTitleBar(QWidget):
             title_actions.addWidget(self._scale_badge, 0, Qt.AlignmentFlag.AlignVCenter)
             scale_controller.changed.connect(self._update_scale_badge)
             self._update_scale_badge(scale_controller.scale)
+        self.workspace_actions = QHBoxLayout()
+        self.workspace_actions.setSpacing(0)
+        title_actions.addLayout(self.workspace_actions)
         root.addLayout(title_actions)
 
         traffic_divider = QFrame()

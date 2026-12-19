@@ -2275,7 +2275,7 @@ class RenderMixin:
         self._queue_persist_generation = generation
         return generation
 
-    def _persist_render_queue(self) -> None:
+    def _persist_render_queue(self) -> bool:
         """Writes the current queue to disk right away on the calling thread."""
         self._next_queue_persist_generation()
         with self._queue_persist_lock():
@@ -2283,6 +2283,8 @@ class RenderMixin:
                 save_queue_to_file(self._queue_persist_path(), self.render_queue)
             except OSError as exc:
                 logging.warning("Could not save render queue: %s", exc)
+                return False
+        return True
 
     def _persist_render_queue_async(self) -> None:
         """Snapshot queue JSON on the UI thread; write the file off-thread.
@@ -3742,10 +3744,10 @@ class RenderMixin:
             self._apply_export_session_state(state, silent=silent)
 
     def _flush_clip_session_state(self) -> None:
-        if getattr(self, "_loading_queue_job", False):
+        if getattr(self, "_loading_queue_job", False) or getattr(self, "_restoring_workspace", False):
             return
         clip_path = getattr(self, "_preview_clip_path", None)
-        if not clip_path:
+        if not clip_path or getattr(self, "_rendered_media_path", None):
             return
         state = self._capture_clip_session_state()
         norm = os.path.normpath(clip_path)
@@ -3764,6 +3766,17 @@ class RenderMixin:
             return
         if not hasattr(self, "_clip_session_memory"):
             self._clip_session_memory = {}
+        if hasattr(self, "_workspace_session"):
+            from steempeg.render.queue import settings_to_dict
+            from steempeg.ui.render_job_builder import snapshot_settings_from_ui
+
+            old = self._clip_session_memory.get(norm, {})
+            if self._pending_render_settings() is None and not self._desktop_queue_settings_job():
+                state["render_settings"] = settings_to_dict(
+                    snapshot_settings_from_ui(self, read_hidden_slider=True)
+                )
+            elif "render_settings" in old:
+                state["render_settings"] = old["render_settings"]
         self._clip_session_memory[norm] = state
 
     def _flush_current_trim_state(self) -> None:
@@ -3803,6 +3816,9 @@ class RenderMixin:
             return
         if not hasattr(self, "_clip_session_memory"):
             self._clip_session_memory = {}
+        old_settings = self._clip_session_memory.get(norm, {}).get("render_settings")
+        if old_settings is not None:
+            state["render_settings"] = old_settings
         self._clip_session_memory[norm] = state
 
     def _sync_active_queue_job_from_ui(self) -> bool:
@@ -4483,6 +4499,14 @@ class RenderMixin:
             if session is not None:
                 # Export/settings only — trim/markers restore after duration is known.
                 self._apply_export_session_state(session, silent=True)
+                if isinstance(session.get("render_settings"), dict):
+                    from steempeg.render.queue import settings_from_dict
+                    from steempeg.ui.render_job_builder import apply_job_settings_to_ui
+
+                    apply_job_settings_to_ui(
+                        self, settings_from_dict(session["render_settings"]),
+                        refresh_summary=False, restore_exact_encoder=True,
+                    )
             if not preserve_ui_selection:
                 job = self._queue_job_for_preview_sync(clip_path)
                 if job is not None:
@@ -6755,7 +6779,11 @@ class RenderMixin:
         self._close_desktop_queue_settings()
         # Save the old form before switching job IDs, even if both use the same clip.
         self._flush_clip_session_state()
-        if self._pending_render_settings() is None and self._sync_active_queue_job_from_ui():
+        if (
+            not getattr(self, "_restoring_workspace", False)
+            and self._pending_render_settings() is None
+            and self._sync_active_queue_job_from_ui()
+        ):
             self._persist_render_queue()
         if getattr(self, "_queue_scheme_deferred", False):
             # Clicking a queued card re-enters the scheme with this job.

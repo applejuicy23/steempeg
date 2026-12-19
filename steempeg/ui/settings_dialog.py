@@ -1712,9 +1712,20 @@ class SettingsDialog(SteempegDialog):
         summary.setStyleSheet(_HINT)
         summary.setWordWrap(True)
         p.addWidget(summary)
+        from steempeg.ui.settings_prefs import SCAN_CACHE
+        from steempeg.ui.workspace_session import RESTORE_WORKSPACE
+
+        self._chk_workspace_session = QCheckBox("Autosave and restore workspace")
+        self._chk_workspace_session.setChecked(bool(settings.get(RESTORE_WORKSPACE, True)))
+        p.addWidget(self._chk_workspace_session)
+        workspace_skip_hint = self._hint("Workspace autosave and restore are always on in Skip.")
+        p.addWidget(workspace_skip_hint)
 
         def refresh_startup_mode():
-            summary.setText(MODE_SUMMARIES.get(self._combo_startup_scan.currentData(), ""))
+            mode = self._combo_startup_scan.currentData()
+            summary.setText(MODE_SUMMARIES.get(mode, ""))
+            self._chk_workspace_session.setVisible(mode != SCAN_CACHE)
+            workspace_skip_hint.setVisible(mode == SCAN_CACHE)
             startup_hint.refresh_diagram()
 
         self._combo_startup_scan.currentIndexChanged.connect(refresh_startup_mode)
@@ -4181,6 +4192,9 @@ class SettingsDialog(SteempegDialog):
         pending[KEY_STARTUP_LIBRARY_SCAN] = normalize_startup_library_scan(
             self._combo_startup_scan.currentData()
         )
+        from steempeg.ui.workspace_session import RESTORE_WORKSPACE
+
+        pending[RESTORE_WORKSPACE] = self._chk_workspace_session.isChecked()
 
         cache_gb = normalize_media_cache_limit_gb(self._combo_cache_limit.currentData())
         pending[KEY_MEDIA_CACHE_LIMIT_GB] = cache_gb
@@ -4337,6 +4351,9 @@ class SettingsDialog(SteempegDialog):
 
         merged = dict(prev)
         merged.update(pending)
+        workspace = getattr(self._app, "_workspace_session", None)
+        if workspace is not None:
+            workspace.refresh_settings()
         qt_app = QApplication.instance()
         scale_controller = getattr(qt_app, "native_interface_scale", None)
         shortcuts_enabled = pending[KEY_LIVE_INTERFACE_SCALE]
