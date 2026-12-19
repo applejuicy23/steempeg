@@ -1341,7 +1341,7 @@ class UiPolishTests(unittest.TestCase):
             self.assertIn("border: 2px solid #e6a817", badge_labels[0].styleSheet())
 
             labels = [lbl.text() for lbl in menu.findChildren(QLabel)]
-            self.assertIn("Original preset warning", labels)
+            self.assertIn("Direct Copy warning", labels)
             checks = menu.findChildren(SteempegCheckBox)
             self.assertEqual(len(checks), 1)
             self.assertEqual(checks[0].text(), "I read and understand, don't show this again")
