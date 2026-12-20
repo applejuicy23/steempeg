@@ -729,6 +729,25 @@ def load_hide_kofi(settings: dict | None) -> bool:
 
 
 KEY_HIDE_RELEASE_NOTICE_BELL = "hide_release_notice_bell"
+KEY_NEW_CLIP_POPUP_CORNER = "new_clip_popup_corner"
+DEFAULT_NEW_CLIP_POPUP_CORNER = "bottom_right"
+NEW_CLIP_POPUP_CORNERS = (
+    ("top_left", "Top left"),
+    ("top_right", "Top right"),
+    ("bottom_left", "Bottom left"),
+    ("bottom_right", "Bottom right"),
+)
+
+
+def normalize_new_clip_popup_corner(value: object) -> str:
+    return next(
+        (corner for corner, _ in NEW_CLIP_POPUP_CORNERS if corner == value),
+        DEFAULT_NEW_CLIP_POPUP_CORNER,
+    )
+
+
+def load_new_clip_popup_corner(settings: dict | None) -> str:
+    return normalize_new_clip_popup_corner((settings or {}).get(KEY_NEW_CLIP_POPUP_CORNER))
 
 
 def load_hide_release_notice_bell(settings: dict | None) -> bool:

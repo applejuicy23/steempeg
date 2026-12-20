@@ -3,7 +3,7 @@
 Same face as the other frameless Steempeg cards (Dead Clip, Render Failed):
 accent title, one rounded thumbnail, game row, pill buttons bottom-right.
 Never steals focus (the user is usually in a game). Several popups stack
-upwards from the bottom-right corner of the primary screen.
+inwards from the selected corner of the primary screen's work area.
 """
 from __future__ import annotations
 
@@ -12,16 +12,20 @@ import time
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QObject,
     QParallelAnimationGroup,
     QPoint,
     QPointF,
     QPropertyAnimation,
+    QRect,
     QRectF,
+    QSize,
     Qt,
     QThread,
     QTimer,
     Signal,
 )
+from shiboken6 import isValid
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -33,6 +37,7 @@ from PySide6.QtWidgets import (
 
 from steempeg.services.new_clip_watcher import NewClipInfo
 from steempeg.ui import design_tokens as tok
+from steempeg.ui.settings_prefs import DEFAULT_NEW_CLIP_POPUP_CORNER, normalize_new_clip_popup_corner
 
 _SHELL_PAD = 14
 _SCREEN_MARGIN = 18
@@ -189,6 +194,7 @@ class NewClipPopup(QWidget):
         self._info = info
         self._closing = False
         self._anim: QParallelAnimationGroup | None = None
+        self._slide = QPoint(0, _SLIDE_PX)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -294,21 +300,33 @@ class NewClipPopup(QWidget):
         """Returns the clip folder this card is about."""
         return self._info.path
 
-    def present(self, target: QPoint) -> None:
-        """Shows the card at ``target`` with a short fade + slide up."""
+    def present(self, target: QPoint | None, slide: QPoint) -> None:
+        """Shows the card with a short fade and slide in from its edge."""
+        self._dismiss_timer.start()
+        if target is None:
+            return
+        self._slide = slide
         self.setWindowOpacity(0.0)
-        self.move(target + QPoint(0, _SLIDE_PX))
+        self.move(target + slide)
         self.show()
         self._run_animation(target, 1.0, _SHOW_MS, QEasingCurve.Type.OutCubic)
-        self._dismiss_timer.start()
 
-    def move_to(self, target: QPoint) -> None:
-        """Slides the card to a new stack slot (when a card below it closes)."""
+    def move_to(self, target: QPoint | None, slide: QPoint, *, animate: bool) -> None:
+        """Updates the slot, hiding cards when the work area has no more room."""
         if self._closing:
             return
-        # Always end fully opaque: this can interrupt the fade-in of a card
-        # that was presented a moment ago.
-        self._run_animation(target, 1.0, _SHOW_MS, QEasingCurve.Type.OutCubic)
+        self._slide = slide
+        if target is not None and animate and not self.isHidden():
+            self._run_animation(target, 1.0, _SHOW_MS, QEasingCurve.Type.OutCubic)
+            return
+        if self._anim is not None:
+            self._anim.stop()
+        if target is None:
+            self.hide()
+        else:
+            self.move(target)
+            self.setWindowOpacity(1.0)
+            self.show()
 
     def apply_game_face(self, game_name: str, icon_path: str) -> None:
         """Replace the placeholder name or icon once Steam answers."""
@@ -339,11 +357,11 @@ class NewClipPopup(QWidget):
         self._dismiss_timer.stop()
         self._age_timer.stop()
         self.dismissed.emit(self)
-        self._run_animation(self.pos() + QPoint(0, _SLIDE_PX), 0.0, _HIDE_MS, QEasingCurve.Type.InCubic)
-        if self._anim is not None:
-            self._anim.finished.connect(self.close)
-        else:
+        if self.isHidden():
             self.close()
+            return
+        self._run_animation(self.pos() + self._slide, 0.0, _HIDE_MS, QEasingCurve.Type.InCubic)
+        self._anim.finished.connect(self.close)
 
     def enterEvent(self, event) -> None:  # noqa: N802 — Qt override
         """Pauses auto-dismiss while the pointer is over the card."""
@@ -444,17 +462,59 @@ class NewClipPopup(QWidget):
         self._anim = group
 
 
-class NewClipPopupStack:
-    """Keeps «New clip» cards stacked in the bottom-right corner."""
+def _slot_positions(area: QRect, corner: str, sizes: list[QSize]) -> list[QPoint | None]:
+    """Lay out newest first using the work area's logical Qt coordinates."""
+    if not sizes:
+        return []
+    vertical, horizontal = corner.split("_")
+    margin_y = min(_SCREEN_MARGIN, max(0, (area.height() - sizes[0].height()) // 2))
+    offset = margin_y
+    positions = []
+    for size in sizes:
+        width, height = size.width(), size.height()
+        if width > area.width() or offset + height > area.height() - margin_y:
+            positions.append(None)
+        else:
+            margin_x = min(_SCREEN_MARGIN, (area.width() - width) // 2)
+            x = margin_x if horizontal == "left" else area.width() - margin_x - width
+            y = offset if vertical == "top" else area.height() - offset - height
+            positions.append(area.topLeft() + QPoint(x, y))
+        offset += height + _STACK_GAP
+    return positions
 
-    def __init__(self, on_open, on_express):
-        """Remembers what to call when a card's Open / Express is pressed."""
+
+class NewClipPopupStack(QObject):
+    """Keeps «New clip» cards anchored to the primary screen's work area."""
+
+    def __init__(self, on_open, on_express, *, corner=DEFAULT_NEW_CLIP_POPUP_CORNER):
+        super().__init__()
         self._on_open = on_open
         self._on_express = on_express
+        self._corner = normalize_new_clip_popup_corner(corner)
         self._popups: list[NewClipPopup] = []
+        self._screen = None
+        QGuiApplication.instance().primaryScreenChanged.connect(self._bind_screen)
+        self._bind_screen(QGuiApplication.primaryScreen())
+
+    def set_corner(self, corner: str) -> None:
+        corner = normalize_new_clip_popup_corner(corner)
+        if corner != self._corner:
+            self._corner = corner
+            self._place_popups()
+
+    def _bind_screen(self, screen) -> None:
+        if self._screen is not None and isValid(self._screen):
+            self._screen.availableGeometryChanged.disconnect(self._work_area_changed)
+        self._screen = screen
+        if screen is not None:
+            screen.availableGeometryChanged.connect(self._work_area_changed)
+        self._place_popups()
+
+    def _work_area_changed(self, _area: QRect) -> None:
+        self._place_popups()
 
     def show_clip(self, info: NewClipInfo) -> None:
-        """Adds a card for the clip at the bottom of the stack."""
+        """Adds a card for the clip at the selected corner."""
         for popup in self._popups:
             if popup.clip_path == info.path:
                 return
@@ -465,10 +525,7 @@ class NewClipPopupStack:
         )
         popup.dismissed.connect(self._remove_popup)
         self._popups.insert(0, popup)
-        targets = self._slot_positions()
-        for index, existing in enumerate(self._popups[1:], start=1):
-            existing.move_to(targets[index])
-        popup.present(targets[0])
+        self._place_popups(new=popup, animate=True)
 
     def update_game_face(self, clip_path: str, game_name: str, icon_path: str) -> None:
         """Fills name and icon on the card that is already showing this clip."""
@@ -487,23 +544,29 @@ class NewClipPopupStack:
                 popup.dismiss()
 
     def _remove_popup(self, popup: NewClipPopup) -> None:
-        """Drops a closing card and slides the cards above it down."""
+        """Drops a closing card and moves the others towards the corner."""
         if popup in self._popups:
             self._popups.remove(popup)
-        targets = self._slot_positions()
-        for index, existing in enumerate(self._popups):
-            existing.move_to(targets[index])
+        self._place_popups(animate=True)
 
-    def _slot_positions(self) -> list[QPoint]:
-        """Computes top-left positions for every card, bottom card first."""
-        screen = QGuiApplication.primaryScreen()
-        area = screen.availableGeometry() if screen is not None else None
-        right = area.right() if area is not None else 1920
-        bottom = area.bottom() if area is not None else 1080
-        positions: list[QPoint] = []
-        y = bottom - _SCREEN_MARGIN
-        for popup in self._popups:
-            y -= popup.height()
-            positions.append(QPoint(right - _SCREEN_MARGIN - popup.width(), y))
-            y -= _STACK_GAP
-        return positions
+    def _place_popups(self, *, new: NewClipPopup | None = None, animate: bool = False) -> None:
+        screen = self._screen
+        area = (
+            screen.availableGeometry() if screen is not None and isValid(screen)
+            else QRect(0, 0, 1920, 1080)
+        )
+        targets = _slot_positions(area, self._corner, [popup.size() for popup in self._popups])
+        from_top = self._corner.startswith("top")
+        # Move existing cards before showing the newest one.
+        for popup, target in reversed(list(zip(self._popups, targets))):
+            delta = 0
+            if target is not None:
+                if from_top:
+                    delta = -min(_SLIDE_PX, target.y() - area.top())
+                else:
+                    delta = min(_SLIDE_PX, area.bottom() + 1 - target.y() - popup.height())
+            slide = QPoint(0, delta)
+            if popup is new:
+                popup.present(target, slide)
+            else:
+                popup.move_to(target, slide, animate=animate)

@@ -1637,6 +1637,20 @@ class SettingsDialog(SteempegDialog):
                 "New clip card is enough."
             )
         )
+        from steempeg.ui.settings_prefs import NEW_CLIP_POPUP_CORNERS, load_new_clip_popup_corner
+
+        corner_row = QHBoxLayout()
+        corner_label = QLabel("New clip card corner")
+        self._combo_new_clip_corner = QComboBox()
+        corner_label.setBuddy(self._combo_new_clip_corner)
+        for value, label in NEW_CLIP_POPUP_CORNERS:
+            self._combo_new_clip_corner.addItem(label, value)
+        self._combo_new_clip_corner.setCurrentIndex(
+            self._combo_new_clip_corner.findData(load_new_clip_popup_corner(settings))
+        )
+        corner_row.addWidget(corner_label)
+        corner_row.addWidget(self._combo_new_clip_corner, 1)
+        n.addLayout(corner_row)
         n.addStretch(1)
         self._settings_pages.append(("Notifications", notify, n))
 
@@ -4012,6 +4026,13 @@ class SettingsDialog(SteempegDialog):
 
         pending[KEY_NOTIFY_ON_RENDER_COMPLETE] = self._chk_notify.isChecked()
         pending[KEY_NOTIFY_ON_NEW_CLIP] = self._chk_notify_new_clip.isChecked()
+        from steempeg.ui.settings_prefs import KEY_NEW_CLIP_POPUP_CORNER, normalize_new_clip_popup_corner
+
+        corner = normalize_new_clip_popup_corner(self._combo_new_clip_corner.currentData())
+        pending[KEY_NEW_CLIP_POPUP_CORNER] = corner
+        popups = getattr(self._app, "_new_clip_popups", None)
+        if popups is not None:
+            deferred.append(lambda: popups.set_corner(corner))
         hide_notice_bell = not self._chk_show_notice_bell.isChecked()
         pending[KEY_HIDE_RELEASE_NOTICE_BELL] = hide_notice_bell
         if hide_notice_bell != load_hide_release_notice_bell(prev):

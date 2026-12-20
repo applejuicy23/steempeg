@@ -3700,6 +3700,7 @@ class LibraryMixin:
         """Shows the «New clip» corner card for a clip folder (also used by Dev Tools)."""
         from steempeg.services.new_clip_watcher import describe_new_clip
         from steempeg.ui.new_clip_popup import NewClipPopupStack
+        from steempeg.ui.settings_prefs import load_new_clip_popup_corner
 
         info = describe_new_clip(
             clip_path,
@@ -3708,7 +3709,8 @@ class LibraryMixin:
         )
         if getattr(self, "_new_clip_popups", None) is None:
             self._new_clip_popups = NewClipPopupStack(
-                self.open_express_player, self.express_new_clip_from_popup
+                self.open_express_player, self.express_new_clip_from_popup,
+                corner=load_new_clip_popup_corner(self.load_user_settings()),
             )
         self._new_clip_popups.show_clip(info)
         self._resolve_new_clip_identity(info)
