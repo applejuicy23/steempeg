@@ -769,7 +769,7 @@ def _style_toggle_caption(caption, size):
     )
 
 
-def _toggle_row_with_caption(toggle, text):
+def _toggle_row_with_caption(toggle, text, *, stretch=True):
     row = QHBoxLayout()
     row.setSpacing(10)
     row.addWidget(toggle)
@@ -777,7 +777,8 @@ def _toggle_row_with_caption(toggle, text):
     caption.setObjectName("settingsToggleCaption")
     _style_toggle_caption(caption, COMFORT.footer_font)
     row.addWidget(caption)
-    row.addStretch()
+    if stretch:
+        row.addStretch()
     return row, caption
 
 
@@ -834,7 +835,7 @@ def restyle_video_page(ui):
     root.addWidget(_page_title_row("Video Settings", 1))
 
     grid = QGridLayout()
-    grid.setHorizontalSpacing(16)
+    grid.setHorizontalSpacing(_GRID_H)
     grid.setVerticalSpacing(12)
     grid.addLayout(_quality_field(ui, ui.label_2, ui.combo_quality), 0, 0)
     grid.addLayout(_custom_field(ui, ui.label_5, ui.combo_fps, "input_custom_fps", "warn_fps", "FPS"), 0, 1)
@@ -850,7 +851,6 @@ def restyle_video_page(ui):
     toggle.setObjectName("check_mute_audio")
     toggle.setChecked(was_muted)
     ui.check_mute_audio = toggle
-    grid.addLayout(_toggle_row(toggle, "Disable Audio"), 5, 0)
 
     smart_renderer = ToggleSwitch()
     smart_renderer.setObjectName("check_smart_renderer")
@@ -860,16 +860,30 @@ def restyle_video_page(ui):
     )
     smart_renderer.setChecked(True)
     ui.check_smart_renderer = smart_renderer
-    grid.addLayout(_toggle_row(smart_renderer, "Smart Renderer"), 5, 1)
     reencode = ToggleSwitch()
     reencode.setObjectName("check_reencode")
     reencode.setAccessibleName("Re-encoding")
     reencode.setToolTip("Switch between Direct Copy and re-encoding at the source resolution.")
     reencode.setEnabled(False)
-    row, ui.label_reencode = _toggle_row_with_caption(reencode, "Re-encoding")
+    audio_group, _ = _toggle_row_with_caption(toggle, "Disable Audio", stretch=False)
+    smart_group, _ = _toggle_row_with_caption(smart_renderer, "Smart Renderer", stretch=False)
+    reencode_group, ui.label_reencode = _toggle_row_with_caption(
+        reencode, "Re-encoding", stretch=False
+    )
     ui.label_reencode.setEnabled(False)
     ui.check_reencode = reencode
-    grid.addLayout(row, 6, 0)
+    ui._video_toggle_row = QWidget(page)
+    ui._video_toggle_row.setFixedWidth(2 * _COMBO_W + _GRID_H + _WARN_RESERVE)
+    ui._video_toggle_groups = (audio_group, smart_group, reencode_group)
+    toggle_row = QHBoxLayout(ui._video_toggle_row)
+    toggle_row.setContentsMargins(0, 0, 0, 0)
+    toggle_row.setSpacing(0)
+    toggle_row.addLayout(audio_group)
+    toggle_row.addStretch(1)
+    toggle_row.addLayout(smart_group)
+    toggle_row.addStretch(1)
+    toggle_row.addLayout(reencode_group)
+    grid.addWidget(ui._video_toggle_row, 5, 0, 1, 2, Qt.AlignLeft)
     help_btn = getattr(ui, "btn_quality_original_help", None)
     sync_help = getattr(help_btn, "_sync_help", None)
     if callable(sync_help):
@@ -1521,6 +1535,13 @@ def apply_settings_panel_density(ui, dense) -> None:
             combo.setFixedWidth(export_w)
         elif combo.minimumWidth() > 0 or combo.maximumWidth() < 16777215:
             combo.setFixedWidth(combo_w)
+
+    if hasattr(ui, "_video_toggle_row"):
+        ui._video_toggle_row.setFixedWidth(2 * combo_w + _GRID_H + _WARN_RESERVE)
+        track_size = (32, 18) if dense.compact else (40, 22)
+        for group in ui._video_toggle_groups:
+            group.setSpacing(4 if dense.compact else 10)
+            group.itemAt(0).widget().set_track_size(*track_size)
 
     from steempeg.ui.widgets.combo_chrome import (
         apply_dark_combo_popup,

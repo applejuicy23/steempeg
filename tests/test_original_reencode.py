@@ -6,8 +6,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel
+from PySide6.QtCore import QPoint
+from PySide6.QtGui import QFontDatabase
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialog, QLabel
 
 from steempeg.render.output_formats import is_original_video_export
 from steempeg.render.quality_presets import original_reencode_label, resolve_quality_for_source
@@ -35,6 +38,49 @@ class OriginalReencodeTests(unittest.TestCase):
             resolve_quality_for_source(original_reencode_label(1440), 1000),
             original_reencode_label(1000),
         )
+
+    def test_video_switches_align_with_fields_and_have_equal_gaps(self):
+        from steempeg.ui.main_window_ui import Ui_Dialog
+        from steempeg.ui import design_tokens as tok
+        from steempeg.ui.render_panel import apply_settings_panel_density, restyle_video_page
+        from steempeg.ui.ui_density import COMPACT, COMFORT
+
+        # Use a bundled UI font instead of the headless platform's square glyphs.
+        font_dir = BIN.parent / "assets" / "fonts" / "selawik"
+        for name in ("selawk.ttf", "selawkb.ttf"):
+            font_id = QFontDatabase.addApplicationFont(str(font_dir / name))
+            self.assertGreaterEqual(font_id, 0)
+            self.addCleanup(QFontDatabase.removeApplicationFont, font_id)
+        font_patch = patch.multiple(tok, FONT_FAMILIES=("Selawik",), FONT_APP="'Selawik'")
+        font_patch.start()
+        self.addCleanup(font_patch.stop)
+        window = QDialog()
+        self.addCleanup(window.close)
+        ui = Ui_Dialog()
+        ui.setupUi(window)
+        restyle_video_page(ui)
+        ui.settings_tabs.setCurrentWidget(ui.tab_video)
+        window.show()
+        switches = (ui.check_mute_audio, ui.check_smart_renderer, ui.check_reencode)
+        captions = tuple(group.itemAt(1).widget() for group in ui._video_toggle_groups)
+
+        def left(widget):
+            return widget.mapTo(ui.tab_video, QPoint()).x()
+
+        def right(widget):
+            return left(widget) + widget.width()
+
+        for density in (COMFORT, COMPACT):
+            with self.subTest(compact=density.compact):
+                apply_settings_panel_density(ui, density)
+                self.qt.processEvents()
+                self.assertEqual(left(switches[0]), left(ui.combo_encoder))
+                self.assertEqual(right(captions[-1]), right(ui.combo_encode_speed))
+                first_gap = left(switches[1]) - right(captions[0])
+                second_gap = left(switches[2]) - right(captions[1])
+                self.assertGreater(first_gap, 0)
+                self.assertAlmostEqual(first_gap, second_gap, delta=1)
+                self.assertEqual(len({w.mapTo(ui.tab_video, QPoint()).y() for w in switches}), 1)
 
     def test_switch_changes_only_the_source_row_and_uses_the_rocket_for_copy(self):
         class Host(RenderMixin):

@@ -34,6 +34,15 @@ class ToggleSwitch(QCheckBox):
     def _off_pos(self):
         return float(self._margin)
 
+    def set_track_size(self, width: int, height: int) -> None:
+        if (width, height) == (self._w, self._h):
+            return
+        self._anim.stop()
+        self._w, self._h = width, height
+        self._offset = self._on_pos() if self.isChecked() else self._off_pos()
+        self.setFixedSize(width, height)
+        self.update()
+
     def _animate(self, checked):
         self._anim.stop()
         end = self._on_pos() if checked else self._off_pos()
