@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QStyle,
     QStyleOptionButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -591,6 +592,11 @@ class _TitleBarScaleBadge(QLabel):
         super().paintEvent(event)
 
 
+_TITLE_GLYPH_PX = 16
+_TITLE_HIT_PX = 22
+_TITLE_DIVIDER_GAP = 6
+
+
 class _TitleBarIconButton(QPushButton):
     """Keep the glyph centered in the hover circle across Qt styles and DPI."""
 
@@ -614,6 +620,71 @@ class _TitleBarIconButton(QPushButton):
             target.moveCenter(center)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+        painter.end()
+
+
+class TitleBarSessionButton(_TitleBarIconButton):
+    """The Save Session glyph and its status occupy the same title-bar slot."""
+
+    def __init__(self, parent):
+        super().__init__()
+        from steempeg.ui.icon_assets import title_bar_session_icon
+
+        self.setParent(parent)
+        self.setObjectName("TitleBarSession")
+        self.setIcon(title_bar_session_icon(_TITLE_GLYPH_PX))
+        self.setIconSize(QSize(_TITLE_GLYPH_PX, _TITLE_GLYPH_PX))
+        self.setFixedSize(_TITLE_HIT_PX, _TITLE_HIT_PX)
+        self.setFlat(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName("Session saves")
+        self._status_text = ""
+        self._status_color = QColor()
+        self.pressed.connect(self._dismiss_status_tip)
+
+    def set_session_status(self, text, color):
+        previous = self._status_text
+        self._status_text = text
+        self.setAccessibleDescription(text)
+        self._status_color = QColor(color)
+        self.update()
+        if self.underMouse() and QToolTip.isVisible() and QToolTip.text() == previous:
+            self._show_status_tip()
+
+    def _show_status_tip(self):
+        if self._status_text:
+            point = self.mapToGlobal(QPoint(0, self.height()))
+            QToolTip.showText(point, self._status_text, self, self.rect())
+
+    def _dismiss_status_tip(self):
+        if QToolTip.text() == self._status_text:
+            QToolTip.hideText()
+
+    def enterEvent(self, event):  # noqa: N802
+        super().enterEvent(event)
+        self._show_status_tip()
+
+    def leaveEvent(self, event):  # noqa: N802
+        self._dismiss_status_tip()
+        super().leaveEvent(event)
+
+    def hideEvent(self, event):  # noqa: N802
+        self._dismiss_status_tip()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):  # noqa: N802
+        super().paintEvent(event)
+        if not self._status_color.isValid():
+            return
+        corner = QPointF(
+            (self.width() + self.iconSize().width()) / 2 - 1,
+            (self.height() - self.iconSize().height()) / 2 + 1,
+        )
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(20, 20, 20, 220), 1))
+        painter.setBrush(self._status_color)
+        painter.drawEllipse(corner, 2.75, 2.75)
         painter.end()
 
 
@@ -830,8 +901,8 @@ class SteempegTitleBar(QWidget):
 
         # Portable shell tools: (i) near version | Settings + Check for updates.
         # Hidden until ``set_shell_tools_visible(True)`` from the portable theatre path.
-        _icon_px = 16
-        _hit_px = 22
+        _icon_px = _TITLE_GLYPH_PX
+        _hit_px = _TITLE_HIT_PX
         _hit_r = _hit_px // 2
 
         def _shell_icon_btn(object_name: str, idle: QIcon, tooltip: str, *, glyph_offset=(0.0, 0.0)) -> QPushButton:
@@ -880,9 +951,9 @@ class SteempegTitleBar(QWidget):
         shell_tools_lay.addWidget(
             self.btn_about_info, 0, Qt.AlignmentFlag.AlignVCenter
         )
-        shell_tools_lay.addSpacing(6)
+        shell_tools_lay.addSpacing(_TITLE_DIVIDER_GAP)
         shell_tools_lay.addWidget(divider, 0, Qt.AlignmentFlag.AlignVCenter)
-        shell_tools_lay.addSpacing(6)
+        shell_tools_lay.addSpacing(_TITLE_DIVIDER_GAP)
         shell_tools_lay.addWidget(
             self.btn_title_settings, 0, Qt.AlignmentFlag.AlignVCenter
         )
@@ -1002,7 +1073,7 @@ class SteempegTitleBar(QWidget):
             scale_controller.changed.connect(self._update_scale_badge)
             self._update_scale_badge(scale_controller.scale)
         self.workspace_actions = QHBoxLayout()
-        self.workspace_actions.setSpacing(3)
+        self.workspace_actions.setSpacing(_TITLE_DIVIDER_GAP)
         title_actions.addLayout(self.workspace_actions)
         root.addLayout(title_actions)
 
@@ -1014,7 +1085,7 @@ class SteempegTitleBar(QWidget):
         traffic_divider.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         # Left 6 matches glyph→stick air (Dev hitbox is 22 with a 16px icon).
         # Right needs more: the orange dot is a solid 13px widget with no inset.
-        root.addSpacing(6)
+        root.addSpacing(_TITLE_DIVIDER_GAP)
         root.addWidget(traffic_divider, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addSpacing(12)
 
@@ -1278,6 +1349,7 @@ class SteempegTitleBar(QWidget):
             QPushButton#TitleBarReleaseNotices,
             QPushButton#TitleBarWhatsNew,
             QPushButton#TitleBarHelp,
+            QPushButton#TitleBarSession,
             QPushButton#TitleBarCheckUpdates {{
                 background: transparent;
                 border: none;
@@ -1291,6 +1363,7 @@ class SteempegTitleBar(QWidget):
             QPushButton#TitleBarKofi:hover,
             QPushButton#TitleBarWhatsNew:hover,
             QPushButton#TitleBarHelp:hover,
+            QPushButton#TitleBarSession:hover,
             QPushButton#TitleBarReleaseNotices:hover {{
                 background-color: rgba(255, 255, 255, 0.08);
                 border-radius: {getattr(self, "_shell_hit_radius", 11)}px;
@@ -1301,6 +1374,7 @@ class SteempegTitleBar(QWidget):
             QPushButton#TitleBarKofi:pressed,
             QPushButton#TitleBarWhatsNew:pressed,
             QPushButton#TitleBarHelp:pressed,
+            QPushButton#TitleBarSession:pressed,
             QPushButton#TitleBarReleaseNotices:pressed {{
                 background-color: rgba(255, 255, 255, 0.12);
                 border-radius: {getattr(self, "_shell_hit_radius", 11)}px;

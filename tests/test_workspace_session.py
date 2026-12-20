@@ -5,7 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from PySide6.QtCore import QObject, Qt
+from PySide6.QtCore import QEvent, QObject, QPointF, Qt
+from PySide6.QtGui import QEnterEvent
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QListWidget, QListWidgetItem, QWidget
 
 from steempeg.render.queue import JobStatus, RenderJob, RenderJobSettings, load_queue_from_file
@@ -175,7 +176,7 @@ class WorkspaceSessionTests(unittest.TestCase):
         self.addCleanup(session.close)
         self.assertFalse(session.timer.isActive())
         self.assertTrue(session.save_button.isHidden())
-        self.assertTrue(session.status.isHidden())
+        self.assertTrue(session._title_widgets[0].isHidden())
         self.assertFalse(session.save_button.icon().isNull())
         session.save_button.click()
         session.save(manual=True)
@@ -191,14 +192,14 @@ class WorkspaceSessionTests(unittest.TestCase):
         popup = session.popup
         self.assertIsNotNone(popup)
         self.addCleanup(popup.close)
-        self.assertEqual(session.status.text(), "●")
+        self.assertEqual(title.workspace_actions.count(), 2)
         self.assertFalse(popup._rows["auto"][1].isEnabled())
         self.assertFalse(popup._rows["manual"][1].isEnabled())
         popup.save_now.click()
         self.qt.processEvents()
         self.assertIsNotNone(session._read("manual"))
         self.assertIsNotNone(session._read("auto"))
-        self.assertIn("Saved manually", session.status.toolTip())
+        self.assertIn("Saved manually", session.save_button.accessibleDescription())
         self.assertLessEqual(popup._scroll.widget().width(), popup._scroll.viewport().width())
         self.assertTrue(popup._rows["manual"][1].isEnabled())
         with (
@@ -215,4 +216,32 @@ class WorkspaceSessionTests(unittest.TestCase):
         self.assertIsNone(session.popup)
         self.assertFalse(session.timer.isActive())
         self.assertTrue(session.save_button.isHidden())
-        self.assertTrue(session.status.isHidden())
+        self.assertTrue(session._title_widgets[0].isHidden())
+
+    def test_session_icon_matches_title_bar_buttons_and_shows_status_on_enter(self):
+        from steempeg.ui.window_chrome import SteempegTitleBar
+
+        host = self._host()
+        window = QWidget()
+        self.addCleanup(window.close)
+        title = SteempegTitleBar(window, title="Steempeg")
+        host.ui.title_bar = title
+        session = WorkspaceSession(host, {RESTORE_WORKSPACE: True})
+        self.addCleanup(session.close)
+        save = session.save_button
+        for button in (title.btn_about_info, title.btn_title_settings):
+            self.assertEqual(save.size(), button.size())
+            self.assertEqual(save.iconSize(), button.iconSize())
+        self.assertEqual(title.workspace_actions.spacing(), 6)
+        session.save()
+        with (
+            patch("steempeg.ui.window_chrome.QToolTip.showText") as show,
+            patch("steempeg.ui.window_chrome.QToolTip.hideText") as hide,
+            patch("steempeg.ui.window_chrome.QToolTip.text", return_value=session.status_message),
+        ):
+            self.qt.sendEvent(save, QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)))
+            show.assert_called_once()
+            self.assertIn("Autosaved at", show.call_args.args[1])
+            self.assertIsNone(session.popup)
+            self.qt.sendEvent(save, QEvent(QEvent.Type.Leave))
+            hide.assert_called_once()

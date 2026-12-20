@@ -7,16 +7,14 @@ import os
 import re
 from datetime import datetime
 
-from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer
-from PySide6.QtWidgets import (
-    QAbstractItemView, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout,
-)
+from PySide6.QtCore import QObject, QPoint, Qt, QTimer
+from PySide6.QtWidgets import QAbstractItemView, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout
 
 from steempeg.infra.cache import write_text_atomic
 from steempeg.render.queue import JobStatus, job_from_dict, job_to_dict
-from steempeg.ui.icon_assets import load_icon
 from steempeg.ui.release_communication import TitleBarCardPopup, release_button
 from steempeg.ui.settings_prefs import SCAN_CACHE, load_startup_library_scan
+from steempeg.ui.window_chrome import TitleBarSessionButton
 
 
 RESTORE_WORKSPACE = "save_session_enabled"
@@ -141,40 +139,24 @@ class WorkspaceSession(QObject):
     def _bind_title_bar(self):
         title = getattr(self.app.ui, "title_bar", None)
         layout = getattr(title, "workspace_actions", None)
-        self.status = None
+        self.save_button = None
         self._title_widgets = []
         if layout is None:
             return
-        button = QToolButton(title)
-        button.setAutoRaise(True)
-        button.setIcon(load_icon("saveskip.svg", 18))
-        button.setIconSize(QSize(18, 18))
-        button.setFixedSize(22, 22)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setStyleSheet(
-            "QToolButton { background: transparent; border: none; }"
-            "QToolButton:hover { background: rgba(255, 255, 255, 20); border-radius: 11px; }"
-        )
-        button.setAccessibleName("Session saves")
-        button.setToolTip("Session saves")
-        button.clicked.connect(self.show_saves)
-        self.save_button = button
-        self.status = QLabel("●", title)
-        self.status.setFixedWidth(13)
-        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status.setAccessibleName("Session status")
-        for widget in (button, self.status):
-            divider = QFrame(title)
-            divider.setObjectName("TitleBarShellDivider")
-            divider.setFrameShape(QFrame.Shape.VLine)
-            divider.setFixedSize(1, 14)
-            layout.addWidget(divider, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.save_button = TitleBarSessionButton(title)
+        self.save_button.clicked.connect(self.show_saves)
+        divider = QFrame(title)
+        divider.setObjectName("TitleBarShellDivider")
+        divider.setFrameShape(QFrame.Shape.VLine)
+        divider.setFixedSize(1, 14)
+        divider.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        for widget in (divider, self.save_button):
             layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
-            self._title_widgets.extend((divider, widget))
+            self._title_widgets.append(widget)
         self._set_status()
 
     def show_saves(self):
-        if not self.enabled:
+        if not self.enabled or self.save_button is None:
             return
         if self.popup is not None:
             self.popup.close()
@@ -199,10 +181,8 @@ class WorkspaceSession(QObject):
         self.status_message = message
         for widget in self._title_widgets:
             widget.setVisible(self.enabled)
-        if self.status is not None:
-            self.status.setStyleSheet(f"QLabel {{ color: {color}; background: transparent; }}")
-            self.status.setToolTip(message)
-            self.status.setAccessibleDescription(message)
+        if self.save_button is not None:
+            self.save_button.set_session_status(message, color)
         if self.popup is not None:
             self.popup.refresh()
 

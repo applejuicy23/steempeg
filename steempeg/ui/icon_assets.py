@@ -352,6 +352,10 @@ def title_bar_info_icons(size: int = 16) -> tuple[QIcon, QIcon]:
     return idle, hot
 
 
+def title_bar_session_icon(size: int = 16) -> QIcon:
+    return _multires_icon(lambda dpr: status_pill_pixmap("saveskip.svg", size, dpr=dpr))
+
+
 def title_bar_settings_pixmap(color: str | QColor, size: int = 16, *, dpr: float = 1.0) -> QPixmap:
     """Tinted settings2.png for the title-bar Settings control."""
     return tinted_pixmap("settings2.png", color, size, dpr=dpr)
