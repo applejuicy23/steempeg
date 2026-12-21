@@ -325,7 +325,8 @@ def install_linux_desktop_entry() -> None:
         "Type=Application\n"
         "Name=Steempeg\n"
         "Comment=Steam Game Recording clips\n"
-        f"Exec={exec_line}\n"
+        # libmpv must see a C numeric locale when the shortcut starts the app.
+        f"Exec=env LC_NUMERIC=C {exec_line}\n"
         f"Path={working}\n"
         "Icon=steempeg\n"
         "Terminal=false\n"

@@ -1,3 +1,15 @@
+import os
+import sys
+
+
+# libmpv expects the process numeric locale to use a dot as the decimal
+# separator.  This must run before importing any Qt or MPV-dependent module so
+# direct launches (``./Steempeg-linux``) behave like the packaged desktop entry.
+from steempeg.infra.numeric_locale import configure_numeric_locale
+
+configure_numeric_locale()
+
+
 if __name__ == "__main__":
     # Divert frozen Windows preview workers before loading Qt, mpv or the UI.
     import sys as _sys
@@ -44,8 +56,6 @@ from steempeg.ui.widgets.combo_chrome import (
 
 
 
-import sys
-import os
 import logging
 
 
@@ -56,15 +66,6 @@ else:
 
 _bin_dir = os.path.join(_base_dir, "bin")
 os.environ["PATH"] = _bin_dir + os.pathsep + _base_dir + os.pathsep + os.environ["PATH"]
-
-# libmpv aborts/segfaults if LC_NUMERIC is a non-C locale (SteamOS/Deck default).
-os.environ.setdefault("LC_NUMERIC", "C")
-try:
-    import locale as _locale
-
-    _locale.setlocale(_locale.LC_NUMERIC, "C")
-except Exception:
-    pass
 
 # Must run before ``import mpv``: ctypes.find_library ignores PATH on Linux.
 from steempeg.infra.libmpv_bootstrap import bootstrap_libmpv
