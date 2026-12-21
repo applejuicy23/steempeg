@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
@@ -18,6 +18,42 @@ from PySide6.QtWidgets import QApplication
 from steempeg.core.preview_decoder import _PreviewProcess, _worker_command, WIDTH, HEIGHT
 from steempeg.infra import timeline_preview_cache as disk
 from steempeg.ui.player.thumbnails import PreviewSniperWorker, _SNIPER_CACHE_MAX
+
+
+class ThumbnailShutdownTests(unittest.TestCase):
+    @patch("steempeg.ui.lifecycle.psutil.Process")
+    def test_exit_joins_current_and_previously_cancelled_batches(self, process):
+        from steempeg.ui.lifecycle import LifecycleMixin
+        from steempeg.ui.player.controller import PlayerMixin
+
+        process.return_value.children.return_value = []
+        for window_closed in (False, True):
+            with self.subTest(window_closed=window_closed):
+                host = PlayerMixin()
+                previous, current = Mock(), Mock()
+                host.thumb_thread = previous
+                host._stop_timeline_thumb_batch()
+                previous.stop.assert_called_once()
+                previous.wait.assert_not_called()
+
+                host.thumb_thread = current
+                if window_closed:
+                    host._stop_timeline_thumb_batch()
+                # A finished callback can remove a thread during shutdown.
+                previous.wait.side_effect = lambda: host._reap_timeline_thumb_thread(previous)
+                LifecycleMixin.on_app_exit(host)
+                current.stop.assert_called_once()
+                previous.wait.assert_called_once()
+                current.wait.assert_called_once()
+
+    def test_late_duration_callback_cannot_start_batch_during_exit(self):
+        from steempeg.ui.player.controller import PlayerMixin
+
+        host = PlayerMixin()
+        host._is_closing = True
+        with patch("steempeg.ui.player.controller.ThumbnailBatchThread") as batch:
+            host._start_timeline_thumb_batch("session.mpd", 1006)
+            batch.assert_not_called()
 
 
 class TimelinePreviewTests(unittest.TestCase):
