@@ -241,10 +241,30 @@ def prepare_linux_qt_environment() -> None:
     _detach_from_terminal()
 
 
+def _register_bundled_twemoji() -> None:
+    """Give Qt a color emoji face even on systems without an emoji font."""
+    from PySide6.QtGui import QFontDatabase
+
+    from steempeg.infra.paths import get_resource_path
+
+    path = get_resource_path("fonts/twemoji/Twemoji.ttf")
+    font_id = QFontDatabase.addApplicationFont(path)
+    if font_id < 0:
+        logging.warning("Linux fonts: could not load %s, using system fallback", path)
+        return
+
+    # Qt 6.9+ handles emoji sequences separately from ordinary font fallback.
+    # Older Qt uses the Twemoji entry in the UI font stack.
+    if hasattr(QFontDatabase, "addApplicationEmojiFontFamily"):
+        for family in QFontDatabase.applicationFontFamilies(font_id):
+            QFontDatabase.addApplicationEmojiFontFamily(family)
+
+
 def apply_linux_qt_app(app) -> None:
     """Call right after ``QApplication`` exists."""
     if not sys.platform.startswith("linux"):
         return
+    _register_bundled_twemoji()
     try:
         app.setStyle("Fusion")
     except Exception:
