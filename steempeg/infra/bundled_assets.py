@@ -177,8 +177,9 @@ BUNDLED_ASSET_FILES: tuple[str, ...] = (
 # PyInstaller adds the whole tree via ``BUNDLED_DONOR_TREE``; Linux packs copy assets/.
 BUNDLED_DONOR_TREE = "donors"
 
-# Nested font folders (OFL) — not in the flat PNG list; freeze must Tree-copy them.
+# Nested font folders are copied as trees, separately from the flat assets.
 BUNDLED_FONT_TREES: tuple[str, ...] = (
     "fonts/fredoka",
     "fonts/selawik",
+    "fonts/twemoji",
 )
