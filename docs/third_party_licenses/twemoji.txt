@@ -1,0 +1,12 @@
+Twemoji 14.0.2
+Copyright 2019 Twitter, Inc and other contributors
+https://github.com/twitter/twemoji/tree/v14.0.2
+
+The emoji artwork is licensed under Creative Commons Attribution 4.0
+International (CC BY 4.0). The license includes a disclaimer of warranties
+and a limitation of liability in Section 5.
+https://creativecommons.org/licenses/by/4.0/legalcode.en
+
+Steempeg distributes Twemoji.ttf unchanged from the Fedora package
+twitter-twemoji-fonts-14.0.2-11.fc45 for use on Linux and Steam Deck.
+https://packages.fedoraproject.org/pkgs/twitter-twemoji-fonts/twitter-twemoji-fonts/fedora-45.html
