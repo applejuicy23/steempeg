@@ -774,6 +774,11 @@ class LifecycleMixin:
         print("CLEANING BEFORE CLOSING...")
         if hasattr(self, '_stop_timeline_thumb_batch'):
             self._stop_timeline_thumb_batch()
+        # Switching clips cancels batches asynchronously. At aboutToQuit Qt
+        # can destroy even the threads retained from earlier switches. Join
+        # them here, including the one already cancelled by closeEvent.
+        for thread in tuple(getattr(self, "_dying_thumb_threads", ())):
+            thread.wait()
         if hasattr(self, 'custom_timeline') and hasattr(self.custom_timeline, 'canvas'):
             sniper = getattr(self.custom_timeline.canvas, 'sniper', None)
             if sniper:
