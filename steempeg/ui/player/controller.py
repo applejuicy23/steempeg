@@ -3836,6 +3836,8 @@ class PlayerMixin(VideoSurfaceInput):
                 )
 
     def _start_timeline_thumb_batch(self, abs_path: str, duration_sec: float) -> None:
+        if getattr(self, "_is_closing", False):
+            return
         if duration_sec < 1.0:
             self._stop_timeline_thumb_batch()
             if hasattr(self, "custom_timeline"):
