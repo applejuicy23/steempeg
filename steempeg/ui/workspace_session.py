@@ -145,14 +145,8 @@ class WorkspaceSession(QObject):
             return
         self.save_button = TitleBarSessionButton(title)
         self.save_button.clicked.connect(self.show_saves)
-        divider = QFrame(title)
-        divider.setObjectName("TitleBarShellDivider")
-        divider.setFrameShape(QFrame.Shape.VLine)
-        divider.setFixedSize(1, 14)
-        divider.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        for widget in (divider, self.save_button):
-            layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
-            self._title_widgets.append(widget)
+        layout.addWidget(self.save_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._title_widgets = [self.save_button]
         self._set_status()
 
     def show_saves(self):
