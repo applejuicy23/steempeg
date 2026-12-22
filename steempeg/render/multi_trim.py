@@ -149,12 +149,12 @@ def probe_media_streams(
         "-v", "error",
         "-show_entries",
         (
-            "stream=index,codec_type,codec_name,codec_tag_string,profile,level,pix_fmt,"
+            "stream=index,codec_type,codec_name,codec_tag_string,profile,level,pix_fmt,bit_rate,"
             "width,height,sample_aspect_ratio,time_base,r_frame_rate,avg_frame_rate,"
             "start_time,duration,field_order,color_range,color_space,color_transfer,"
             "color_primaries,extradata_size:"
             "stream_disposition=attached_pic:"
-            "format=duration,start_time"
+            "format=duration,start_time,bit_rate"
         ),
         "-of", "json",
         str(media_path),
