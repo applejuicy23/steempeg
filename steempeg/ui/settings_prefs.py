@@ -187,6 +187,8 @@ def set_queue_hover(value: object | None) -> bool:
 
 
 def load_queue_hover(settings: dict | None = None) -> bool:
+    if settings is not None and load_hide_splitter_handles(settings):
+        return set_queue_hover(True)
     raw = DEFAULT_QUEUE_HOVER
     if settings is not None and KEY_QUEUE_HOVER in settings:
         raw = settings.get(KEY_QUEUE_HOVER)
