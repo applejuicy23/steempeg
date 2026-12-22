@@ -546,31 +546,47 @@ class UpdaterMixin:
         from steempeg.services.release_catalog import (
             API_BASE, CHANGELOG_INDEX_URL, CHANGELOG_RELEASES_URL, REPO, load_releases_cache,
         )
-        from steempeg.services.release_notices import release_key
+        from steempeg.services.release_notices import (
+            base_release_version,
+            release_key,
+            release_lookup_keys,
+        )
         from steempeg.ui.release_communication import (
             WhatsNewDialog, request_release_json,
         )
 
-        version = release_key(APP_VERSION_STR)
-        entry = next((
-            entry for entry in (load_releases_cache() or [])
-            if release_key(entry.version_str) == version
-        ), None)
-        url = f"https://github.com/{REPO}/releases/tag/v{APP_VERSION_STR}"
+        lookup_keys = release_lookup_keys(APP_VERSION_STR)
+        base_ver = base_release_version(APP_VERSION_STR) or APP_VERSION_STR
+
+        def _pick_matching_row(rows, get_ver):
+            if not isinstance(rows, list):
+                return None
+            for target_key in lookup_keys:
+                for row in rows:
+                    if release_key(get_ver(row)) == target_key:
+                        return row
+            return None
+
+        entry = _pick_matching_row(
+            list(load_releases_cache() or []),
+            lambda item: item.version_str,
+        )
+        initial_tag = f"v{entry.version_str}" if entry is not None else f"v{base_ver}"
+        url = f"https://github.com/{REPO}/releases/tag/{initial_tag}"
         slogan = entry.milestones[0].short_label if entry is not None and entry.milestones else ""
         dialog = WhatsNewDialog(APP_VERSION_STR, previous, url, self.ui, slogan=slogan)
         if previous is None:
             def find_slogan(payload):
                 rows = payload.get("versions") if isinstance(payload, dict) else None
-                if not isinstance(rows, list):
+                row = _pick_matching_row(
+                    rows,
+                    lambda item: item.get("version") if isinstance(item, dict) else None,
+                )
+                if not isinstance(row, dict):
                     return
-                for row in rows:
-                    if not isinstance(row, dict) or release_key(row.get("version")) != version:
-                        continue
-                    label = row.get("major")
-                    if isinstance(label, str) and label.strip():
-                        dialog.set_slogan(label)
-                    return
+                label = row.get("major")
+                if isinstance(label, str) and label.strip():
+                    dialog.set_slogan(label)
 
             request_release_json(dialog, CHANGELOG_INDEX_URL, find_slogan, limit=1024 * 1024)
         if entry is not None and entry.body.strip():
@@ -578,17 +594,27 @@ class UpdaterMixin:
         else:
             dialog.set_notes_loading("Loading release notes…", status="Loading…")
 
-            def set_release_notes(row):
-                if (not isinstance(row, dict) or row.get("draft")
-                        or release_key(row.get("tag_name")) != version):
+            def _is_usable_release_row(row):
+                if not isinstance(row, dict) or row.get("draft"):
                     return False
                 body = row.get("body")
-                if not isinstance(body, str) or not body.strip():
+                return isinstance(body, str) and bool(body.strip())
+
+            def set_release_notes(row):
+                if not _is_usable_release_row(row):
+                    return False
+                if release_key(row.get("tag_name")) not in lookup_keys:
                     return False
                 published_at = row.get("published_at")
                 dialog.set_notes(
-                    body, published_at=published_at if isinstance(published_at, str) else "",
+                    row["body"],
+                    published_at=published_at if isinstance(published_at, str) else "",
                 )
+                tag_name = row.get("tag_name")
+                if isinstance(tag_name, str) and tag_name.strip():
+                    dialog.set_changelog_url(
+                        f"https://github.com/{REPO}/releases/tag/{tag_name.strip()}"
+                    )
                 return True
 
             def load_github_notes(pages_reason: str = ""):
@@ -597,28 +623,45 @@ class UpdaterMixin:
                     if pages_reason else "Checking GitHub for release notes…",
                     status="Checking GitHub…",
                 )
+                candidate_tags = [f"v{APP_VERSION_STR}"]
+                if base_ver != APP_VERSION_STR:
+                    candidate_tags.append(f"v{base_ver}")
 
-                def on_github_payload(row):
-                    if not set_release_notes(row):
+                def _try_tag(idx: int, prev_gh_reason: str = ""):
+                    tag = candidate_tags[idx]
+
+                    def on_github_payload(row):
+                        if set_release_notes(row):
+                            return
+                        if idx + 1 < len(candidate_tags):
+                            _try_tag(idx + 1, prev_gh_reason)
+                            return
                         dialog.set_notes_error(
                             f"Release v{APP_VERSION_STR} has no published notes yet"
                         )
 
-                def on_github_error(gh_reason: str):
-                    detail = (
-                        f"Website: {pages_reason}; GitHub: {gh_reason}"
-                        if pages_reason else gh_reason
-                    )
-                    dialog.set_notes_error(detail)
+                    def on_github_error(gh_reason: str):
+                        if idx + 1 < len(candidate_tags):
+                            _try_tag(idx + 1, gh_reason)
+                            return
+                        detail = (
+                            f"Website: {pages_reason}; GitHub: {gh_reason}"
+                            if pages_reason else gh_reason
+                        )
+                        dialog.set_notes_error(detail)
 
-                request_release_json(
-                    dialog, f"{API_BASE}/tags/v{APP_VERSION_STR}", on_github_payload,
-                    limit=4 * 1024 * 1024, on_error=on_github_error,
-                )
+                    request_release_json(
+                        dialog, f"{API_BASE}/tags/{tag}", on_github_payload,
+                        limit=4 * 1024 * 1024, on_error=on_github_error,
+                    )
+
+                _try_tag(0)
 
             def find_notes(payload):
                 rows = payload.get("releases") if isinstance(payload, dict) else payload
-                if not isinstance(rows, list) or not any(set_release_notes(row) for row in rows):
+                usable = [row for row in rows if _is_usable_release_row(row)] if isinstance(rows, list) else []
+                matched = _pick_matching_row(usable, lambda item: item.get("tag_name"))
+                if matched is None or not set_release_notes(matched):
                     load_github_notes("not listed on website yet")
 
             request_release_json(
