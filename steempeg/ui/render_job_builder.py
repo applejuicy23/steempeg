@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from fractions import Fraction
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -892,10 +893,113 @@ def build_render_job_from_payload(payload: QueueAddPayload) -> Optional[RenderJo
 
 def build_render_job_from_ui(app: SteempegApp, clip_path: str) -> Optional[RenderJob]:
     """Snapshot the current settings panel into a queue job for ``clip_path``."""
+    if os.path.isfile(clip_path):
+        return build_render_job_from_file(app, clip_path)
     payload = collect_queue_add_payload(app, clip_path)
     if payload is None:
         return None
     return build_render_job_from_payload(payload)
+
+
+def probe_media_file_render_defaults(file_path: str) -> dict[str, Any] | None:
+    """Read the source properties needed to seed Render Settings for a flat media file."""
+    from steempeg.core.rendered_media import resolve_ffprobe_exe
+    from steempeg.render.multi_trim import probe_media_streams
+
+    try:
+        info = probe_media_streams(resolve_ffprobe_exe(), file_path)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+    video = info.get("video") or {}
+    if not video:
+        return None
+
+    def _rate(value: Any) -> int:
+        try:
+            parsed = Fraction(str(value or "0"))
+            return max(1, round(float(parsed)))
+        except (TypeError, ValueError, ZeroDivisionError):
+            return 60
+
+    def _number(value: Any) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 0.0
+
+    codec = str(video.get("codec_name") or "").lower()
+    codec_text = (
+        "H.265 (HEVC)" if codec in {"hevc", "h265"}
+        else "H.264 (AVC)" if codec in {"h264", "avc"}
+        else "AV1" if codec == "av1"
+        else "H.264 (AVC)"
+    )
+    height = int(video.get("height") or 0)
+    fps = _rate(video.get("avg_frame_rate") or video.get("r_frame_rate"))
+    bitrate = _number(video.get("bit_rate")) / 1_000_000.0
+    if bitrate <= 0:
+        bitrate = _number((info.get("format") or {}).get("bit_rate")) / 1_000_000.0
+    audio = info.get("audio") or {}
+    audio_bitrate = int(_number(audio.get("bit_rate")) / 1000.0) if audio else 192
+    duration = _number(video.get("duration")) or _number((info.get("format") or {}).get("duration"))
+    return {
+        "codec_text": codec_text,
+        "height": height,
+        "fps": fps,
+        "bitrate_mbps": bitrate,
+        "audio_bitrate_kbps": max(1, audio_bitrate),
+        "duration": max(0.0, duration),
+        "has_audio": bool(audio),
+    }
+
+
+def build_render_job_from_file(app: SteempegApp, file_path: str) -> Optional[RenderJob]:
+    """Build a queue job that re-encodes a finished rendered media file."""
+    file_path = os.path.abspath(os.path.normpath(file_path))
+    if not os.path.isfile(file_path):
+        return None
+    defaults = probe_media_file_render_defaults(file_path)
+    if not defaults:
+        return None
+
+    settings = snapshot_settings_from_ui(app, read_hidden_slider=True)
+    from steempeg.render.quality_presets import original_quality_label
+
+    source_height = int(defaults["height"] or 0)
+    source_fps = int(defaults["fps"] or 60)
+    source_bitrate = float(defaults["bitrate_mbps"] or 0.0)
+    settings.quality_text = original_quality_label(source_height or None)
+    settings.fps_text = f"{source_fps} FPS (Original)"
+    settings.bitrate_text = (
+        f"{format_video_mbps(source_bitrate)} (Original)"
+        if source_bitrate > 0 else "Unknown Mbps (Original)"
+    )
+    settings.codec_text = str(defaults["codec_text"])
+    settings.orig_fps = source_fps
+    settings.orig_video_mbps = source_bitrate
+    settings.orig_audio_kbps = int(defaults["audio_bitrate_kbps"])
+    settings.save_dir = resolve_app_export_folder(app, notify=False)
+    settings.output_basename = f"{os.path.splitext(os.path.basename(file_path))[0]}_rendered"
+
+    game_name = os.path.splitext(os.path.basename(file_path))[0]
+    icon_path = ""
+    if hasattr(app, "_resolved_rendered_meta"):
+        try:
+            _title, icon_path, _type, _unknown, _game = app._resolved_rendered_meta(
+                file_path, os.path.basename(file_path)
+            )
+            game_name = str(_title or game_name)
+        except Exception:
+            pass
+    return RenderJob(
+        clip_path=file_path,
+        game_name=game_name,
+        clip_date="",
+        clip_time="",
+        game_icon_path=icon_path,
+        settings=settings,
+        duration_label="",
+    )
 
 
 def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedRenderParams]:
@@ -903,7 +1007,10 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
     s = job.settings
     # Jobs only keep salvage manifests for cured or manifest-less clips.
     salvage_mpds = [p for p in (getattr(job, "salvage_mpds", []) or []) if os.path.isfile(p)]
-    all_mpds = salvage_mpds or discovery.find_mpd_paths(job.clip_path)
+    if os.path.isfile(job.clip_path):
+        all_mpds = [job.clip_path]
+    else:
+        all_mpds = salvage_mpds or discovery.find_mpd_paths(job.clip_path)
     if not all_mpds:
         return None
 
