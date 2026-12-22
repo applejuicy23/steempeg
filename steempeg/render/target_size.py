@@ -92,6 +92,23 @@ def clip_duration_and_height(job: RenderJob) -> tuple[float, int]:
     trimmed = snap.is_trim_mode and snap.total_duration_ms > 0
     duration = (snap.total_duration_ms / 1000.0) if trimmed else 0.0
     height = 0
+    if os.path.isfile(job.clip_path):
+        try:
+            from steempeg.core.rendered_media import resolve_ffprobe_exe
+            from steempeg.render.multi_trim import probe_media_streams
+
+            info = probe_media_streams(resolve_ffprobe_exe(), job.clip_path)
+            video = info.get("video") or {}
+            height = int(video.get("height") or 0)
+            if not trimmed:
+                duration = float(
+                    video.get("duration")
+                    or (info.get("format") or {}).get("duration")
+                    or 0.0
+                )
+        except (OSError, RuntimeError, TypeError, ValueError):
+            pass
+        return duration, height
     salvage = [path for path in (getattr(job, "salvage_mpds", []) or []) if os.path.isfile(path)]
     manifests = salvage or discovery.find_mpd_paths(job.clip_path)
     for path in manifests:
