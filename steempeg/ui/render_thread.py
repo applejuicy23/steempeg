@@ -1094,10 +1094,24 @@ class RenderThread(QThread):
                         f'{fps_arg}-c copy {copy_ts_fix}-y "{temp_mp4}"'
                     )
 
-            expected_duration = estimate_render_duration_sec(
-                mpd,
-                trim_duration_sec=self.trim_duration_sec if is_trim else -1.0,
-            )
+            if is_mpd:
+                expected_duration = estimate_render_duration_sec(
+                    mpd,
+                    trim_duration_sec=self.trim_duration_sec if is_trim else -1.0,
+                )
+            else:
+                try:
+                    source_info = probe_media_streams(ffprobe_beside(self.ffmpeg_exe), mpd)
+                    source_video = source_info.get("video") or {}
+                    expected_duration = float(
+                        source_video.get("duration")
+                        or (source_info.get("format") or {}).get("duration")
+                        or 0.0
+                    )
+                    if is_trim and self.trim_duration_sec > 0:
+                        expected_duration = self.trim_duration_sec
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    expected_duration = self.trim_duration_sec if is_trim else 0.0
 
             runs = pre_cmds + [cmd]
             watch_part = watch_original_copy and safe_mpd.lower().endswith(".mpd")
