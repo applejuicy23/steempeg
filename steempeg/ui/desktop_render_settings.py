@@ -271,7 +271,7 @@ def _reveal_render_settings_dialog(dlg: DesktopRenderSettingsDialog) -> None:
         pass
 
 
-def toggle_desktop_render_settings(app) -> None:
+def toggle_desktop_render_settings(app, *, queue_job_id=None) -> None:
     """Open / raise / lower the desktop Render Settings window."""
     if getattr(app, "_portable_shell", False):
         from steempeg.ui.portable.chrome import open_portable_render_settings
@@ -298,12 +298,22 @@ def toggle_desktop_render_settings(app) -> None:
             dlg.close_and_return()
             return
 
-    job = app._status_strip_context_job()
+    job = (
+        app.render_queue.get(queue_job_id)
+        if queue_job_id is not None and hasattr(app, "render_queue")
+        else (
+            app._desktop_render_settings_context_job()
+            if hasattr(app, "_desktop_render_settings_context_job")
+            else app._status_strip_context_job()
+        )
+    )
     if job is not None:
         if getattr(app, "_clips_scan_active", False):
             app.set_status("Library is still loading — Queue is locked.")
             return
         app._begin_desktop_queue_settings(job)
+    elif hasattr(app, "_prepare_pending_render_settings"):
+        app._prepare_pending_render_settings()
 
     dlg = DesktopRenderSettingsDialog(
         app, parent=getattr(app, "ui", None), queue_job_id=job.id if job else None
