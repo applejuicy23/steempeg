@@ -192,7 +192,7 @@ class WorkspaceSessionTests(unittest.TestCase):
         popup = session.popup
         self.assertIsNotNone(popup)
         self.addCleanup(popup.close)
-        self.assertEqual(title.workspace_actions.count(), 2)
+        self.assertEqual(title.workspace_actions.count(), 1)
         self.assertFalse(popup._rows["auto"][1].isEnabled())
         self.assertFalse(popup._rows["manual"][1].isEnabled())
         popup.save_now.click()
@@ -228,11 +228,27 @@ class WorkspaceSessionTests(unittest.TestCase):
         host.ui.title_bar = title
         session = WorkspaceSession(host, {RESTORE_WORKSPACE: True})
         self.addCleanup(session.close)
+        from PySide6.QtCore import QSize
+
         save = session.save_button
         for button in (title.btn_about_info, title.btn_title_settings):
             self.assertEqual(save.size(), button.size())
-            self.assertEqual(save.iconSize(), button.iconSize())
+        self.assertEqual(save.iconSize(), QSize(14, 14))
         self.assertEqual(title.workspace_actions.spacing(), 6)
+        self.assertEqual(title.workspace_actions.count(), 1)
+        scale_badge = getattr(title, "_scale_badge", None)
+        if scale_badge is not None:
+            parent_layout = title.workspace_actions.parent()
+            idx_ws = -1
+            idx_scale = -1
+            for i in range(parent_layout.count()):
+                item = parent_layout.itemAt(i)
+                if item.layout() is title.workspace_actions:
+                    idx_ws = i
+                elif item.widget() is scale_badge:
+                    idx_scale = i
+            self.assertGreaterEqual(idx_ws, 0)
+            self.assertGreater(idx_scale, idx_ws)
         session.save()
         with (
             patch("steempeg.ui.window_chrome.QToolTip.showText") as show,
