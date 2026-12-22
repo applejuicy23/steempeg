@@ -352,8 +352,16 @@ def title_bar_info_icons(size: int = 16) -> tuple[QIcon, QIcon]:
     return idle, hot
 
 
-def title_bar_session_icon(size: int = 16) -> QIcon:
-    return _multires_icon(lambda dpr: status_pill_pixmap("saveskip.svg", size, dpr=dpr))
+def title_bar_session_icon(size: int = 14, *, color: str = "#b8b8b8") -> QIcon:
+    """Tinted saveskip.svg matching neighbouring title-bar controls."""
+    return _multires_icon(lambda dpr: status_pill_pixmap("saveskip.svg", size, dpr=dpr, tint=color))
+
+
+def title_bar_session_icons(size: int = 14) -> tuple[QIcon, QIcon]:
+    """Idle (soft gray) + hot (near-white) icons for the title-bar Save button."""
+    idle = title_bar_session_icon(size, color="#b8b8b8")
+    hot = title_bar_session_icon(size, color="#e8e8e8")
+    return idle, hot
 
 
 def title_bar_settings_pixmap(color: str | QColor, size: int = 16, *, dpr: float = 1.0) -> QPixmap:
