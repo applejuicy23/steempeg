@@ -1165,6 +1165,8 @@ def open_portable_render_settings(app) -> None:
         app._portable_render_settings_open = False
     if hasattr(app, "hide_floating_overlays"):
         app.hide_floating_overlays()
+    if hasattr(app, "_prepare_pending_render_settings"):
+        app._prepare_pending_render_settings()
     try:
         _apply_portable_shell_density(app)
 
