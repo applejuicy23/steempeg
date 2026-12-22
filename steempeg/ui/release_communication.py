@@ -219,6 +219,7 @@ class WhatsNewDialog(SteempegDialog):
         super().__init__(title, parent)
         self.set_comfort_size(740, 880)
         self._notes_image_loader = None
+        self._changelog_url = changelog_url
         self.finished.connect(self._cancel_notes_images)
 
         header = QVBoxLayout()
@@ -315,10 +316,19 @@ class WhatsNewDialog(SteempegDialog):
         actions.setSpacing(12)
         self._release_actions = QHBoxLayout()
         actions.addLayout(self._release_actions)
-        release_button(self._release_actions, "Full changelog", lambda: webbrowser.open(changelog_url))
+        release_button(
+            self._release_actions,
+            "Full changelog",
+            lambda: webbrowser.open(self._changelog_url),
+        )
         actions.addStretch()
         release_button(actions, "OK" if manual else "Continue", self.accept, primary=True)
         self.content_layout.addWidget(footer)
+
+    def set_changelog_url(self, url: str) -> None:
+        """Update the release page URL opened by the Full changelog button."""
+        if url:
+            self._changelog_url = url
 
     def add_backup_actions(self, import_backup, open_folder) -> None:
         release_button(self._release_actions, "Import from backup", import_backup)
