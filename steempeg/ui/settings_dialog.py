@@ -1092,6 +1092,7 @@ class SettingsDialog(SteempegDialog):
                 )
             )
             self._chk_queue_hover.toggled.connect(self._preview_queue_hover)
+        self._sync_queue_hover_lock_for_splitters()
         self._load_pane_spins(settings)
         self._refit_pane_percent_spins(seed_hover_queue=True, remember_baseline=True)
 
@@ -2831,6 +2832,32 @@ class SettingsDialog(SteempegDialog):
         host = getattr(self, "_pane_row_host", None)
         if host is not None:
             host.setVisible(bool(checked))
+        self._sync_queue_hover_lock_for_splitters()
+
+    def _sync_queue_hover_lock_for_splitters(self) -> None:
+        """Keep Hover Render Queue forced on while splitter handles are hidden."""
+        if getattr(self._app, "_portable_shell", False):
+            return
+        chk_hide = getattr(self, "_chk_hide_splitter_handles", None)
+        chk_hover = getattr(self, "_chk_queue_hover", None)
+        if chk_hide is None or chk_hover is None:
+            return
+        handles_hidden = bool(chk_hide.isChecked())
+        if handles_hidden:
+            if not chk_hover.isChecked():
+                chk_hover.blockSignals(True)
+                try:
+                    chk_hover.setChecked(True)
+                finally:
+                    chk_hover.blockSignals(False)
+                self._refit_pane_percent_spins()
+            chk_hover.setEnabled(False)
+            chk_hover.setToolTip(
+                "Required while Hide splitter handles is enabled so Render Queue remains accessible."
+            )
+        else:
+            chk_hover.setEnabled(True)
+            chk_hover.setToolTip("")
 
     def _edit_pane_layout(self) -> None:
         from steempeg.ui.pane_layout_editor import edit_pane_layout
@@ -4118,7 +4145,13 @@ class SettingsDialog(SteempegDialog):
             deferred.append(lambda s=sides: self._refresh_shell_sides(s))
         self._committed_shell_sides = sides
 
-        hover = normalize_queue_hover(self._chk_queue_hover.isChecked())
+        chk_hide = getattr(self, "_chk_hide_splitter_handles", None)
+        hide_handles = bool(chk_hide.isChecked()) if chk_hide is not None else False
+        hover = (
+            True
+            if hide_handles
+            else normalize_queue_hover(self._chk_queue_hover.isChecked())
+        )
         pending[KEY_QUEUE_HOVER] = hover
         set_queue_hover(hover)
         if hover != getattr(self, "_committed_queue_hover", hover):
