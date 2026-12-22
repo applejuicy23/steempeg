@@ -1224,7 +1224,7 @@ class QueueHoverController(QObject):
             except RuntimeError:
                 y, h = int(hr.y()), int(hr.height())
         else:
-            margins = (9, 11, 9, 9)
+            margins = (9, 9, 9, 9)
             if ui is not None:
                 margins = getattr(ui, "_custom_content_margins", margins)
             y = int(hr.y()) + int(margins[1])
