@@ -15,7 +15,8 @@ class NumericLocaleTests(unittest.TestCase):
     def test_configure_numeric_locale_sets_environment_and_active_locale(self):
         from steempeg.infra.numeric_locale import configure_numeric_locale
 
-        previous = os.environ.pop("LC_NUMERIC", None)
+        previous = os.environ.get("LC_NUMERIC")
+        os.environ["LC_NUMERIC"] = "en_US.UTF-8"
         try:
             with patch.object(locale, "setlocale", return_value="C") as setlocale:
                 self.assertTrue(configure_numeric_locale())

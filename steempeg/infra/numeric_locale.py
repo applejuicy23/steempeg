@@ -14,7 +14,7 @@ def configure_numeric_locale() -> bool:
     the active C locale covers native libraries and child processes.
     """
 
-    os.environ.setdefault("LC_NUMERIC", "C")
+    os.environ["LC_NUMERIC"] = "C"
     try:
         locale.setlocale(locale.LC_NUMERIC, "C")
     except locale.Error:
