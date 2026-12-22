@@ -997,7 +997,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 insert_idx = 0
 
             cm_row = qtw.QHBoxLayout()
-            cm_row.setContentsMargins(0, 0, 0, 4)
+            cm_row.setContentsMargins(0, 2, 0, 4)
             cm_row.setSpacing(8)
 
             # Legacy title pill (unused — tabs replaced it). Keep orphaned & hidden.
