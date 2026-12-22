@@ -1124,10 +1124,13 @@ class LifecycleMixin:
         build_prefix.setObjectName("AboutDim")
         build_row.addWidget(build_prefix, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        brand_pix = app_logo_pixmap(14)
+        brand_pix = app_logo_pixmap(14, dpr=dialog.devicePixelRatioF())
         if brand_pix is not None and not brand_pix.isNull():
             brand_lbl = QLabel()
-            apply_square_icon(brand_lbl, brand_pix, 14)
+            brand_lbl.setScaledContents(False)
+            brand_lbl.setFixedSize(16, 16)
+            brand_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            brand_lbl.setPixmap(brand_pix)
             brand_lbl.setStyleSheet("background: transparent; border: none;")
             build_row.addWidget(brand_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
