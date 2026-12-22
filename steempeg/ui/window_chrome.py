@@ -628,12 +628,14 @@ class TitleBarSessionButton(_TitleBarIconButton):
 
     def __init__(self, parent):
         super().__init__()
-        from steempeg.ui.icon_assets import title_bar_session_icon
+        from steempeg.ui.icon_assets import title_bar_session_icons
 
+        session_glyph_px = 14
         self.setParent(parent)
         self.setObjectName("TitleBarSession")
-        self.setIcon(title_bar_session_icon(_TITLE_GLYPH_PX))
-        self.setIconSize(QSize(_TITLE_GLYPH_PX, _TITLE_GLYPH_PX))
+        self._icon_idle, self._icon_hot = title_bar_session_icons(session_glyph_px)
+        self.setIcon(self._icon_idle)
+        self.setIconSize(QSize(session_glyph_px, session_glyph_px))
         self.setFixedSize(_TITLE_HIT_PX, _TITLE_HIT_PX)
         self.setFlat(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -661,15 +663,26 @@ class TitleBarSessionButton(_TitleBarIconButton):
             QToolTip.hideText()
 
     def enterEvent(self, event):  # noqa: N802
+        self.setIcon(self._icon_hot)
         super().enterEvent(event)
         self._show_status_tip()
 
     def leaveEvent(self, event):  # noqa: N802
         self._dismiss_status_tip()
+        self.setIcon(self._icon_idle)
         super().leaveEvent(event)
+
+    def mousePressEvent(self, event):  # noqa: N802
+        self.setIcon(self._icon_hot)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        super().mouseReleaseEvent(event)
+        self.setIcon(self._icon_hot if self.underMouse() else self._icon_idle)
 
     def hideEvent(self, event):  # noqa: N802
         self._dismiss_status_tip()
+        self.setIcon(self._icon_idle)
         super().hideEvent(event)
 
     def paintEvent(self, event):  # noqa: N802
@@ -684,7 +697,7 @@ class TitleBarSessionButton(_TitleBarIconButton):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor(20, 20, 20, 220), 1))
         painter.setBrush(self._status_color)
-        painter.drawEllipse(corner, 2.75, 2.75)
+        painter.drawEllipse(corner, 2.5, 2.5)
         painter.end()
 
 
@@ -935,9 +948,10 @@ class SteempegTitleBar(QWidget):
 
         divider = QFrame()
         divider.setObjectName("TitleBarShellDivider")
-        divider.setFrameShape(QFrame.Shape.VLine)
+        divider.setFrameShape(QFrame.Shape.NoFrame)
         divider.setFixedWidth(1)
         divider.setFixedHeight(14)
+        divider.setStyleSheet("background-color: #555555; border: none;")
         divider.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         shell_tools = QWidget()
@@ -1056,6 +1070,10 @@ class SteempegTitleBar(QWidget):
         whats_new, help_button = (entry[0] for entry in self._release_help_icons)
         for button in (whats_new, self.btn_release_notices, help_button, self.btn_title_kofi, self.btn_title_dev):
             title_actions.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.workspace_actions = QHBoxLayout()
+        self.workspace_actions.setContentsMargins(0, 0, 0, 0)
+        self.workspace_actions.setSpacing(_TITLE_DIVIDER_GAP)
+        title_actions.addLayout(self.workspace_actions)
         app = QApplication.instance()
         native_scale = getattr(app, "native_interface_scale", None)
         scale_controller = native_scale or getattr(app, "timeline_interface_scale", None)
@@ -1072,16 +1090,14 @@ class SteempegTitleBar(QWidget):
             title_actions.addWidget(self._scale_badge, 0, Qt.AlignmentFlag.AlignVCenter)
             scale_controller.changed.connect(self._update_scale_badge)
             self._update_scale_badge(scale_controller.scale)
-        self.workspace_actions = QHBoxLayout()
-        self.workspace_actions.setSpacing(_TITLE_DIVIDER_GAP)
-        title_actions.addLayout(self.workspace_actions)
         root.addLayout(title_actions)
 
         traffic_divider = QFrame()
         traffic_divider.setObjectName("TitleBarShellDivider")
-        traffic_divider.setFrameShape(QFrame.Shape.VLine)
+        traffic_divider.setFrameShape(QFrame.Shape.NoFrame)
         traffic_divider.setFixedWidth(1)
         traffic_divider.setFixedHeight(14)
+        traffic_divider.setStyleSheet("background-color: #555555; border: none;")
         traffic_divider.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         # Left 6 matches glyph→stick air (Dev hitbox is 22 with a 16px icon).
         # Right needs more: the orange dot is a solid 13px widget with no inset.
@@ -1623,7 +1639,7 @@ def install_title_bar(main_window) -> SteempegTitleBar:
     content_wrap.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     content_wrap.setStyleSheet(f"QWidget#appContent {{ background-color: {tok.BG_SHELL}; }}")
     content_layout = QVBoxLayout(content_wrap)
-    content_layout.setContentsMargins(9, 11, 9, 9)
+    content_layout.setContentsMargins(9, 9, 9, 9)
     content_layout.setSpacing(0)
     content_layout.addWidget(main_window.main_splitter)
     shell_layout.addWidget(content_wrap, 1)
@@ -1631,7 +1647,7 @@ def install_title_bar(main_window) -> SteempegTitleBar:
     layout.addWidget(shell)
 
     main_window._custom_content_wrap = content_wrap
-    main_window._custom_content_margins = (9, 11, 9, 9)
+    main_window._custom_content_margins = (9, 9, 9, 9)
 
     title_bar.close_requested.connect(lambda: win32_window_command(main_window, "close"))
     title_bar.minimize_requested.connect(lambda: win32_window_command(main_window, "minimize"))
@@ -2685,7 +2701,7 @@ def collapse_content_insets(main_window) -> None:
 def restore_content_insets(main_window) -> None:
     """Restore the normal content wrapper padding after leaving immersive/fullscreen."""
     wrap = getattr(main_window, "_custom_content_wrap", None)
-    margins = getattr(main_window, "_custom_content_margins", (9, 11, 9, 9))
+    margins = getattr(main_window, "_custom_content_margins", (9, 9, 9, 9))
     if wrap is not None and wrap.layout() is not None:
         wrap.layout().setContentsMargins(*margins)
 
