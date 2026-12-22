@@ -1491,6 +1491,46 @@ class RenderMixin:
         except Exception as e:
             print(f"Failed to open folder: {e}")
 
+    def open_rendered_rerender_settings(self, file_path: str) -> bool:
+        """Create a queue job and open Render Settings for a finished video file."""
+        job = self._ensure_rendered_rerender_job(file_path)
+        if job is None:
+            return False
+        from steempeg.ui.desktop_render_settings import toggle_desktop_render_settings
+
+        toggle_desktop_render_settings(self, queue_job_id=job.id)
+        return True
+
+    def _ensure_rendered_rerender_job(self, file_path: str | None = None):
+        """Return the queued job for the active rendered video, creating it once."""
+        path = file_path or getattr(self, "_rendered_media_path", None)
+        if not path:
+            preview = getattr(self, "_preview_clip_path", None)
+            if preview and self._is_rendered_export_path(preview):
+                path = preview
+        if not path or not self._is_rendered_export_path(path):
+            return None
+        norm = os.path.normcase(os.path.normpath(path))
+        for queued in getattr(self.render_queue, "jobs", ()):
+            if os.path.normcase(os.path.normpath(queued.clip_path)) == norm:
+                return queued
+        from steempeg.ui.render_job_builder import build_render_job_from_file
+        from steempeg.ui.message_dialog import steempeg_warning
+
+        job = build_render_job_from_file(self, path)
+        if job is None:
+            steempeg_warning(
+                self.ui,
+                "Re-render",
+                "This file has no readable video stream and cannot be re-rendered.",
+            )
+            return None
+        self._close_desktop_queue_settings()
+        self.render_queue.add(job)
+        self._persist_render_queue()
+        self.refresh_render_queue_panel()
+        return job
+
     def open_rendered_file(self, file_path: str) -> None:
         """Open a rendered output with the system default app."""
         try:
@@ -1660,6 +1700,19 @@ class RenderMixin:
         ``In queue (N)`` only).
         """
         return self._dash_ready_queue_job()
+
+    def _desktop_render_settings_context_job(self):
+        """Queue job targeted by the dash Render Settings button, or None for preview clip."""
+        if not self._queue_is_active():
+            return None
+        if getattr(self, "_queue_library_preview_diversion", False):
+            return None
+        selected_id = getattr(self, "_selected_queue_job_id", None)
+        if selected_id and getattr(self, "render_queue", None):
+            selected = self.render_queue.get(selected_id)
+            if selected is not None:
+                return selected
+        return self._status_strip_context_job()
 
     def _apply_status_strip_summary(self, job) -> None:
         """Left dash line (icon + game • preset) for the status-strip job."""
@@ -2051,7 +2104,12 @@ class RenderMixin:
                     expected_sec, stream_sec, format_sec = clocks
                     measured_durations = (stream_sec, format_sec)
                 else:
-                    expected_sec = duration_from_source_clip(job.clip_path)
+                    if os.path.isfile(job.clip_path):
+                        from steempeg.core.rendered_media import probe_media_duration_sec
+
+                        expected_sec = probe_media_duration_sec(job.clip_path)
+                    else:
+                        expected_sec = duration_from_source_clip(job.clip_path)
             if not is_sane_media_duration(expected_sec):
                 expected_sec = None
 
@@ -2489,7 +2547,10 @@ class RenderMixin:
         open_dlg = getattr(self, "_desktop_render_settings_dlg", None)
         try:
             if open_dlg is not None:
-                job = self._status_strip_context_job()
+                job = (
+                    self._desktop_queue_settings_job()
+                    or self._desktop_render_settings_context_job()
+                )
                 target_id = job.id if job is not None else None
                 if open_dlg.queue_job_id != target_id:
                     open_dlg.close_and_return()
@@ -3419,7 +3480,9 @@ class RenderMixin:
         self._audio_probe_gen = getattr(self, "_audio_probe_gen", 0) + 1
         self._clip_size_label_gen = getattr(self, "_clip_size_label_gen", 0) + 1
         try:
-            if path and not self._is_rendered_export_path(path):
+            if path and self._is_rendered_export_path(path):
+                self._populate_quality_options_for_file(path, settings_only=True)
+            elif path:
                 self._populate_quality_options_for_clip(path, settings_only=True)
             else:
                 self.current_source_raw_paths = ""
@@ -3442,6 +3505,97 @@ class RenderMixin:
             )
         finally:
             self._bulk_settings_apply = previous_bulk
+
+    def _populate_quality_options_for_file(
+        self, file_path: str, *, preserve_ui_selection: bool = False, settings_only: bool = False
+    ) -> None:
+        """Fill Render Settings from a finished flat media file."""
+        from steempeg.ui.render_job_builder import probe_media_file_render_defaults
+
+        defaults = probe_media_file_render_defaults(file_path)
+        if not defaults:
+            if hasattr(self.ui, "source_label"):
+                self.ui.source_label.setText("Source: Unable to read media file")
+            return
+
+        current_quality = self.ui.combo_quality.currentText() if preserve_ui_selection else ""
+        current_fps = self.ui.combo_fps.currentText() if preserve_ui_selection else ""
+        current_bitrate = self.ui.combo_bitrate.currentText() if preserve_ui_selection else ""
+        height = int(defaults.get("height") or 0)
+        fps = int(defaults.get("fps") or 60)
+        bitrate_mbps = float(defaults.get("bitrate_mbps") or 0.0)
+        duration = float(defaults.get("duration") or 0.0)
+        audio_kbps = int(defaults.get("audio_bitrate_kbps") or 192)
+        total_seconds = max(0, int(duration))
+        hours, remainder = divmod(total_seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        duration_text = (
+            f"{hours}:{minutes:02d}:{seconds:02d}"
+            if hours else f"{minutes}:{seconds:02d}"
+        )
+        self.current_source_raw_paths = os.path.dirname(os.path.abspath(file_path))
+        self.current_orig_height = height or 1080
+        self.current_orig_fps = fps
+        self.current_orig_bitrate = bitrate_mbps
+        self.current_orig_audio_bitrate = audio_kbps
+        self._current_clip_has_audio = bool(defaults.get("has_audio"))
+
+        if hasattr(self.ui, "source_label"):
+            self.ui.source_label.setText(f"Source: {os.path.abspath(file_path)}")
+        if hasattr(self.ui, "orig_res_label"):
+            self.ui.orig_res_label.setText(
+                f"Original resolution: {height}p" if height else "Original resolution: Unknown"
+            )
+        if hasattr(self.ui, "label_duration"):
+            self.ui.label_duration.setText(f"Time: {duration_text}")
+        if hasattr(self.ui, "label_fps"):
+            self.ui.label_fps.setText(f"FPS: {fps}")
+        if hasattr(self.ui, "label_vbitrate"):
+            self.ui.label_vbitrate.setText(_source_vbitrate_label(bitrate_mbps))
+        if hasattr(self.ui, "label_abitrate"):
+            self.ui.label_abitrate.setText(
+                f"Audio Bitrate: {audio_kbps} kbps" if self._current_clip_has_audio else "Audio: None"
+            )
+        if hasattr(self.ui, "input_filename"):
+            self.ui.input_filename.setText(f"{os.path.splitext(os.path.basename(file_path))[0]}_rendered")
+
+        self._rebuild_audio_bitrate_combo()
+        self._rebuild_quality_preset_combo(
+            max_height=self.current_orig_height,
+            preserve_text=current_quality,
+        )
+        if hasattr(self.ui, "combo_fps"):
+            combo = self.ui.combo_fps
+            combo.blockSignals(True)
+            try:
+                combo.clear()
+                combo.addItem(f"{fps} FPS (Original)")
+                for target in (60, 30, 15):
+                    if target == fps:
+                        continue
+                    combo.addItem(f"{target} FPS")
+                    if target > fps:
+                        set_combo_item_enabled(
+                            combo, combo.count() - 1, False,
+                            tooltip=f"Source is {fps} FPS — cannot upscale to {target} FPS.",
+                        )
+                combo.insertSeparator(combo.count())
+                combo.addItem("⚙️ Custom FPS...")
+                if preserve_ui_selection and current_fps:
+                    index = find_enabled_combo_text(combo, current_fps)
+                    if index >= 0:
+                        combo.setCurrentIndex(index)
+                else:
+                    combo.setCurrentIndex(0)
+            finally:
+                combo.blockSignals(False)
+            self.update_bitrate_options()
+        if preserve_ui_selection and current_bitrate and hasattr(self.ui, "combo_bitrate"):
+            index = find_enabled_combo_text(self.ui.combo_bitrate, current_bitrate)
+            if index >= 0:
+                self.ui.combo_bitrate.setCurrentIndex(index)
+        self._sync_original_audio_controls()
+        self.refresh_output_format_availability()
 
     def _save_desktop_queue_settings(self) -> bool:
         from dataclasses import fields, replace
@@ -4513,7 +4667,7 @@ class RenderMixin:
             gen, clip_path, session, bool(preserve_ui_selection)
         )
         self._sync_start_render_enabled()
-        if self.ui.combo_quality.isVisible():
+        if self._is_render_settings_panel_visible():
             self._schedule_visible_render_settings_populate()
         # Already revealed / idle — flush on next tick; otherwise finish does it.
         if not getattr(self, "_awaiting_first_frame", False) and not getattr(
@@ -4605,13 +4759,23 @@ class RenderMixin:
 
         QTimer.singleShot(240, populate_if_current)
 
+    def _is_render_settings_panel_visible(self) -> bool:
+        tabs = getattr(self.ui, "settings_tabs", None)
+        if tabs is not None and tabs.isVisible():
+            return True
+        combo = getattr(self.ui, "combo_quality", None)
+        return bool(combo is not None and combo.isVisible())
+
     def _schedule_visible_render_settings_populate(self) -> None:
         if self._pending_render_settings() is None:
             return
         generation = self._clips_quality_gen
 
         def populate_if_visible():
-            if generation == self._clips_quality_gen and self.ui.combo_quality.isVisible():
+            if (
+                generation == self._clips_quality_gen
+                and self._is_render_settings_panel_visible()
+            ):
                 self._prepare_pending_render_settings()
 
         QTimer.singleShot(0, populate_if_visible)
@@ -6855,6 +7019,9 @@ class RenderMixin:
             # Clicking a queued card re-enters the scheme with this job.
             self._queue_scheme_deferred = False
             self._queue_resume_job_id = None
+        active_settings_job = self._desktop_queue_settings_job()
+        if active_settings_job is not None and active_settings_job.id != job_id:
+            self._close_desktop_queue_settings()
         self._queue_library_preview_diversion = False
         # Queue settings are loaded synchronously below. Discard deferred library work.
         self._clips_quality_gen = getattr(self, "_clips_quality_gen", 0) + 1
