@@ -319,7 +319,7 @@ class RenderQueue:
         q = cls()
         for item in data or []:
             job = job_from_dict(item)
-            if job and os.path.isdir(job.clip_path):
+            if job and (os.path.isdir(job.clip_path) or os.path.isfile(job.clip_path)):
                 q._jobs.append(job)
         q._reindex()
         return q
