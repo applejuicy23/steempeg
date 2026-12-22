@@ -904,7 +904,7 @@ class RenderQueuePanel(QWidget):
         outer.setSpacing(LIBRARY_TAB_TO_TOOLBAR_SPACING)
 
         tab_row = QHBoxLayout()
-        tab_row.setContentsMargins(0, 0, 0, 4)
+        tab_row.setContentsMargins(0, 2, 0, 4)
         tab_row.setSpacing(8)
 
         self._tab = LibraryTabWidget("🎬 Render Queue", "queue", closable=False)
