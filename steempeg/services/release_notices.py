@@ -24,6 +24,26 @@ def release_key(value: object) -> tuple[int, int, int, str] | None:
     return (major, minor, patch, suffix)
 
 
+def base_release_version(value: object) -> str:
+    """Return numeric version without leading 'v' or trailing hotfix letter suffix."""
+    if not isinstance(value, str):
+        return ""
+    match = _VERSION.fullmatch(value.strip())
+    if match is None:
+        return ""
+    return match.group(1)
+
+
+def release_lookup_keys(value: object) -> tuple[tuple[int, int, int, str], ...]:
+    """Return exact release key followed by its base release key for hotfix builds."""
+    exact = release_key(value)
+    if exact is None:
+        return ()
+    if exact[3]:
+        return (exact, (exact[0], exact[1], exact[2], ""))
+    return (exact,)
+
+
 @dataclass(frozen=True)
 class ReleaseNotice:
     id: str
