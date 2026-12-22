@@ -180,7 +180,7 @@ RIGHT_PANEL_SIDE_INSET = 12
 # Player column runs flush with the left tab row (top) and footer buttons (bottom) —
 # no extra deep inset on the center panel (v36 change).
 RIGHT_PANEL_BOTTOM_INSET = 0
-RIGHT_PANEL_PLAYER_TOP_INSET = 0
+RIGHT_PANEL_PLAYER_TOP_INSET = 2
 QUEUE_SPLITTER_GUTTER = 10
 # appContent layout margins (window_chrome) — ClipCards / About footer sit this
 # far from the window. Player + old Render Settings must match on the far edge.
