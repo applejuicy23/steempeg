@@ -30,8 +30,10 @@ from steempeg.render.gpu_decode import (
 from steempeg.render.multi_trim import (
     build_multi_trim_filter_complex,
     build_multi_trim_input_args,
+    normalize_sequence_ranges,
     normalize_trim_ranges,
     probe_media_streams,
+    separate_clip_output_path,
     slice_ranges_for_mpds,
     total_trim_duration_sec,
 )
@@ -126,6 +128,7 @@ class RenderThread(QThread):
         encode_speed="balanced",
         *,
         trim_ranges=None,
+        trim_export_mode="joined",
         rate_control=pro.RATE_BITRATE,
         quality_value=-1,
         two_pass=False,
@@ -158,7 +161,14 @@ class RenderThread(QThread):
         self.target_scale_h = target_scale_h 
         self.trim_start_sec = trim_start_sec
         self.trim_duration_sec = trim_duration_sec
-        self.trim_ranges = normalize_trim_ranges(trim_ranges)
+        self.trim_ranges = normalize_sequence_ranges(trim_ranges)
+        self.trim_export_mode = (
+            "separate"
+            if str(trim_export_mode or "").strip().lower() == "separate"
+            else "joined"
+        )
+        self.produced_output_files: list[str] = []
+        self.produced_output_durations: list[tuple[str, float]] = []
         self.mpd_paths = mpd_paths
         self.quality_text = quality_text
         self.output_file = output_file
@@ -580,6 +590,10 @@ class RenderThread(QThread):
             return
 
         try:
+            if self.trim_export_mode == "separate" and self._effective_original_trim_ranges():
+                self._run_separate_clips_export(self._effective_original_trim_ranges())
+                return
+
             original_ranges = self._effective_original_trim_ranges()
             if original_ranges and self._is_original_video_export():
                 self._run_original_trimmed_export(original_ranges)
@@ -802,6 +816,148 @@ class RenderThread(QThread):
             rate_args = f"-b:v {self.video_bitrate} "
         return scale_filter, f"-c:v {encoder} {rate_args}", False
 
+    def _run_separate_clips_export(self, ranges: list[tuple[float, float]]) -> None:
+        """Export each sequence step as its own standalone media file."""
+        from steempeg.render.original_cut import OriginalExportError
+        from steempeg.render.smart_renderer import export_original_trimmed
+
+        total = len(ranges)
+        self.produced_output_files = []
+        self.produced_output_durations = []
+        creation_flags = 0x08000000 if os.name == "nt" else 0
+        _, ext = os.path.splitext(self.output_file)
+        encoder = self.selected_encoder
+        device_args = ""
+        upload = ""
+        software_encoder = vaapi_software_encoder(encoder)
+        if software_encoder and not self.audio_only and not self._is_original_video_export():
+            device = vaapi_device(encoder, self.ffmpeg_exe)
+            if device:
+                device_args = f'-vaapi_device "{device}" '
+                upload = ",format=nv12,hwupload"
+            else:
+                encoder = software_encoder
+
+        is_original = self._is_original_video_export()
+        orig_ranges = self.trim_ranges
+        orig_output = self.output_file
+        try:
+            for step_idx, (seg_start, seg_end) in enumerate(ranges, start=1):
+                self._check_cancelled()
+                step_out = separate_clip_output_path(orig_output, step_idx, total)
+                step_dur = max(0.0, float(seg_end) - float(seg_start))
+                base_pct = (step_idx - 1) * 100.0 / total
+                self.progress_signal.emit(f"Clip {step_idx}/{total} ({base_pct:.1f}%)")
+                if is_original:
+                    def _step_progress(msg: str, idx: int = step_idx) -> None:
+                        m = re.search(r"([\d.]+)%", str(msg or ""))
+                        if m:
+                            local_pct = float(m.group(1))
+                            overall = ((idx - 1) + local_pct / 100.0) * 100.0 / total
+                            self.progress_signal.emit(f"Clip {idx}/{total} ({overall:.1f}%)")
+                        else:
+                            self.progress_signal.emit(f"Clip {idx}/{total} — {msg}")
+
+                    try:
+                        export_original_trimmed(
+                            self.mpd_paths,
+                            step_out,
+                            self.ffmpeg_exe,
+                            [(seg_start, seg_end)],
+                            repair_damage=bool(self.smart_renderer),
+                            deep_verify=bool(self.deep_verify),
+                            mute_audio=bool(self.mute_audio),
+                            audio_format=self.audio_format,
+                            audio_bitrate=self.audio_bitrate_kbps,
+                            preferred_encoder=self.selected_encoder,
+                            run=self._run_smart_command,
+                            progress=_step_progress,
+                            check_cancelled=self._check_cancelled,
+                        )
+                    except OriginalExportError:
+                        if os.path.exists(step_out):
+                            try:
+                                os.remove(step_out)
+                            except OSError:
+                                pass
+                        raise
+                else:
+                    temp_files: list[str] = []
+                    script_files: list[str] = []
+                    two_pass_logs: list[str] = []
+                    concat_file = None
+                    try:
+                        self.trim_ranges = [(seg_start, seg_end)]
+                        self.output_file = step_out
+                        self._run_multi_trim_export(
+                            encoder=encoder,
+                            device_args=device_args,
+                            upload=upload,
+                            ext=ext,
+                            creation_flags=creation_flags,
+                            temp_files=temp_files,
+                            script_files=script_files,
+                            two_pass_logs=two_pass_logs,
+                        )
+                        self._check_cancelled()
+                        if os.path.exists(step_out):
+                            os.remove(step_out)
+                        if len(temp_files) == 1:
+                            shutil.move(temp_files[0], step_out)
+                        else:
+                            concat_file = os.path.join(
+                                self.save_dir, f"temp_steempeg_sep_concat_{step_idx}.txt"
+                            )
+                            with open(concat_file, "w", encoding="utf-8") as handle:
+                                for tmp in temp_files:
+                                    safe_p = tmp.replace("\\", "/").replace("'", "'\\''")
+                                    handle.write(f"file '{safe_p}'\n")
+                            merge = self._start_ffmpeg(
+                                f'"{self.ffmpeg_exe}" -f concat -safe 0 -i "{concat_file}" '
+                                f'-c copy -y "{step_out}"',
+                                cwd=self.save_dir,
+                                creation_flags=creation_flags,
+                            )
+                            for _line in merge.stdout:
+                                pass
+                            self._wait_ffmpeg(merge)
+                            if self.is_cancelled:
+                                if os.path.exists(step_out):
+                                    os.remove(step_out)
+                                raise Exception("Render cancelled by user.")
+                            if merge.returncode != 0:
+                                raise RuntimeError(f"Merge failed for clip {step_idx}/{total}.")
+                    finally:
+                        if concat_file and os.path.exists(concat_file):
+                            try:
+                                os.remove(concat_file)
+                            except OSError:
+                                pass
+                        for tmp in temp_files:
+                            if os.path.exists(tmp):
+                                try:
+                                    os.remove(tmp)
+                                except OSError:
+                                    pass
+                        for script_file in script_files:
+                            if os.path.exists(script_file):
+                                try:
+                                    os.remove(script_file)
+                                except OSError:
+                                    pass
+                        for log_prefix in two_pass_logs:
+                            pro.remove_two_pass_logs(log_prefix)
+
+                self.produced_output_files.append(step_out)
+                self.produced_output_durations.append((step_out, step_dur))
+                done_pct = step_idx * 100.0 / total
+                self.progress_signal.emit(f"Clip {step_idx}/{total} ({done_pct:.1f}%)")
+        finally:
+            self.trim_ranges = orig_ranges
+            self.output_file = orig_output
+
+        self.finished_signal.emit(True, "", self.produced_output_files[0])
+
     def _run_multi_trim_export(
         self,
         *,
@@ -816,7 +972,9 @@ class RenderThread(QThread):
     ) -> None:
         """Render Multi-Trim selections via FFmpeg ``filter_complex_script`` per MPD part."""
         ffprobe = ffprobe_beside(self.ffmpeg_exe)
-        sliced = slice_ranges_for_mpds(self.mpd_paths, self.trim_ranges, ffprobe_exe=ffprobe)
+        sliced = slice_ranges_for_mpds(
+            self.mpd_paths, self.trim_ranges, ffprobe_exe=ffprobe, preserve_order=True
+        )
         if not sliced:
             raise RuntimeError("No valid Multi-Trim ranges overlap the source recording.")
 
@@ -850,7 +1008,12 @@ class RenderThread(QThread):
             v_extra += pro.tune_args(encoder, self.tune) + pro.keyint_args(self.keyint_frames)
             pix_args = pro.ten_bit_args(encoder) if self.ten_bit else ""
             inputs_str = " ".join(
-                build_multi_trim_input_args(mpd_path, part_ranges, input_fix="-fflags +igndts ")
+                build_multi_trim_input_args(
+                    mpd_path,
+                    part_ranges,
+                    input_fix="-fflags +igndts ",
+                    preserve_order=True,
+                )
             )
 
             pre_cmds: list[str] = []
@@ -859,6 +1022,7 @@ class RenderThread(QThread):
                     part_ranges,
                     has_audio=True,
                     audio_only=True,
+                    preserve_order=True,
                 )
                 fc_script = os.path.join(self.save_dir, f"temp_steempeg_fc_{idx}.txt")
                 with open(fc_script, "w", encoding="utf-8") as handle:
@@ -880,6 +1044,7 @@ class RenderThread(QThread):
                     has_audio=include_audio,
                     audio_only=False,
                     video_post_filter=scale_filter,
+                    preserve_order=True,
                 )
                 fc_script = os.path.join(self.save_dir, f"temp_steempeg_fc_{idx}.txt")
                 with open(fc_script, "w", encoding="utf-8") as handle:
@@ -898,6 +1063,7 @@ class RenderThread(QThread):
                             has_audio=False,
                             audio_only=False,
                             video_post_filter=scale_filter,
+                            preserve_order=True,
                         )
                         fc_p1 = os.path.join(self.save_dir, f"temp_steempeg_fc_{idx}_p1.txt")
                         with open(fc_p1, "w", encoding="utf-8") as handle:
