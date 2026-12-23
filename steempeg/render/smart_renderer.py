@@ -19,6 +19,7 @@ from steempeg.render.gpu_decode import ffprobe_beside
 from steempeg.render.multi_trim import (
     build_short_segment_codec_args,
     compute_quantized_audio_ranges,
+    normalize_sequence_ranges,
     normalize_trim_ranges,
     probe_video_packets,
     slice_ranges_for_mpds,
@@ -848,7 +849,7 @@ def export_original_trimmed(
         if output_path == resolved_src or same_target:
             raise OriginalExportError("Original export output path refers to the source file.")
 
-    norm_ranges = normalize_trim_ranges(ranges)
+    norm_ranges = normalize_sequence_ranges(ranges)
     if not norm_ranges:
         raise OriginalExportError("Original trimmed export requires at least one valid trim range.")
 
@@ -856,13 +857,24 @@ def export_original_trimmed(
     ffprobe = _resolve_executable(ffprobe_beside(ffmpeg))
     ff = [ffmpeg, "-nostdin", "-v", "error", "-y"]
 
-    sliced = slice_ranges_for_mpds([str(s) for s in sources], norm_ranges, ffprobe_exe=ffprobe)
+    sliced = slice_ranges_for_mpds(
+        [str(s) for s in sources], norm_ranges, ffprobe_exe=ffprobe, preserve_order=True
+    )
     if not sliced:
         raise OriginalExportError("No valid trim ranges overlap the source recording.")
 
     with TemporaryDirectory(prefix="steempeg-original-trim-", dir=output_path.parent) as directory:
         work = Path(directory)
         staged_sources: list[dict] = []
+        staged_by_src: dict[str, int] = {}
+        bounds_by_src: dict[str, tuple[float, float]] = {}
+        for raw_src, local_ranges in sliced:
+            lo = min(float(ls) for ls, _ in local_ranges)
+            hi = max(float(le) for _, le in local_ranges)
+            prev_b = bounds_by_src.get(raw_src)
+            bounds_by_src[raw_src] = (
+                (min(prev_b[0], lo), max(prev_b[1], hi)) if prev_b is not None else (lo, hi)
+            )
         seg_jobs: list[dict] = []
         global_idx = 0
         smooth = _SmoothProgress(progress)
@@ -873,6 +885,26 @@ def export_original_trimmed(
 
         for src_idx, (raw_src, local_ranges) in enumerate(sliced):
             check_cancelled()
+            if raw_src in staged_by_src:
+                cached_idx = staged_by_src[raw_src]
+                v_off = staged_sources[cached_idx]["video_offset"]
+                for ls, le in local_ranges:
+                    s_abs = v_off + Fraction(str(ls))
+                    e_abs = v_off + Fraction(str(le))
+                    if s_abs < 0 or e_abs <= s_abs:
+                        raise OriginalExportError("Cannot cut a negative or empty timestamp range.")
+                    seg_jobs.append(
+                        {
+                            "global_idx": global_idx,
+                            "src_idx": cached_idx,
+                            "local_range": (float(ls), float(le)),
+                            "abs_start": s_abs,
+                            "abs_end": e_abs,
+                        }
+                    )
+                    global_idx += 1
+                continue
+
             src_path = Path(raw_src).resolve(strict=True)
             staged = src_path
             base_offset: Fraction | None = None
@@ -889,8 +921,7 @@ def export_original_trimmed(
                 # with Smart Renderer off. Seeking before setts can put cuts
                 # in a phantom gap. This step only copies packets.
                 jump = initial_decode_timeline_jump(str(src_path.parent))
-                min_s = min(float(ls) for ls, _ in local_ranges)
-                max_e = max(float(le) for _, le in local_ranges)
+                min_s, max_e = bounds_by_src[raw_src]
                 win_lo = max(0.0, min_s - 10.0)
                 win_hi = max_e + 8.0
                 maps = ["-map", "0:v:0"] + ([] if mute_audio else ["-map", "0:a?"])
@@ -985,6 +1016,8 @@ def export_original_trimmed(
             audio_source_offset = video_offset - fmt_start
             audio_max_end = float(staged_dur)
             common_tag = "hev1" if codec == "hevc" else "avc1"
+            staged_sources_idx = len(staged_sources)
+            staged_by_src[raw_src] = staged_sources_idx
             staged_sources.append(
                 {
                     "staged": staged,
@@ -1009,7 +1042,7 @@ def export_original_trimmed(
                 seg_jobs.append(
                     {
                         "global_idx": global_idx,
-                        "src_idx": src_idx,
+                        "src_idx": staged_sources_idx,
                         "local_range": (float(ls), float(le)),
                         "abs_start": s_abs,
                         "abs_end": e_abs,
