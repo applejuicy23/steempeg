@@ -64,6 +64,7 @@ class RenderJobSettings:
     is_trim_mode: bool = False
     trim_ranges: List[Dict[str, Any]] = field(default_factory=list)
     trim_sequence: List[str] = field(default_factory=list)
+    trim_export_mode: str = "joined"
     custom_target_bitrate: int = 1500
     custom_target_height: int = -1
     # 0 means an older job that only stored kbps. A positive value is the
@@ -140,6 +141,7 @@ class ResolvedRenderParams:
     trim_start_sec: float
     trim_duration_sec: float
     trim_ranges: List[tuple[float, float]] = field(default_factory=list)
+    trim_export_mode: str = "joined"
     container_format: str = "MP4"
     encode_speed: str = "balanced"
     rate_control: str = "bitrate"
@@ -348,6 +350,8 @@ def settings_from_dict(data: Dict[str, Any]) -> RenderJobSettings:
         fields["trim_sequence"] = [str(item) for item in raw_seq if isinstance(item, str) and item]
     else:
         fields["trim_sequence"] = []
+    raw_mode = str(fields.get("trim_export_mode") or "joined").strip().lower()
+    fields["trim_export_mode"] = "separate" if raw_mode == "separate" else "joined"
     return RenderJobSettings(**fields)
 
 
