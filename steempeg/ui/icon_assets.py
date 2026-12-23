@@ -1395,3 +1395,74 @@ def health_issue_wrench_pixmap(
     col = QColor(color)
     color_hex = col.name(QColor.NameFormat.HexArgb) if col.isValid() else "#ffffffff"
     return QPixmap(_cached_wrench_pixmap(int(size), color_hex, _resolve_health_dpr(dpr)))
+
+
+# Re-export pure-Python resolver for UI callers.
+from steempeg.render.queue_display import encoder_vendor_logo_key  # noqa: E402,F401
+
+_VENDOR_PLACEHOLDERS: dict[str, tuple[str, str, str, str]] = {
+    "nvidialogo": ("#1c3518", "#76b900", "#a6e22e", "NV"),
+    "amdlogo": ("#3a181c", "#e03131", "#ff8787", "AMD"),
+    "intellogo": ("#152c45", "#1c7ed6", "#74c0fc", "IN"),
+    "cpulogo": ("#2a2a2a", "#868e96", "#dee2e6", "CPU"),
+    "vaapilogo": ("#163336", "#20c997", "#63e6be", "VA"),
+}
+
+
+@lru_cache(maxsize=64)
+def _cached_vendor_placeholder_pixmap(vendor_key: str, size: int, eff_dpr: float) -> QPixmap:
+    bg_hex, border_hex, fg_hex, text = _VENDOR_PLACEHOLDERS.get(
+        vendor_key, ("#2a2a2a", "#868e96", "#dee2e6", "HW")
+    )
+    h = max(12, int(size))
+    w = max(h, int(round(h * (1.75 if len(text) >= 3 else 1.45))))
+    px_w = max(1, int(round(w * eff_dpr)))
+    px_h = max(1, int(round(h * eff_dpr)))
+    image = QImage(px_w, px_h, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+    painter.scale(eff_dpr, eff_dpr)
+    rect = QRectF(0.5, 0.5, float(w) - 1.0, float(h) - 1.0)
+    radius = min(4.0, (float(h) - 1.0) / 2.0)
+    painter.setBrush(QColor(bg_hex))
+    painter.setPen(QPen(QColor(border_hex), 1.0))
+    painter.drawRoundedRect(rect, radius, radius)
+    font = QFont()
+    font.setFamilies(list(tok.FONT_FAMILIES))
+    font.setPixelSize(max(7, int(round(h * 0.48))))
+    font.setWeight(QFont.Weight.Bold)
+    painter.setFont(font)
+    painter.setPen(QColor(fg_hex))
+    fm = QFontMetricsF(font)
+    tb = fm.tightBoundingRect(text)
+    tx = rect.center().x() - tb.center().x()
+    ty = rect.center().y() - (tb.top() + tb.bottom()) / 2.0
+    painter.drawText(QPointF(tx, ty), text)
+    painter.end()
+    pix = QPixmap.fromImage(image)
+    pix.setDevicePixelRatio(eff_dpr)
+    return pix
+
+
+def encoder_vendor_pixmap(
+    vendor_key: str | None,
+    size: int = 16,
+    *,
+    dpr: float | None = None,
+) -> QPixmap:
+    """Load real ``<vendor_key>.svg/.png`` asset if present, else a HiDPI placeholder pill."""
+    import os
+
+    key = (vendor_key or "").strip().lower()
+    if not key:
+        return QPixmap()
+    for ext in (".svg", ".png"):
+        filename = f"{key}{ext}"
+        path = get_resource_path(filename)
+        if path and os.path.isfile(path):
+            pix = load_pixmap(filename, size, dpr=dpr)
+            if not pix.isNull():
+                return pix
+    return QPixmap(_cached_vendor_placeholder_pixmap(key, int(size), _resolve_health_dpr(dpr)))
