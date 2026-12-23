@@ -155,7 +155,12 @@ from steempeg.render.queue import (
     save_queue_to_file,
 )
 from steempeg.core.trim_model import snapshot_from_settings
-from steempeg.render.queue_display import format_dash_job_summary
+from steempeg.render.queue_display import (
+    dash_job_summary_parts,
+    encoder_vendor_logo_key,
+    format_dash_job_summary,
+    format_direct_quality_fps,
+)
 from steempeg.render.queue_history import (
     _utc_now_iso,
     append_batch,
@@ -1714,14 +1719,42 @@ class RenderMixin:
                 return selected
         return self._status_strip_context_job()
 
+    def _apply_bottom_summary(
+        self,
+        prefix: str,
+        vendor_key: str | None,
+        suffix: str,
+        *,
+        full_text: str | None = None,
+    ) -> None:
+        """Render the dashboard summary line with an optional encoder vendor logo."""
+        self._bottom_summary_parts = (prefix, vendor_key, suffix, full_text)
+        label = getattr(self, "bottom_text_label", None)
+        if label is None:
+            return
+        plain = full_text if full_text is not None else f"{prefix}{suffix}"
+        if vendor_key and hasattr(label, "set_rich_summary"):
+            from steempeg.ui.icon_assets import encoder_vendor_pixmap
+
+            px_size = label.font().pixelSize()
+            if px_size <= 0:
+                px_size = max(12, label.fontMetrics().height())
+            icon_px = max(14, int(round(px_size * 1.15)))
+            pix = encoder_vendor_pixmap(vendor_key, icon_px)
+            if not pix.isNull():
+                label.set_rich_summary(prefix, pix, suffix, full_text=plain)
+                return
+        label.setText(plain)
+
     def _apply_status_strip_summary(self, job) -> None:
-        """Left dash line (icon + game • preset) for the status-strip job."""
+        """Left dash line (icon + game >> preset) for the status-strip job."""
         if job is None or not hasattr(self, "bottom_text_label"):
             return
         game_name = (getattr(job, "game_name", "") or "").strip() or "Steam Clip"
-        self.bottom_text_label.setText(
-            format_dash_job_summary(game_name, getattr(job, "settings", None))
+        prefix, vendor_key, suffix, full_text = dash_job_summary_parts(
+            game_name, getattr(job, "settings", None)
         )
+        self._apply_bottom_summary(prefix, vendor_key, suffix, full_text=full_text)
 
         cache_dir = getattr(self, "cache_dir", "") or ""
         target_icon = resolve_job_game_icon_path(cache_dir, job)
@@ -2071,7 +2104,13 @@ class RenderMixin:
         except OSError as exc:
             logging.warning("Could not save render history: %s", exc)
 
-    def _save_render_companion_meta(self, job, output_file: str) -> None:
+    def _save_render_companion_meta(
+        self,
+        job,
+        output_file: str,
+        *,
+        expected_duration_override: float | None = None,
+    ) -> None:
         if not output_file or not job:
             return
         try:
@@ -2093,7 +2132,9 @@ class RenderMixin:
             measured_durations = None
             s = job.settings
             trim_snap = snapshot_from_settings(s)
-            if trim_snap.is_trim_mode and trim_snap.total_duration_ms > 0:
+            if expected_duration_override is not None and expected_duration_override > 0:
+                expected_sec = float(expected_duration_override)
+            elif trim_snap.is_trim_mode and trim_snap.total_duration_ms > 0:
                 expected_sec = trim_snap.total_duration_ms / 1000.0
             elif not trim_snap.is_trim_mode:
                 # Full-clip job: source length is a fair abort/mismatch check.
@@ -5467,29 +5508,56 @@ class RenderMixin:
         if place_icon == unknown_icon_path or not os.path.exists(place_icon):
             place_icon = logo_path if os.path.exists(logo_path) else unknown_icon_path
 
+        is_direct_setup = (
+            is_direct_copy_text(quality) and "Target File Size" not in quality
+        )
+        vendor_key: str | None = None
+        summary_prefix = ""
+        summary_suffix = ""
         if strip_job is not None:
             text_part = format_dash_job_summary(
                 game_name, getattr(strip_job, "settings", None)
             )
         elif audio_only:
-            text_part = f"{game_name}  •  AUDIO ONLY: {audio_format} {audio_bitrate_clean}"
-        elif mute_audio:
             text_part = (
-                f"{game_name}  •  {q_word}, {fps_display}  •  "
-                f"{video_bitrate_display}  •  {codec} (Muted)"
+                f"{game_name}  >>  AUDIO ONLY: {audio_format} {audio_bitrate_clean}"
+            )
+        elif is_direct_setup:
+            direct_head = format_direct_quality_fps(
+                quality,
+                fps_display,
+                source_height=int(getattr(self, "current_orig_height", 0) or 0),
+            )
+            codec_tail = f"{codec} (Muted)" if mute_audio else codec
+            text_part = (
+                f"{game_name}  >>  {direct_head}  •  "
+                f"{video_bitrate_display}  •  {codec_tail}"
             )
         else:
-            text_part = (
-                f"{game_name}  •  {q_word}, {fps_display}  •  "
-                f"{video_bitrate_display}  •  {codec}"
+            enc_data = (
+                self.ui.combo_encoder.currentData(Qt.UserRole)
+                if hasattr(self.ui, "combo_encoder")
+                else ""
             )
+            vendor_key = encoder_vendor_logo_key(str(enc_data or ""), encoder)
+            summary_suffix = f"{codec} (Muted)" if mute_audio else codec
+            summary_prefix = (
+                f"{game_name}  >>  {q_word}, {fps_display}  •  "
+                f"{video_bitrate_display}  •  "
+            )
+            text_part = f"{summary_prefix}{summary_suffix}"
 
         # GIVE ORDER TO OUR NEW CSS WIDGETS
         if hasattr(self, 'bottom_text_label'):
             if strip_job is not None:
                 self._apply_status_strip_summary(strip_job)
             else:
-                self.bottom_text_label.setText(text_part)
+                self._apply_bottom_summary(
+                    summary_prefix if vendor_key else text_part,
+                    vendor_key,
+                    summary_suffix if vendor_key else "",
+                    full_text=text_part,
+                )
                 from steempeg.ui.icon_shape import (
                     ICON_SHAPE_CIRCLE,
                     shaped_game_icon_pixmap,
@@ -8601,6 +8669,7 @@ class RenderMixin:
                 params.trim_duration_sec,
                 params.encode_speed,
                 trim_ranges=params.trim_ranges,
+                trim_export_mode=params.trim_export_mode,
                 rate_control=params.rate_control,
                 quality_value=params.quality_value,
                 two_pass=params.two_pass,
@@ -9132,9 +9201,18 @@ class RenderMixin:
             if success:
                 logging.info("=== BATCH RENDER SUCCESS === %s", output_file)
                 if active_job and output_file:
-                    self._save_render_companion_meta(active_job, output_file)
-                    if hasattr(self, "register_new_rendered_output"):
-                        self.register_new_rendered_output(output_file)
+                    produced = list(getattr(thread, "produced_output_durations", None) or [])
+                    if len(produced) > 1:
+                        for out_p, out_dur in produced:
+                            self._save_render_companion_meta(
+                                active_job, out_p, expected_duration_override=out_dur
+                            )
+                            if hasattr(self, "register_new_rendered_output"):
+                                self.register_new_rendered_output(out_p)
+                    else:
+                        self._save_render_companion_meta(active_job, output_file)
+                        if hasattr(self, "register_new_rendered_output"):
+                            self.register_new_rendered_output(output_file)
                 self.process_next_in_queue()
                 return
             if "cancelled by user" in (error_msg or "").lower():
@@ -9172,9 +9250,18 @@ class RenderMixin:
         if success:
             logging.info("=== RENDER SUCCESS ===")
             if output_file and active_job:
-                self._save_render_companion_meta(active_job, output_file)
-                if hasattr(self, "register_new_rendered_output"):
-                    self.register_new_rendered_output(output_file)
+                produced = list(getattr(thread, "produced_output_durations", None) or [])
+                if len(produced) > 1:
+                    for out_p, out_dur in produced:
+                        self._save_render_companion_meta(
+                            active_job, out_p, expected_duration_override=out_dur
+                        )
+                        if hasattr(self, "register_new_rendered_output"):
+                            self.register_new_rendered_output(out_p)
+                else:
+                    self._save_render_companion_meta(active_job, output_file)
+                    if hasattr(self, "register_new_rendered_output"):
+                        self.register_new_rendered_output(output_file)
 
             self.update_status_indicator("Success!", "success")
 
@@ -9216,6 +9303,9 @@ class RenderMixin:
             )
             self.update_playback_badge()
             self._show_steempeg_render_error_dialog(error_msg or "")
+            if not getattr(self, "_queue_batch_active", False):
+                self._error_plaque_clip_path = None
+                self.update_playback_badge()
             self.update_status_indicator("Ready", "ready")
 
         self.update_final_setup()
