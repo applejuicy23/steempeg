@@ -1830,6 +1830,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                     unknown_pix = shaped_game_icon_pixmap(QPixmap(unknown), 24, ICON_SHAPE_CIRCLE)
                     self.bottom_icon_label.setStyleSheet("background: transparent; border: none;")
                     apply_square_icon(self.bottom_icon_label, unknown_pix, 24)
+                    self._bottom_summary_parts = None
                     self.bottom_text_label.setText("Select a clip to continue...")
 
                     if hasattr(self, 'custom_icon_label') and hasattr(self, 'custom_text_label'):
@@ -6670,6 +6671,12 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 bottom_text.setMaximumHeight(px(dense.dash_font + 6))
             else:
                 bottom_text.setMaximumHeight(16777215)
+            parts = getattr(self, "_bottom_summary_parts", None)
+            if parts and hasattr(self, "_apply_bottom_summary"):
+                p_prefix, p_vendor, p_suffix, p_full = parts
+                self._apply_bottom_summary(
+                    p_prefix, p_vendor, p_suffix, full_text=p_full
+                )
         # Preserve Ready/Rendering colour — density used to wipe it to default white.
         status_color = getattr(self, "_status_indicator_color", None)
         if not status_color:
