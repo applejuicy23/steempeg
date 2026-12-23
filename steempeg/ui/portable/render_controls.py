@@ -328,7 +328,7 @@ class PortableRenderControlStrip(QFrame):
             if bottom_text is not None:
                 raw = (bottom_text.text() or "").strip()
                 if raw and not raw.lower().startswith("select a clip"):
-                    name = raw.split("  •  ")[0].strip() or raw
+                    name = raw.split("  >>  ")[0].split("  •  ")[0].strip() or raw
 
         if not name:
             custom_text = getattr(app, "custom_text_label", None)
