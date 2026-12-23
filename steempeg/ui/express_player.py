@@ -949,6 +949,7 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         from steempeg.core.steam_screenshots import (
             find_steam_screenshot_files,
             resolve_steam_id_for_clip,
+            steam_root_from_clip_path,
             timeline_json_start_utc,
         )
 
@@ -965,9 +966,16 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         raw_time_ms = marker.get("raw_time_ms")
         if raw_time_ms is None:
             raw_time_ms = marker_ms + float(getattr(canvas, "current_offset_ms", 0) or 0)
+        json_path = getattr(canvas, "current_json_path", None)
         json_start = getattr(canvas, "current_json_start_utc", None)
         if json_start is None:
-            json_start = timeline_json_start_utc(getattr(canvas, "current_json_path", None))
+            json_start = timeline_json_start_utc(json_path)
+        timeline_id = (
+            os.path.splitext(os.path.basename(json_path))[0]
+            if json_path
+            else None
+        )
+        steam_path = steam_root_from_clip_path(clip_path)
         files = find_steam_screenshot_files(
             steam_id=steam_id,
             app_id=str(app_id),
@@ -975,6 +983,8 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
             raw_time_ms=float(raw_time_ms),
             clip_path=clip_path,
             marker_time_ms=marker_ms,
+            steam_path=steam_path,
+            timeline_id=timeline_id,
         )
         if not files:
             return None
