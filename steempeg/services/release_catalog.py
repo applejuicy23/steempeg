@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
+import stat
 import sys
 import time
 from dataclasses import dataclass, replace
@@ -25,7 +27,7 @@ RECOMMENDED_INSTALL_VERSION = 16.0
 BLOCKED_INSTALL_VERSIONS: frozenset[float] = frozenset({12.0})
 
 _VERSION_RE = re.compile(r"v?(\d+(?:\.\d+)*)", re.IGNORECASE)
-_BACKUP_DIR_RE = re.compile(r"^old_version_v[\d.]+$", re.IGNORECASE)
+_BACKUP_DIR_RE = re.compile(r"^old_version_v([\d.]+([a-z])?)$", re.IGNORECASE)
 _TEST_RELEASE_RE = re.compile(r"\btest\b", re.IGNORECASE)
 
 REFACTOR_THRESHOLDS: tuple[tuple[float, str], ...] = (
@@ -1447,29 +1449,83 @@ def save_releases_cache(releases: list[ReleaseEntry]) -> None:
         logging.exception("RELEASE_CATALOG: failed writing cache")
 
 
+def _backup_size_bytes(path: str) -> int:
+    """Return total byte size of regular files inside *path*, ignoring errors."""
+    total = 0
+    for root, _dirs, files in os.walk(path, followlinks=False):
+        for name in files:
+            full = os.path.join(root, name)
+            try:
+                if not os.path.islink(full):
+                    total += os.path.getsize(full)
+            except OSError:
+                continue
+    return total
+
+
+def backup_folder_size_bytes(path: str) -> int:
+    """Public helper returning byte size of a local backup folder."""
+    if not path or not os.path.isdir(path):
+        return 0
+    return _backup_size_bytes(path)
+
+
+def _remove_readonly_retry(func, path, _exc_info) -> None:
+    """Clear read-only attributes (common on Windows) and retry removal."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def delete_local_backup(backup: LocalBackup, install_root: str) -> tuple[bool, str]:
+    """Safely delete an ``old_version_v*`` folder directly inside *install_root*."""
+    if backup is None or not backup.path:
+        return False, "No backup selected."
+    if not install_root or not os.path.isdir(install_root):
+        return False, "Install folder not found."
+    if os.path.islink(backup.path):
+        return False, "Refusing to delete a symbolic link backup."
+    if not os.path.isdir(backup.path):
+        return False, f"Backup folder not found:\n{backup.folder_name}"
+
+    base_name = os.path.basename(os.path.normpath(backup.path))
+    if not _BACKUP_DIR_RE.match(base_name):
+        return False, f"Refusing to delete non-backup folder:\n{base_name}"
+
+    real_root = os.path.normcase(os.path.realpath(install_root))
+    real_backup = os.path.normcase(os.path.realpath(backup.path))
+    if os.path.dirname(real_backup) != real_root:
+        return False, "Backup folder is outside the Steempeg install directory."
+
+    try:
+        shutil.rmtree(backup.path, onerror=_remove_readonly_retry)
+    except OSError as exc:
+        logging.exception("RELEASE_CATALOG: failed deleting backup %s", backup.path)
+        return False, f"Could not delete {backup.folder_name}:\n{exc}"
+    return True, ""
+
+
 def find_local_backups(exe_dir: str) -> list[LocalBackup]:
-    backups: list[LocalBackup] = []
+    backups: list[tuple[tuple[tuple[int, int, int], str], LocalBackup]] = []
     if not exe_dir or not os.path.isdir(exe_dir):
-        return backups
+        return []
 
     for name in os.listdir(exe_dir):
         path = os.path.join(exe_dir, name)
-        if not os.path.isdir(path) or not _BACKUP_DIR_RE.match(name):
+        match = _BACKUP_DIR_RE.match(name)
+        if not os.path.isdir(path) or not match:
             continue
         version = parse_version(name)
         if not version:
             continue
-        backups.append(
-            LocalBackup(
-                folder_name=name,
-                path=path,
-                version_str=format_version(version),
-                version_float=version_to_float(version),
-            )
+        suffix = (match.group(2) or "").lower()
+        version_str = f"{format_version(version)}{suffix}"
+        item = LocalBackup(
+            folder_name=name,
+            path=path,
+            version_str=version_str,
+            version_float=version_to_float(version),
         )
+        backups.append(((version_key(version), suffix), item))
 
-    backups.sort(
-        key=lambda item: version_key(parse_version(item.version_str) or ()),
-        reverse=True,
-    )
-    return backups
+    backups.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _key, item in backups]
