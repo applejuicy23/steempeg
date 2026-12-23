@@ -25,6 +25,20 @@ def preset_uses_pro(settings: RenderJobSettings) -> bool:
                 or settings.pro_keyint_sec > 0)
 
 
+def _strip_pro_sequence_fields(settings: RenderJobSettings) -> dict[str, object]:
+    """Return overrides stripping PRO Sequence Rendering fields without mutating *settings*."""
+    from steempeg.core.trim_model import EXPORT_MODE_JOINED, snapshot_from_settings
+
+    overrides: dict[str, object] = {}
+    if getattr(settings, "is_trim_mode", False):
+        snap = snapshot_from_settings(settings)
+        if snap.has_custom_sequence:
+            overrides["trim_sequence"] = []
+        if snap.is_separate_export:
+            overrides["trim_export_mode"] = EXPORT_MODE_JOINED
+    return overrides
+
+
 def preset_settings_for_plan(app, settings: RenderJobSettings, name: str) -> RenderJobSettings:
     """Warn once if requested, then use a copy with ordinary encoding defaults.
 
@@ -48,4 +62,6 @@ def preset_settings_for_plan(app, settings: RenderJobSettings, name: str) -> Ren
                     app.save_user_settings(KEY_SKIP_PRO_PRESET_WARNING, True)
                 except Exception:
                     logging.exception("Could not save the PRO preset warning preference")
-    return replace(settings, **_PRO_DEFAULTS)
+    overrides: dict[str, object] = dict(_PRO_DEFAULTS)
+    overrides.update(_strip_pro_sequence_fields(settings))
+    return replace(settings, **overrides)
