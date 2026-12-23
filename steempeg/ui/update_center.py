@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from steempeg.ui.widgets import FlowLayout
 
-from steempeg.infra.paths import get_resource_path
+from steempeg.infra.paths import get_install_root, get_resource_path
 from steempeg.ui.pro_appearance import themed_asset_path
 from steempeg.ui.icon_assets import (
     info_icon,
@@ -41,7 +41,9 @@ from steempeg.services.release_catalog import (
     RateLimitInfo,
     RECOMMENDED_INSTALL_VERSION,
     ReleaseEntry,
+    backup_folder_size_bytes,
     default_selected_release,
+    delete_local_backup,
     fetch_releases,
     group_releases_by_major,
     info_tooltip_text,
@@ -58,6 +60,7 @@ from steempeg.services.release_catalog import (
 )
 
 from steempeg.ui import design_tokens as tok
+from steempeg.ui import ui_theme as ut
 from steempeg.ui.widgets.dialog_chrome import SteempegDialog
 from steempeg.ui.widgets.combo_chrome import settings_panel_stylesheet
 from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
@@ -847,6 +850,7 @@ class UpdateCenterDialog(SteempegDialog):
         settings_host=None,
         keep_prefs: dict[str, bool] | None = None,
         defer_fetch: bool = False,
+        install_root: str | None = None,
     ):
         super().__init__("Update Center", parent, bar_color=bar_color, bg_color=bg_color)
 
@@ -860,7 +864,8 @@ class UpdateCenterDialog(SteempegDialog):
         self.setMaximumHeight(rh)
         self.resize(rw, rh)
         self._releases: list[ReleaseEntry] = []
-        self._local_backups = local_backups
+        self._local_backups = list(local_backups)
+        self._install_root = install_root
         self._settings_host = settings_host
         self._fetch_thread: _ReleaseFetchThread | None = None
         self._closed = False
@@ -967,61 +972,34 @@ class UpdateCenterDialog(SteempegDialog):
         backup_title.setStyleSheet(tok.STYLE_PANEL_HEADING)
         backup_lay.addWidget(backup_title)
 
-        if local_backups:
-            if len(local_backups) > 1:
-                self._backup_combo = QComboBox()
-                for backup in local_backups:
-                    self._backup_combo.addItem(
-                        f"v{backup.version_str} ({backup.folder_name})",
-                        backup,
-                    )
-                self._backup_combo.setStyleSheet(
-                    settings_panel_stylesheet(
-                        """
-                QComboBox {
-                    border-radius: 6px;
-                    padding: 4px 8px;
-                    font-size: 11px;
-                    font-weight: bold;
-                    min-height: 0px;
-                }
-                QComboBox::drop-down {
-                    width: 22px;
-                    border-top-right-radius: 5px;
-                    border-bottom-right-radius: 5px;
-                }
-                QComboBox QAbstractItemView::item {
-                    min-height: 22px;
-                    padding: 4px 8px;
-                }
-            """
-                    )
-                )
-                self._backup_combo.currentIndexChanged.connect(self._refresh_restore_button)
-                backup_lay.addWidget(self._backup_combo)
-                self._backup_version_label = None
-            else:
-                self._backup_combo = None
-                self._backup_version_label = QLabel(f"v{local_backups[0].version_str}")
-                self._backup_version_label.setStyleSheet(
-                    f"color: {tok.TEXT_PRIMARY}; font-size: 12px; font-weight: 600; "
-                    "background: transparent;"
-                )
-                backup_lay.addWidget(self._backup_version_label)
-        else:
-            self._backup_combo = None
-            self._backup_version_label = QLabel("No local backup")
-            self._backup_version_label.setStyleSheet(
-                f"color: {tok.TEXT_MUTED}; font-size: 11px; background: transparent;"
-            )
-            backup_lay.addWidget(self._backup_version_label)
+        self._backup_selector_layout = QVBoxLayout()
+        self._backup_selector_layout.setContentsMargins(0, 0, 0, 0)
+        self._backup_selector_layout.setSpacing(0)
+        backup_lay.addLayout(self._backup_selector_layout)
+        self._backup_combo: QComboBox | None = None
+        self._backup_version_label: QLabel | None = None
+        self._rebuild_backup_controls()
+
+        backup_btns = QHBoxLayout()
+        backup_btns.setContentsMargins(0, 0, 0, 0)
+        backup_btns.setSpacing(6)
 
         self._btn_restore = QPushButton("Restore")
         self._btn_restore.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_restore.setStyleSheet(_BTN_SECONDARY)
-        self._btn_restore.setEnabled(bool(local_backups))
+        self._btn_restore.setEnabled(bool(self._local_backups))
         self._btn_restore.clicked.connect(self._on_restore_clicked)
-        backup_lay.addWidget(self._btn_restore)
+        backup_btns.addWidget(self._btn_restore, 1)
+
+        self._btn_delete_backup = QPushButton("Delete")
+        self._btn_delete_backup.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_delete_backup.setStyleSheet(ut.dialog_btn_danger_stylesheet())
+        self._btn_delete_backup.setToolTip("Delete selected local backup")
+        self._btn_delete_backup.setEnabled(bool(self._local_backups))
+        self._btn_delete_backup.clicked.connect(self._on_delete_backup_clicked)
+        backup_btns.addWidget(self._btn_delete_backup, 0)
+
+        backup_lay.addLayout(backup_btns)
         left.addWidget(backup_frame, 0)
         self._refresh_restore_button()
 
@@ -1597,14 +1575,115 @@ class UpdateCenterDialog(SteempegDialog):
         except Exception:
             logging.exception("UPDATE_CENTER: failed saving keep prefs")
 
+    def _rebuild_backup_controls(self) -> None:
+        lay = getattr(self, "_backup_selector_layout", None)
+        if lay is None:
+            return
+        while lay.count():
+            item = lay.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._backup_combo = None
+        self._backup_version_label = None
+
+        if len(self._local_backups) > 1:
+            combo = QComboBox()
+            for backup in self._local_backups:
+                combo.addItem(
+                    f"v{backup.version_str} ({backup.folder_name})",
+                    backup,
+                )
+            combo.setStyleSheet(
+                settings_panel_stylesheet(
+                    """
+                QComboBox {
+                    border-radius: 6px;
+                    padding: 4px 8px;
+                    font-size: 11px;
+                    font-weight: bold;
+                    min-height: 0px;
+                }
+                QComboBox::drop-down {
+                    width: 22px;
+                    border-top-right-radius: 5px;
+                    border-bottom-right-radius: 5px;
+                }
+                QComboBox QAbstractItemView::item {
+                    min-height: 22px;
+                    padding: 4px 8px;
+                }
+            """
+                )
+            )
+            combo.currentIndexChanged.connect(self._refresh_restore_button)
+            lay.addWidget(combo)
+            self._backup_combo = combo
+        elif len(self._local_backups) == 1:
+            lbl = QLabel(f"v{self._local_backups[0].version_str}")
+            lbl.setStyleSheet(
+                f"color: {tok.TEXT_PRIMARY}; font-size: 12px; font-weight: 600; "
+                "background: transparent;"
+            )
+            lay.addWidget(lbl)
+            self._backup_version_label = lbl
+        else:
+            lbl = QLabel("No local backup")
+            lbl.setStyleSheet(
+                f"color: {tok.TEXT_MUTED}; font-size: 11px; background: transparent;"
+            )
+            lay.addWidget(lbl)
+            self._backup_version_label = lbl
+
+    @staticmethod
+    def _format_backup_size(size_bytes: int) -> str:
+        if size_bytes <= 0:
+            return ""
+        if size_bytes >= 1024 * 1024 * 1024:
+            return f", {size_bytes / (1024 ** 3):.1f} GB"
+        if size_bytes >= 1024 * 1024:
+            return f", {size_bytes / (1024 ** 2):.1f} MB"
+        if size_bytes >= 1024:
+            return f", {size_bytes / 1024:.0f} KB"
+        return f", {size_bytes} B"
+
     def _refresh_restore_button(self) -> None:
         backup = self._selected_backup()
-        if backup is None:
+        has_backup = backup is not None
+        if hasattr(self, "_btn_delete_backup"):
+            self._btn_delete_backup.setEnabled(has_backup)
+        if not has_backup:
             self._btn_restore.setText("Restore")
             self._btn_restore.setEnabled(False)
             return
         self._btn_restore.setText(f"Restore v{backup.version_str}")
         self._btn_restore.setEnabled(True)
+
+    def _on_delete_backup_clicked(self) -> None:
+        if not self._local_backups:
+            return
+        backup = self._selected_backup()
+        if not backup:
+            return
+        size_text = self._format_backup_size(backup_folder_size_bytes(backup.path))
+        if not steempeg_question(
+            self,
+            "Delete local backup",
+            f"Permanently delete backup v{backup.version_str} "
+            f"({backup.folder_name}{size_text})?\n\n"
+            "You will no longer be able to restore or import from it.",
+        ):
+            return
+        install_root = self._install_root or get_install_root()
+        ok, err = delete_local_backup(backup, install_root)
+        if not ok:
+            steempeg_warning(self, "Delete failed", err)
+            return
+        self._local_backups = [
+            item for item in self._local_backups if item.path != backup.path
+        ]
+        self._rebuild_backup_controls()
+        self._refresh_restore_button()
 
     def _on_install_clicked(self):
         entry = self._selected
@@ -1683,6 +1762,8 @@ class UpdateCenterDialog(SteempegDialog):
             self._btn_github.setStyleSheet(_BTN_SECONDARY)
         if hasattr(self, "_btn_restore"):
             self._btn_restore.setStyleSheet(_BTN_SECONDARY)
+        if hasattr(self, "_btn_delete_backup"):
+            self._btn_delete_backup.setStyleSheet(ut.dialog_btn_danger_stylesheet())
         if hasattr(self, "_refresh_actions"):
             self._refresh_actions()
         selected = self._selected
