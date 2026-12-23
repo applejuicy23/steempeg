@@ -106,6 +106,16 @@ class MultiTrimPreviewController:
             self._manual_gap_mode = False
             return
 
+        # Keep the current occurrence index when scrubbing inside a repeated segment.
+        if (
+            self._current_seg_idx is not None
+            and 0 <= self._current_seg_idx < len(segments)
+        ):
+            cur = segments[self._current_seg_idx]
+            if cur.start_ms <= target_ms < cur.end_ms - self._seg_eps(cur):
+                self._manual_gap_mode = False
+                return
+
         for idx, seg in enumerate(segments):
             eps = self._seg_eps(seg)
             if seg.start_ms <= target_ms < seg.end_ms - eps:
@@ -189,16 +199,20 @@ class MultiTrimPreviewController:
         if not is_playing:
             return PreviewAction("none")
 
-        # Inside a segment: track it and let MPV play continuously.
-        for idx, seg in enumerate(segments):
-            eps = self._seg_eps(seg)
-            if seg.start_ms <= pos_ms < seg.end_ms - eps:
-                self._current_seg_idx = idx
+        # Prefer the tracked step first so repeated/reordered sequences never jump
+        # back to an earlier occurrence of the same segment.
+        if (
+            self._current_seg_idx is not None
+            and 0 <= self._current_seg_idx < len(segments)
+        ):
+            cur = segments[self._current_seg_idx]
+            cur_eps = self._seg_eps(cur)
+            if cur.start_ms <= pos_ms < cur.end_ms - cur_eps:
                 self._manual_gap_mode = False
                 self._finished = False
                 return PreviewAction("none")
 
-        # Leaving the tracked segment at its end handle: skip gap, wrap, or finish.
+        # Leaving the tracked segment at its end handle: advance, skip gap, wrap, or finish.
         if (
             self._current_seg_idx is not None
             and 0 <= self._current_seg_idx < len(segments)
@@ -208,8 +222,9 @@ class MultiTrimPreviewController:
                 nxt_idx = self._current_seg_idx + 1
                 if nxt_idx < len(segments):
                     nxt = segments[nxt_idx]
+                    gap_ms = nxt.start_ms - cur.end_ms
                     if (
-                        (nxt.start_ms - cur.end_ms) <= self.CONTIGUOUS_GAP_MS
+                        0.0 <= gap_ms <= self.CONTIGUOUS_GAP_MS
                         and pos_ms < nxt.end_ms - self._seg_eps(nxt)
                     ):
                         self._current_seg_idx = nxt_idx
@@ -221,17 +236,33 @@ class MultiTrimPreviewController:
                 self._current_seg_idx = None
                 return PreviewAction("finish", float(cur.end_ms))
 
+        # Inside any segment (when no step is tracked yet): lock onto it.
+        is_chronological = all(
+            segments[i].end_ms <= segments[i + 1].start_ms
+            for i in range(len(segments) - 1)
+        )
+        if is_chronological or self._current_seg_idx is None:
+            for idx, seg in enumerate(segments):
+                eps = self._seg_eps(seg)
+                if seg.start_ms <= pos_ms < seg.end_ms - eps:
+                    self._current_seg_idx = idx
+                    self._manual_gap_mode = False
+                    self._finished = False
+                    return PreviewAction("none")
+
         # User sought into a gap intentionally: let playback advance without yanking back.
         if self._manual_gap_mode:
             return PreviewAction("none")
 
         # Playback is unpaused from outside any segment without manual gap lock.
-        for idx, seg in enumerate(segments):
-            if pos_ms < seg.end_ms - self._seg_eps(seg):
-                return self._arm_seek(seg.start_ms, idx, t_now)
+        if is_chronological:
+            for idx, seg in enumerate(segments):
+                if pos_ms < seg.end_ms - self._seg_eps(seg):
+                    return self._arm_seek(seg.start_ms, idx, t_now)
+            if repeat_enabled:
+                return self._arm_seek(segments[0].start_ms, 0, t_now)
+            self._finished = True
+            self._current_seg_idx = None
+            return PreviewAction("finish", float(segments[-1].end_ms))
 
-        if repeat_enabled:
-            return self._arm_seek(segments[0].start_ms, 0, t_now)
-        self._finished = True
-        self._current_seg_idx = None
-        return PreviewAction("finish", float(segments[-1].end_ms))
+        return self._arm_seek(segments[0].start_ms, 0, t_now)
