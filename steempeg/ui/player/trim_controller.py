@@ -99,6 +99,22 @@ class TrimStateController(QObject):
         return self._model.sequence
 
     @property
+    def export_mode(self) -> str:
+        return self._model.export_mode
+
+    @property
+    def has_custom_sequence(self) -> bool:
+        return self._model.has_custom_sequence
+
+    @property
+    def has_multi_step_sequence(self) -> bool:
+        return self._model.has_multi_step_sequence
+
+    @property
+    def ordered_segments(self) -> tuple[TrimSegment, ...]:
+        return self._model.snapshot.ordered_segments()
+
+    @property
     def total_duration_ms(self) -> int:
         return self._model.total_duration_ms
 
@@ -336,8 +352,25 @@ class TrimStateController(QObject):
     def set_active_segment(self, segment_id: str | None) -> bool:
         return self._model.set_active_segment(segment_id)
 
+    def set_export_mode(self, mode: str, *, record_undo: bool = True) -> bool:
+        return self._model.set_export_mode(mode, record_undo=record_undo)
+
     def set_sequence(self, segment_ids: Sequence[str], *, record_undo: bool = True) -> bool:
         return self._model.set_sequence(segment_ids, record_undo=record_undo)
+
+    def move_sequence_item(
+        self, index: int, delta: int, *, record_undo: bool = True
+    ) -> bool:
+        return self._model.move_sequence_item(index, delta, record_undo=record_undo)
+
+    def duplicate_sequence_item(self, index: int, *, record_undo: bool = True) -> bool:
+        return self._model.duplicate_sequence_item(index, record_undo=record_undo)
+
+    def remove_sequence_item(self, index: int, *, record_undo: bool = True) -> bool:
+        return self._model.remove_sequence_item(index, record_undo=record_undo)
+
+    def append_to_sequence(self, segment_id: str, *, record_undo: bool = True) -> bool:
+        return self._model.append_to_sequence(segment_id, record_undo=record_undo)
 
     def reset_sequence(self, *, record_undo: bool = True) -> bool:
         return self._model.reset_sequence(record_undo=record_undo)
