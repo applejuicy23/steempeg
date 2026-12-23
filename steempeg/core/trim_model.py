@@ -219,6 +219,19 @@ class TrimSegment:
         )
 
 
+EXPORT_MODE_JOINED = "joined"
+EXPORT_MODE_SEPARATE = "separate"
+
+
+def normalize_export_mode(value: object) -> str:
+    """Normalize Multi-Trim export mode to ``'joined'`` or ``'separate'``."""
+    return (
+        EXPORT_MODE_SEPARATE
+        if str(value or "").strip().lower() == EXPORT_MODE_SEPARATE
+        else EXPORT_MODE_JOINED
+    )
+
+
 @dataclass(frozen=True)
 class TrimSnapshot:
     """Immutable snapshot of the entire Multi-Trim state for undo/redo & sync."""
@@ -227,6 +240,7 @@ class TrimSnapshot:
     segments: tuple[TrimSegment, ...] = ()
     active_segment_id: str | None = None
     sequence: tuple[str, ...] = ()
+    export_mode: str = EXPORT_MODE_JOINED
 
     @property
     def is_trim_mode(self) -> bool:
@@ -235,6 +249,28 @@ class TrimSnapshot:
     @property
     def is_multi_trim(self) -> bool:
         return bool(self.enabled and len(self.segments) >= 2)
+
+    @property
+    def has_custom_sequence(self) -> bool:
+        return (
+            self.is_trim_mode
+            and bool(self.segments)
+            and self.sequence != tuple(seg.id for seg in self.segments)
+        )
+
+    @property
+    def has_multi_step_sequence(self) -> bool:
+        return self.is_trim_mode and len(self.ordered_segments()) >= 2
+
+    @property
+    def is_separate_export(self) -> bool:
+        return self.is_trim_mode and self.export_mode == EXPORT_MODE_SEPARATE
+
+    def sequence_positions_for(self, segment_id: str) -> tuple[int, ...]:
+        """Return 1-based step indices where *segment_id* appears in ``sequence``."""
+        if not self.sequence:
+            return ()
+        return tuple(idx for idx, sid in enumerate(self.sequence, start=1) if sid == segment_id)
 
     @property
     def mode(self) -> str:
@@ -298,6 +334,9 @@ class TrimSnapshot:
             "trim_end_ms": end_ms,
             "trim_ranges": [seg.to_dict() for seg in self.segments] if self.is_trim_mode else [],
             "trim_sequence": list(self.sequence) if self.is_trim_mode else [],
+            "trim_export_mode": (
+                normalize_export_mode(self.export_mode) if self.is_trim_mode else EXPORT_MODE_JOINED
+            ),
             "active_segment_id": self.active_segment_id if self.is_trim_mode else None,
         }
 
@@ -346,6 +385,7 @@ def _normalize_snapshot(
     active_segment_id: str | None,
     sequence: Sequence[str] | None,
     duration_ms: int,
+    export_mode: str = EXPORT_MODE_JOINED,
 ) -> TrimSnapshot:
     """Sanitize segments, enforce deterministic order & non-overlap, prune stale IDs."""
     if not enabled or not segments:
@@ -423,6 +463,7 @@ def _normalize_snapshot(
         segments=final_segments,
         active_segment_id=final_active,
         sequence=final_seq,
+        export_mode=normalize_export_mode(export_mode),
     )
 
 
@@ -481,12 +522,14 @@ def snapshot_from_dict(
     )
 
     dur = _parse_finite_ms(duration_ms) or 0
+    raw_mode = data.get("trim_export_mode", data.get("export_mode", EXPORT_MODE_JOINED))
     return _normalize_snapshot(
         enabled=enabled and bool(segments),
         segments=segments,
         active_segment_id=active_id,
         sequence=sequence,
         duration_ms=max(0, dur),
+        export_mode=normalize_export_mode(raw_mode),
     )
 
 
@@ -500,6 +543,11 @@ def trim_fields_from_snapshot(snapshot: TrimSnapshot) -> dict[str, Any]:
         "trim_end_ms": end_ms,
         "trim_ranges": ranges_out,
         "trim_sequence": list(snapshot.sequence) if snapshot.is_trim_mode else [],
+        "trim_export_mode": (
+            normalize_export_mode(snapshot.export_mode)
+            if snapshot.is_trim_mode
+            else EXPORT_MODE_JOINED
+        ),
     }
 
 
@@ -516,6 +564,7 @@ def snapshot_from_settings(settings: Any, *, duration_ms: int = 0) -> TrimSnapsh
             "trim_end_ms": getattr(settings, "trim_end_ms", 0),
             "trim_ranges": getattr(settings, "trim_ranges", None) or [],
             "trim_sequence": getattr(settings, "trim_sequence", None) or [],
+            "trim_export_mode": getattr(settings, "trim_export_mode", EXPORT_MODE_JOINED),
         },
         duration_ms=duration_ms,
     )
@@ -531,6 +580,8 @@ def apply_snapshot_to_settings(settings: Any, snapshot: TrimSnapshot) -> None:
         settings.trim_ranges = fields["trim_ranges"]
     if hasattr(settings, "trim_sequence"):
         settings.trim_sequence = fields["trim_sequence"]
+    if hasattr(settings, "trim_export_mode"):
+        settings.trim_export_mode = fields["trim_export_mode"]
 
 
 class TrimModel:
@@ -608,6 +659,18 @@ class TrimModel:
     @property
     def sequence(self) -> tuple[str, ...]:
         return self._snapshot.sequence
+
+    @property
+    def export_mode(self) -> str:
+        return self._snapshot.export_mode
+
+    @property
+    def has_custom_sequence(self) -> bool:
+        return self._snapshot.has_custom_sequence
+
+    @property
+    def has_multi_step_sequence(self) -> bool:
+        return self._snapshot.has_multi_step_sequence
 
     @property
     def total_duration_ms(self) -> int:
@@ -907,6 +970,7 @@ class TrimModel:
             segments_changed=(
                 new_snapshot.segments != old.segments
                 or new_snapshot.sequence != old.sequence
+                or new_snapshot.export_mode != old.export_mode
                 or new_snapshot.enabled != old.enabled
             ),
             active_changed=(new_snapshot.active_segment_id != old.active_segment_id),
@@ -980,6 +1044,7 @@ class TrimModel:
             active_segment_id=target.active_segment_id,
             sequence=target.sequence,
             duration_ms=self._duration_ms,
+            export_mode=target.export_mode,
         )
         self._redo_stack.append(old)
         if len(self._redo_stack) > self._max_history:
@@ -992,6 +1057,7 @@ class TrimModel:
                 segments_changed=(
                     sanitized.segments != old.segments
                     or sanitized.sequence != old.sequence
+                    or sanitized.export_mode != old.export_mode
                     or sanitized.enabled != old.enabled
                 ),
                 active_changed=(sanitized.active_segment_id != old.active_segment_id),
@@ -1022,6 +1088,7 @@ class TrimModel:
             active_segment_id=target.active_segment_id,
             sequence=target.sequence,
             duration_ms=self._duration_ms,
+            export_mode=target.export_mode,
         )
         self._push_undo(old)
 
@@ -1032,6 +1099,7 @@ class TrimModel:
                 segments_changed=(
                     sanitized.segments != old.segments
                     or sanitized.sequence != old.sequence
+                    or sanitized.export_mode != old.export_mode
                     or sanitized.enabled != old.enabled
                 ),
                 active_changed=(sanitized.active_segment_id != old.active_segment_id),
@@ -1070,6 +1138,7 @@ class TrimModel:
             active_segment_id=self._snapshot.active_segment_id,
             sequence=self._snapshot.sequence,
             duration_ms=new_dur,
+            export_mode=self._snapshot.export_mode,
         )
         self._apply_new_snapshot(normalized, record_undo=False, source="set_duration")
         return True
@@ -1277,6 +1346,7 @@ class TrimModel:
             segments=new_segs,
             active_segment_id=new_active,
             sequence=new_seq,
+            export_mode=self._snapshot.export_mode,
         )
         self._apply_new_snapshot(new_snap, record_undo=record_undo, source="add_segment")
         return new_seg
@@ -1312,6 +1382,7 @@ class TrimModel:
             segments=remaining,
             active_segment_id=new_active,
             sequence=new_seq,
+            export_mode=self._snapshot.export_mode,
         )
         return self._apply_new_snapshot(new_snap, record_undo=record_undo, source="remove_segment")
 
@@ -1383,6 +1454,7 @@ class TrimModel:
             segments=new_segs,
             active_segment_id=new_active,
             sequence=new_seq,
+            export_mode=self._snapshot.export_mode,
         )
         self._apply_new_snapshot(new_snap, record_undo=record_undo, source="split_segment")
         return (left, right)
@@ -1465,6 +1537,7 @@ class TrimModel:
             segments=tuple(segs_list),
             active_segment_id=self._snapshot.active_segment_id,
             sequence=self._snapshot.sequence,
+            export_mode=self._snapshot.export_mode,
         )
         self._apply_new_snapshot(new_snap, record_undo=record_undo, source="update_segment")
         return updated
@@ -1540,6 +1613,7 @@ class TrimModel:
                 segments=tuple(merged),
                 active_segment_id=active.id,
                 sequence=self._snapshot.sequence,
+                export_mode=self._snapshot.export_mode,
             )
             self._apply_new_snapshot(
                 new_snap, record_undo=record_undo, source="set_active_start_to"
@@ -1623,10 +1697,29 @@ class TrimModel:
             segments=self._snapshot.segments,
             active_segment_id=segment_id,
             sequence=self._snapshot.sequence,
+            export_mode=self._snapshot.export_mode,
         )
         return self._apply_new_snapshot(new_snap, record_undo=False, source="set_active_segment")
 
-    # -- Future v63 Sequence Rendering data hooks -----------------------------
+    # -- Sequence Rendering (v63 PRO) -----------------------------------------
+
+    def set_export_mode(self, mode: str, *, record_undo: bool = True) -> bool:
+        """Switch Multi-Trim export between ``'joined'`` and ``'separate'`` clips."""
+        if not self._snapshot.is_trim_mode:
+            return False
+        norm = normalize_export_mode(mode)
+        if norm == self._snapshot.export_mode:
+            return False
+        new_snap = TrimSnapshot(
+            enabled=True,
+            segments=self._snapshot.segments,
+            active_segment_id=self._snapshot.active_segment_id,
+            sequence=self._snapshot.sequence,
+            export_mode=norm,
+        )
+        return self._apply_new_snapshot(
+            new_snap, record_undo=record_undo, source="set_export_mode"
+        )
 
     def set_sequence(
         self,
@@ -1646,8 +1739,54 @@ class TrimModel:
             segments=self._snapshot.segments,
             active_segment_id=self._snapshot.active_segment_id,
             sequence=cleaned,
+            export_mode=self._snapshot.export_mode,
         )
         return self._apply_new_snapshot(new_snap, record_undo=record_undo, source="set_sequence")
+
+    def move_sequence_item(
+        self, index: int, delta: int, *, record_undo: bool = True
+    ) -> bool:
+        """Move step *index* inside ``sequence`` by *delta* positions."""
+        if not self._snapshot.is_trim_mode:
+            return False
+        seq = list(self._snapshot.sequence)
+        target = index + delta
+        if not (0 <= index < len(seq)) or not (0 <= target < len(seq)) or target == index:
+            return False
+        item = seq.pop(index)
+        seq.insert(target, item)
+        return self.set_sequence(seq, record_undo=record_undo)
+
+    def duplicate_sequence_item(self, index: int, *, record_undo: bool = True) -> bool:
+        """Insert a repeat of step *index* immediately after it in ``sequence``."""
+        if not self._snapshot.is_trim_mode:
+            return False
+        seq = list(self._snapshot.sequence)
+        if not (0 <= index < len(seq)):
+            return False
+        seq.insert(index + 1, seq[index])
+        return self.set_sequence(seq, record_undo=record_undo)
+
+    def remove_sequence_item(self, index: int, *, record_undo: bool = True) -> bool:
+        """Remove step *index* from ``sequence`` (keeps at least 1 step)."""
+        if not self._snapshot.is_trim_mode:
+            return False
+        seq = list(self._snapshot.sequence)
+        if len(seq) <= 1 or not (0 <= index < len(seq)):
+            return False
+        seq.pop(index)
+        return self.set_sequence(seq, record_undo=record_undo)
+
+    def append_to_sequence(self, segment_id: str, *, record_undo: bool = True) -> bool:
+        """Append an existing *segment_id* to the end of ``sequence``."""
+        if not self._snapshot.is_trim_mode:
+            return False
+        valid_ids = {seg.id for seg in self._snapshot.segments}
+        if segment_id not in valid_ids:
+            return False
+        seq = list(self._snapshot.sequence)
+        seq.append(segment_id)
+        return self.set_sequence(seq, record_undo=record_undo)
 
     def reset_sequence(self, *, record_undo: bool = True) -> bool:
         """Restore ``sequence`` to match timeline segment order."""
@@ -1675,6 +1814,7 @@ class TrimModel:
             active_segment_id=snapshot.active_segment_id,
             sequence=snapshot.sequence,
             duration_ms=self._duration_ms,
+            export_mode=snapshot.export_mode,
         )
         if clear_history:
             self._undo_stack.clear()
