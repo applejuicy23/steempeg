@@ -1240,17 +1240,22 @@ class PlayerMixin(VideoSurfaceInput):
             if was_paused or at_end:
                 canvas = getattr(getattr(self, "custom_timeline", None), "canvas", None)
                 multi_restarted = False
-                if canvas is not None and canvas.trim_controller.is_multi_trim:
+                use_multi_preview = (
+                    canvas is not None
+                    and canvas.trim_controller.has_multi_step_sequence
+                    and canvas.repeat_bounds is None
+                )
+                if use_multi_preview:
                     preview = self._get_trim_preview_controller()
                     if not canvas.repeat_enabled:
                         preview.reset()
                     else:
-                        segs = canvas.trim_controller.segments
-                        if segs and (
+                        ordered = canvas.trim_controller.ordered_segments
+                        if ordered and (
                             preview.is_finished
                             or (at_end and not preview.in_manual_gap_mode)
                         ):
-                            start_ms = float(segs[0].start_ms)
+                            start_ms = float(ordered[0].start_ms)
                             start_sec = start_ms / 1000.0
                             restarted_dash = False
                             if (
@@ -3402,8 +3407,13 @@ class PlayerMixin(VideoSurfaceInput):
             return
         canvas = getattr(self.custom_timeline, "canvas", None)
         if canvas is not None:
+            ordered = (
+                canvas.trim_controller.ordered_segments
+                if canvas.trim_controller.has_multi_step_sequence
+                else canvas.trim_controller.segments
+            )
             self._get_trim_preview_controller().notify_manual_seek(
-                float(position_ms), canvas.trim_controller.segments
+                float(position_ms), ordered
             )
         if self._safe_mpv_seek(position_ms / 1000.0):
             self._ignore_playback_stall(0.6)
@@ -5531,9 +5541,13 @@ class PlayerMixin(VideoSurfaceInput):
                     self._set_trim_button_active(True)
                     self.update_final_setup(trim_only=True)
                 if not canvas.sync_repeat_player(self.player, time_sec):
-                    if canvas.trim_controller.is_multi_trim and canvas.trim_controller.segments:
+                    if (
+                        canvas.trim_controller.has_multi_step_sequence
+                        and canvas.repeat_bounds is None
+                        and canvas.trim_controller.ordered_segments
+                    ):
                         self._get_trim_preview_controller().notify_restart_preview(
-                            float(canvas.trim_controller.segments[0].start_ms), 0
+                            float(canvas.trim_controller.ordered_segments[0].start_ms), 0
                         )
                     self._ignore_playback_stall(0.6)
                     return
@@ -5568,9 +5582,13 @@ class PlayerMixin(VideoSurfaceInput):
 
             user_scrubbing = canvas is not None and canvas.drag_state == 'playhead'
             preview_ctrl = self._get_trim_preview_controller()
-            multi_repeat_eof = (
+            use_multi_preview = (
                 canvas is not None
-                and canvas.trim_controller.is_multi_trim
+                and canvas.trim_controller.has_multi_step_sequence
+                and canvas.repeat_bounds is None
+            )
+            multi_repeat_eof = (
+                use_multi_preview
                 and canvas.repeat_enabled
                 and not preview_ctrl.in_manual_gap_mode
             )
@@ -5603,13 +5621,13 @@ class PlayerMixin(VideoSurfaceInput):
                 if canvas is not None:
                     current_ms = float(getattr(canvas, "visual_ms", current_ms) or current_ms)
                 is_playing = False
-            elif canvas is not None and canvas.trim_controller.is_multi_trim:
+            elif use_multi_preview:
                 if not canvas.repeat_enabled:
                     preview_ctrl.reset()
                 else:
                     action = preview_ctrl.evaluate(
                         pos_ms=current_ms,
-                        segments=canvas.trim_controller.segments,
+                        segments=canvas.trim_controller.ordered_segments,
                         is_playing=is_playing,
                         at_eof=at_end,
                         repeat_enabled=True,
@@ -6040,6 +6058,7 @@ class PlayerMixin(VideoSurfaceInput):
         """Resolve Steam user, app id, and screenshot folder for a timeline marker."""
         from steempeg.core.steam_screenshots import (
             resolve_steam_id_for_clip,
+            steam_root_from_clip_path,
             steam_screenshots_dir,
             timeline_json_start_utc,
         )
@@ -6077,23 +6096,35 @@ class PlayerMixin(VideoSurfaceInput):
         else:
             raw_time_ms = float(raw_time_ms)
 
+        json_path = getattr(canvas, "current_json_path", None)
         json_start_utc = getattr(canvas, "current_json_start_utc", None)
         if json_start_utc is None:
-            json_start_utc = timeline_json_start_utc(getattr(canvas, "current_json_path", None))
+            json_start_utc = timeline_json_start_utc(json_path)
+        timeline_id = (
+            os.path.splitext(os.path.basename(json_path))[0]
+            if json_path
+            else None
+        )
+        steam_path = steam_root_from_clip_path(clip_path)
 
         return {
             "clip_path": clip_path,
             "steam_id": steam_id,
+            "steam_path": steam_path,
+            "timeline_id": timeline_id,
             "app_id": str(app_id),
             "marker_ms": marker_ms,
             "raw_time_ms": raw_time_ms,
             "json_start_utc": json_start_utc,
-            "folder": steam_screenshots_dir(steam_id, str(app_id)),
+            "folder": steam_screenshots_dir(steam_id, str(app_id), steam_path=steam_path),
         }
 
     def open_steam_screenshot_for_marker(self, marker):
         """Open the Steam client screenshot that matches a timeline screenshot marker."""
-        from steempeg.core.steam_screenshots import find_steam_screenshot_files
+        from steempeg.core.steam_screenshots import (
+            expected_screenshot_hints,
+            find_steam_screenshot_files,
+        )
 
         ctx = self._steam_screenshot_marker_context(marker)
         if not ctx:
@@ -6106,14 +6137,27 @@ class PlayerMixin(VideoSurfaceInput):
             raw_time_ms=ctx["raw_time_ms"],
             clip_path=ctx["clip_path"],
             marker_time_ms=ctx["marker_ms"],
+            steam_path=ctx["steam_path"],
+            timeline_id=ctx["timeline_id"],
         )
         if not files:
+            hints = expected_screenshot_hints(
+                json_start_utc=ctx["json_start_utc"],
+                raw_time_ms=ctx["raw_time_ms"],
+                clip_path=ctx["clip_path"],
+                marker_time_ms=ctx["marker_ms"],
+            )
+            hint_line = (
+                f"Expected around: {', '.join(hints)} (local date/time when captured)."
+                if hints
+                else "Steam names files as YYYYMMDDHHMMSS_1.jpg (local date/time when captured)."
+            )
             steempeg_information(
                 self.ui,
                 "Screenshot",
                 "No matching Steam screenshot was found on disk.\n\n"
                 f"Looked in:\n{ctx['folder']}\n\n"
-                "Steam names files like 20260711152410_1.jpg (local date/time when captured).",
+                f"{hint_line}",
             )
             return
 
@@ -6154,6 +6198,8 @@ class PlayerMixin(VideoSurfaceInput):
             raw_time_ms=ctx["raw_time_ms"],
             clip_path=ctx["clip_path"],
             marker_time_ms=ctx["marker_ms"],
+            steam_path=ctx["steam_path"],
+            timeline_id=ctx["timeline_id"],
         )
         if not files:
             folder = ctx["folder"]
