@@ -486,6 +486,7 @@ class TimelineCanvas(QWidget):
         self.trim_controller.state_changed.connect(self._on_trim_state_changed_canvas)
 
         self.repeat_enabled = False
+        self.repeat_segment_id: str | None = None
         self._repeat_clip = None
         self._repeat_player = None
         self._mpv_repeat_bounds = None
@@ -1532,8 +1533,17 @@ class TimelineCanvas(QWidget):
             return
         self.update(lo, 0, hi - lo, h)
 
-    def _on_trim_state_changed_canvas(self, _snapshot) -> None:
+    def _on_trim_state_changed_canvas(self, snapshot) -> None:
         """Refresh either the dragged segment's dirty band or the full strip."""
+        if self.repeat_segment_id is not None:
+            if not snapshot.is_trim_mode or self.trim_controller.get_segment(
+                self.repeat_segment_id
+            ) is None:
+                self.set_repeat_enabled(False)
+            elif not snapshot.is_multi_trim:
+                self.repeat_segment_id = None
+                self._remember_repeat_range()
+                self.repeat_changed.emit()
         if (
             self.drag_state in ("trim_l", "trim_r")
             and self._drag_trim_segment_id
@@ -1817,10 +1827,26 @@ class TimelineCanvas(QWidget):
 
     @property
     def repeat_bounds(self):
-        if self.trim_controller.is_multi_trim:
+        if not (self.repeat_enabled and self.is_trim_mode):
             return None
+        if self.repeat_segment_id is not None:
+            seg = self.trim_controller.get_segment(self.repeat_segment_id)
+            if seg is not None:
+                end = min(seg.end_ms, self.duration_ms)
+                if end > seg.start_ms:
+                    return seg.start_ms, end
+            return None
+        if self.trim_controller.has_multi_step_sequence:
+            return None
+        if self.trim_controller.segments:
+            ordered = self.trim_controller.ordered_segments
+            if ordered:
+                seg = ordered[0]
+                end = min(seg.end_ms, self.duration_ms)
+                if end > seg.start_ms:
+                    return seg.start_ms, end
         end = min(self.trim_end_ms, self.duration_ms)
-        if self.repeat_enabled and self.is_trim_mode and end > self.trim_start_ms:
+        if end > self.trim_start_ms:
             return self.trim_start_ms, end
         return None
 
@@ -1830,24 +1856,40 @@ class TimelineCanvas(QWidget):
             return False
         self._repeat_clip = key
         saved = self._session_repeat_ranges.get(key)
+        saved_seg_id: str | None = None
         if saved is not None:
             self._clear_legacy_trim_staging()
-            if hasattr(saved, "segments"):
+            snap_obj = saved
+            if isinstance(saved, dict):
+                snap_obj = saved.get("snapshot")
+                raw_sid = saved.get("repeat_segment_id")
+                saved_seg_id = str(raw_sid) if raw_sid else None
+            if hasattr(snap_obj, "segments"):
                 self.trim_controller.load_snapshot(
-                    saved, record_undo=False, clear_history=False, silent_legacy=True
+                    snap_obj, record_undo=False, clear_history=False, silent_legacy=True
                 )
-            elif isinstance(saved, (tuple, list)) and len(saved) >= 2:
+            elif isinstance(snap_obj, (tuple, list)) and len(snap_obj) >= 2:
                 self.trim_controller.set_single_range(
-                    saved[0], saved[1], record_undo=False, silent_legacy=True
+                    snap_obj[0], snap_obj[1], record_undo=False, silent_legacy=True
                 )
-        self.set_repeat_enabled(bool(saved))
+        self.set_repeat_enabled(bool(saved), segment_id=saved_seg_id)
         return bool(saved)
 
-    def set_repeat_enabled(self, enabled):
-        self.repeat_enabled = enabled
-        self._repeat_last_ms = None
-        if not enabled:
+    def set_repeat_enabled(self, enabled, *, segment_id: str | None = None):
+        if enabled:
+            valid_seg_id: str | None = None
+            if segment_id and self.trim_controller.is_multi_trim:
+                if self.trim_controller.get_segment(segment_id) is not None:
+                    valid_seg_id = str(segment_id)
+            self.repeat_enabled = True
+            self.repeat_segment_id = valid_seg_id
+            if valid_seg_id is not None:
+                self._mpv_multi_repeat_active = False
+        else:
+            self.repeat_enabled = False
+            self.repeat_segment_id = None
             self._mpv_multi_repeat_active = False
+        self._repeat_last_ms = None
         self._remember_repeat_range()
         self.repeat_changed.emit()
         self.update()
@@ -1857,7 +1899,10 @@ class TimelineCanvas(QWidget):
             return
         if self.repeat_enabled and self.is_trim_mode:
             if self.trim_controller.is_trim_mode:
-                self._session_repeat_ranges[self._repeat_clip] = self.trim_controller.snapshot
+                self._session_repeat_ranges[self._repeat_clip] = {
+                    "snapshot": self.trim_controller.snapshot,
+                    "repeat_segment_id": self.repeat_segment_id,
+                }
             else:
                 self._session_repeat_ranges[self._repeat_clip] = (
                     self.trim_start_ms,
@@ -1867,8 +1912,9 @@ class TimelineCanvas(QWidget):
             self._session_repeat_ranges.pop(self._repeat_clip, None)
 
     def sync_repeat_player(self, player, position):
-        """Apply mpv's frame-accurate A–B loop (TM) or Multi-Trim repeat state."""
-        if self.trim_controller.is_multi_trim:
+        """Apply mpv's frame-accurate A–B loop (TM / single-seg) or Multi-Trim repeat state."""
+        bounds = self.repeat_bounds
+        if bounds is None and self.trim_controller.has_multi_step_sequence:
             player_changed = self._repeat_player is not player
             if player_changed:
                 self._repeat_player = player
@@ -1881,15 +1927,14 @@ class TimelineCanvas(QWidget):
                 self._mpv_multi_repeat_active = want_multi
                 self._remember_repeat_range()
                 self._repeat_last_ms = None
-                segs = self.trim_controller.segments
-                if want_multi and segs:
+                ordered = self.trim_controller.ordered_segments
+                if want_multi and ordered:
                     pos_ms = None if position is None else float(position) * 1000.0
-                    in_seg = (
-                        pos_ms is not None
-                        and self.trim_controller.model.segment_at(pos_ms) is not None
+                    in_seg = pos_ms is not None and any(
+                        seg.start_ms <= pos_ms < seg.end_ms for seg in ordered
                     )
                     if not in_seg:
-                        first_start = float(segs[0].start_ms)
+                        first_start = float(ordered[0].start_ms)
                         from steempeg.core.dash.mpd_playback import mpv_dash_demuxer_at_eof
 
                         if mpv_dash_demuxer_at_eof(player):
@@ -1903,7 +1948,6 @@ class TimelineCanvas(QWidget):
             return True
 
         self._mpv_multi_repeat_active = False
-        bounds = self.repeat_bounds
         if self._repeat_player is not player:
             self._repeat_player = player
             self._mpv_repeat_bounds = None
@@ -1936,7 +1980,13 @@ class TimelineCanvas(QWidget):
             return max(start, min(float(ms), end))
         val = max(0.0, min(float(ms), float(self.duration_ms)))
         if self.repeat_enabled and self.is_trim_mode and self.trim_controller.segments:
-            segs = self.trim_controller.segments
+            ordered = self.trim_controller.ordered_segments
+            active_ids = {seg.id for seg in ordered} if ordered else set()
+            segs = (
+                tuple(seg for seg in self.trim_controller.segments if seg.id in active_ids)
+                if active_ids
+                else self.trim_controller.segments
+            )
             if val <= segs[0].start_ms:
                 return float(segs[0].start_ms)
             if val >= segs[-1].end_ms:
@@ -2284,6 +2334,16 @@ class TimelineCanvas(QWidget):
         ]
         hovered_handle = getattr(self, "_hovered_trim_handle", None)
 
+        snap = self.trim_controller.snapshot
+        show_seq_badges = bool(
+            is_multi and (snap.has_custom_sequence or snap.is_separate_export)
+        )
+        per_seg_repeat_id = (
+            self.repeat_segment_id
+            if (self.repeat_enabled and is_multi and self.repeat_segment_id is not None)
+            else None
+        )
+
         for seg in draw_order:
             start_x = self._x_for_time(seg.start_ms)
             end_x = self._x_for_time(seg.end_ms)
@@ -2292,9 +2352,12 @@ class TimelineCanvas(QWidget):
             if not base.isValid():
                 base = QColor(self.trim_handle_color)
             is_active = seg.id == active_id
+            is_repeating_this = per_seg_repeat_id == seg.id
 
             if not is_multi:
                 body_alpha = 80
+            elif per_seg_repeat_id is not None:
+                body_alpha = 128 if is_repeating_this else 38
             elif is_active:
                 body_alpha = 115
             else:
@@ -2303,23 +2366,37 @@ class TimelineCanvas(QWidget):
             painter.fillRect(QRectF(start_x, track_y, seg_w, track_height), body_color)
 
             if is_multi:
-                edge_alpha = 255 if is_active else 145
-                edge_h = 1.5 if is_active else 1.0
-                edge_color = QColor(base.red(), base.green(), base.blue(), edge_alpha)
+                if is_repeating_this:
+                    edge_color = QColor("#ffe680")
+                    edge_h = 2.0
+                else:
+                    edge_alpha = (
+                        90
+                        if per_seg_repeat_id is not None
+                        else (255 if is_active else 145)
+                    )
+                    edge_h = 1.5 if is_active else 1.0
+                    edge_color = QColor(base.red(), base.green(), base.blue(), edge_alpha)
                 painter.fillRect(QRectF(start_x, track_y, seg_w, edge_h), edge_color)
                 painter.fillRect(
                     QRectF(start_x, track_y + track_height - edge_h, seg_w, edge_h),
                     edge_color,
                 )
-                if is_active:
+                if is_active and not is_repeating_this:
                     painter.fillRect(
                         QRectF(start_x, track_y - 1.0, seg_w, 1.0),
                         QColor(255, 255, 255, 195),
                     )
 
             handle_w = min(4.0 if (is_active or not is_multi) else 3.0, max(1.5, seg_w * 0.5))
-            overhang = 2.0 if (is_active or not is_multi) else 1.0
-            handle_color = QColor(base.red(), base.green(), base.blue(), 255 if is_active else 215)
+            overhang = 2.0 if (is_active or not is_multi or is_repeating_this) else 1.0
+            if is_repeating_this:
+                handle_color = QColor("#ffe680")
+            else:
+                h_alpha = 120 if (per_seg_repeat_id is not None and not is_active) else (
+                    255 if is_active else 215
+                )
+                handle_color = QColor(base.red(), base.green(), base.blue(), h_alpha)
             l_rect = QRectF(start_x, track_y - overhang, handle_w, track_height + overhang * 2.0)
             r_rect = QRectF(
                 end_x - handle_w,
@@ -2329,6 +2406,35 @@ class TimelineCanvas(QWidget):
             )
             painter.fillRect(l_rect, handle_color)
             painter.fillRect(r_rect, handle_color)
+
+            if show_seq_badges:
+                positions = snap.sequence_positions_for(seg.id)
+                if positions:
+                    if len(positions) <= 3:
+                        badge_text = f"({','.join(str(p) for p in positions)})"
+                    else:
+                        badge_text = f"({positions[0]}..×{len(positions)})"
+                    badge_font = painter.font()
+                    badge_font.setPixelSize(9)
+                    badge_font.setBold(True)
+                    painter.save()
+                    painter.setFont(badge_font)
+                    bfm = QFontMetrics(badge_font)
+                    bw = float(bfm.horizontalAdvance(badge_text)) + 6.0
+                    bh = min(13.0, float(track_height) - 2.0)
+                    if seg_w >= bw + 10.0 and bh >= 9.0:
+                        bx = start_x + handle_w + 2.0
+                        by = track_y + (track_height - bh) / 2.0
+                        painter.setPen(Qt.PenStyle.NoPen)
+                        painter.setBrush(QColor(15, 15, 20, 210))
+                        painter.drawRoundedRect(QRectF(bx, by, bw, bh), 3.0, 3.0)
+                        painter.setPen(QColor("#ffffff"))
+                        painter.drawText(
+                            QRectF(bx, by, bw, bh),
+                            Qt.AlignmentFlag.AlignCenter,
+                            badge_text,
+                        )
+                    painter.restore()
 
             if hovered_handle == (seg.id, "trim_l") or (
                 self.drag_state == "trim_l" and self._drag_trim_segment_id == seg.id
@@ -2861,7 +2967,7 @@ class TimelineCanvas(QWidget):
         
         # NEW SCREENSHOT BUTTON
         action_screenshot = menu.addAction("📸 Take Screenshot Here")
-        action_repeat = self._add_repeat_action(menu, float(marker.get("time_ms") or 0))
+        action_repeat_map = self._add_repeat_actions(menu, float(marker.get("time_ms") or 0))
         for item in menu.actions():
             emoji, separator, label = item.text().partition(" ")
             if separator:
@@ -2878,8 +2984,8 @@ class TimelineCanvas(QWidget):
             self._resync_hover_after_menu()
         
         # Handle clicks
-        if action_repeat and action == action_repeat:
-            self.set_repeat_enabled(not self.repeat_enabled)
+        if self._handle_repeat_menu_action(action, action_repeat_map):
+            pass
         elif action_edit and action == action_edit:
             self.edit_user_marker(marker)
         elif action_duplicate and action == action_duplicate:
@@ -2994,9 +3100,8 @@ class TimelineCanvas(QWidget):
                     action_remove.setIconVisibleInMenu(True)
                 action_map["remove_trim"] = (action_remove, hit_seg.id)
 
-        repeat = self._add_repeat_action(menu, time_ms)
-        if repeat is not None:
-            action_map["repeat"] = repeat
+        action_repeat_map = self._add_repeat_actions(menu, time_ms)
+        action_map.update(action_repeat_map)
         return menu, action_map
 
     def show_track_context_menu(self, pos, time_ms):
@@ -3013,9 +3118,9 @@ class TimelineCanvas(QWidget):
 
         if action is None:
             return
-        if action == action_map.get("repeat"):
-            self.set_repeat_enabled(not self.repeat_enabled)
-        elif action == action_map.get("add_marker"):
+        if self._handle_repeat_menu_action(action, action_map):
+            return
+        if action == action_map.get("add_marker"):
             self.add_marker_requested.emit(float(time_ms))
         elif action == action_map.get("screenshot"):
             self.screenshot_requested.emit(float(time_ms))
@@ -3029,21 +3134,73 @@ class TimelineCanvas(QWidget):
             elif remove_entry and action == remove_entry[0]:
                 self.remove_trim_segment(remove_entry[1])
 
-    def _add_repeat_action(self, menu, time_ms):
+    def _add_repeat_actions(self, menu, time_ms) -> dict:
+        from steempeg.ui.icon_assets import tinted_pixmap
+
+        out: dict = {}
+        hit_seg = None
         in_segment = False
         if self.is_trim_mode:
             if self.trim_controller.segments:
-                in_segment = self.trim_controller.model.segment_at(time_ms) is not None
+                hit_seg = self.trim_controller.model.segment_at(time_ms)
+                in_segment = hit_seg is not None
             else:
                 in_segment = self.trim_start_ms <= time_ms <= self.trim_end_ms
-        if self.repeat_enabled or in_segment:
-            from steempeg.ui.icon_assets import tinted_pixmap
 
+        is_multi = self.trim_controller.is_multi_trim
+        if is_multi:
+            if self.repeat_enabled:
+                stop_act = menu.addAction("Stop repeating")
+                stop_act.setIcon(QIcon(tinted_pixmap("clipcutback.png", "#ffe680", 16)))
+                stop_act.setIconVisibleInMenu(True)
+                out["repeat_stop"] = stop_act
+                out["repeat"] = stop_act
+            if hit_seg is not None:
+                if not (self.repeat_enabled and self.repeat_segment_id is None):
+                    all_act = menu.addAction("Always Repeat (All Trims)")
+                    all_act.setIcon(QIcon(tinted_pixmap("clipcutback.png", "#ffe680", 16)))
+                    all_act.setIconVisibleInMenu(True)
+                    out["repeat_all"] = all_act
+                    if not self.repeat_enabled:
+                        out["repeat"] = all_act
+                if not (self.repeat_enabled and self.repeat_segment_id == hit_seg.id):
+                    seg_idx = self.trim_controller.index_of(hit_seg.id)
+                    seg_num = seg_idx + 1 if seg_idx >= 0 else 1
+                    seg_act = menu.addAction(f"Always Repeat This Trim (#{seg_num})")
+                    seg_act.setIcon(QIcon(tinted_pixmap("clipcutback.png", hit_seg.color, 16)))
+                    seg_act.setIconVisibleInMenu(True)
+                    out["repeat_seg"] = (seg_act, hit_seg.id)
+            return out
+
+        if self.repeat_enabled or in_segment:
             action = menu.addAction("Stop repeating" if self.repeat_enabled else "Always Repeat")
             action.setIcon(QIcon(tinted_pixmap("clipcutback.png", "#ffe680", 16)))
             action.setIconVisibleInMenu(True)
-            return action
-        return None
+            out["repeat"] = action
+        return out
+
+    def _handle_repeat_menu_action(self, action, action_map: dict) -> bool:
+        if action is None:
+            return False
+        if action == action_map.get("repeat_stop"):
+            self.set_repeat_enabled(False)
+            return True
+        if action == action_map.get("repeat_all"):
+            self.set_repeat_enabled(True, segment_id=None)
+            return True
+        seg_entry = action_map.get("repeat_seg")
+        if seg_entry and action == seg_entry[0]:
+            self.set_repeat_enabled(True, segment_id=seg_entry[1])
+            return True
+        if action == action_map.get("repeat"):
+            self.set_repeat_enabled(not self.repeat_enabled)
+            return True
+        return False
+
+    def _add_repeat_action(self, menu, time_ms):
+        """Legacy helper returning the primary repeat action (or None)."""
+        actions = self._add_repeat_actions(menu, time_ms)
+        return actions.get("repeat") or actions.get("repeat_stop") or actions.get("repeat_all")
 
     def _resync_hover_after_menu(self) -> None:
         """Re-hit-test under the cursor after a popup Leave/grab cycle."""
