@@ -16,6 +16,7 @@ import glob
 import logging
 import os
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 from typing import List
 
@@ -113,6 +114,24 @@ def iter_steam_library_screenshots(
             except OSError:
                 continue
     return out
+
+
+def steam_root_from_clip_path(clip_path: str | None) -> str | None:
+    """Return the Steam root folder containing ``userdata/<steam_id>/...``."""
+    if not clip_path:
+        return None
+    norm = os.path.normpath(clip_path)
+    parts = norm.split(os.sep)
+    for idx, part in enumerate(parts):
+        if part.lower() != "userdata" or idx + 1 >= len(parts):
+            continue
+        if _STEAM_ID_RE.match(parts[idx + 1]):
+            root = os.sep.join(parts[:idx])
+            if root:
+                if sys.platform == "win32" and len(root) == 2 and root[1] == ":":
+                    return root + os.sep
+                return root
+    return None
 
 
 def resolve_steam_id_for_clip(clip_path: str, library_roots: list[str] | None = None) -> str | None:
@@ -447,6 +466,111 @@ def _sort_screenshot_paths(paths: List[str]) -> List[str]:
     return sorted(paths, key=sort_key)
 
 
+def expected_screenshot_hints(
+    *,
+    json_start_utc: datetime | None = None,
+    raw_time_ms: float | None = None,
+    clip_path: str | None = None,
+    marker_time_ms: float | None = None,
+) -> List[str]:
+    """Return expected Steam local filename examples for a marker moment."""
+    targets = marker_shot_times(
+        json_start_utc=json_start_utc,
+        raw_time_ms=raw_time_ms,
+        clip_path=clip_path,
+        marker_time_ms=marker_time_ms,
+    )
+    hints: list[str] = []
+    seen: set[str] = set()
+    for target in targets:
+        hint = f"{_naive_local(target).strftime('%Y%m%d%H%M%S')}_1.jpg"
+        if hint not in seen:
+            seen.add(hint)
+            hints.append(hint)
+    return hints
+
+
+def _vdf_screenshot_matches(
+    *,
+    steam_id: str,
+    app_id: str,
+    folder: str,
+    steam_path: str | None,
+    timeline_id: str | None,
+    raw_time_ms: float | None,
+    json_start_utc: datetime | None,
+    clip_path: str | None,
+    marker_time_ms: float | None,
+    tolerance_sec: float,
+) -> List[str]:
+    """Look up matching existing screenshot files via Steam's ``screenshots.vdf``."""
+    index = load_screenshots_vdf_index(steam_id, steam_path=steam_path)
+    if not index:
+        return []
+
+    app_norm = str(app_id or "").strip()
+    tid_norm = os.path.basename(str(timeline_id or "")).removesuffix(".json").strip().casefold()
+
+    # Priority 1: exact timelineid + timelinetime (ms).
+    if tid_norm and raw_time_ms is not None:
+        raw_ms = float(raw_time_ms)
+        exact: list[tuple[float, str, str]] = []
+        for meta in index.values():
+            if str(meta.get("timeline_id") or "").strip().casefold() != tid_norm:
+                continue
+            entry_app = str(meta.get("app_id") or "").strip()
+            if app_norm and entry_app and entry_app != app_norm:
+                continue
+            entry_ms = meta.get("timeline_time_ms")
+            if entry_ms is None:
+                continue
+            diff = abs(float(entry_ms) - raw_ms)
+            if diff <= 3000.0:
+                fname = str(meta.get("filename") or "")
+                full = os.path.join(folder, fname)
+                if fname and os.path.isfile(full):
+                    exact.append((diff, fname, full))
+        if exact:
+            exact.sort(key=lambda item: (item[0], item[1]))
+            return [path for _, _, path in exact]
+
+    # Priority 2: UTC creation epoch from screenshots.vdf (immune to TZ/DST drift).
+    utc_targets: list[float] = []
+    if json_start_utc is not None and raw_time_ms is not None:
+        base_utc = (
+            json_start_utc
+            if json_start_utc.tzinfo is not None
+            else json_start_utc.replace(tzinfo=timezone.utc)
+        )
+        utc_targets.append((base_utc + timedelta(milliseconds=float(raw_time_ms))).timestamp())
+    if clip_path and marker_time_ms is not None:
+        media_utc = clip_media_start_utc(clip_path)
+        if media_utc is not None:
+            utc_targets.append(
+                (media_utc + timedelta(milliseconds=float(marker_time_ms))).timestamp()
+            )
+    if utc_targets:
+        by_epoch: list[tuple[float, str, str]] = []
+        for meta in index.values():
+            entry_app = str(meta.get("app_id") or "").strip()
+            if app_norm and entry_app and entry_app != app_norm:
+                continue
+            creation = meta.get("creation")
+            if creation is None:
+                continue
+            best_diff = min(abs(float(creation) - target) for target in utc_targets)
+            if best_diff <= tolerance_sec:
+                fname = str(meta.get("filename") or "")
+                full = os.path.join(folder, fname)
+                if fname and os.path.isfile(full):
+                    by_epoch.append((best_diff, fname, full))
+        if by_epoch:
+            by_epoch.sort(key=lambda item: (item[0], item[1]))
+            return [path for _, _, path in by_epoch]
+
+    return []
+
+
 def find_steam_screenshot_files(
     *,
     steam_id: str,
@@ -456,12 +580,29 @@ def find_steam_screenshot_files(
     clip_path: str | None = None,
     marker_time_ms: float | None = None,
     steam_path: str | None = None,
-    tolerance_sec: float = 2.5,
+    timeline_id: str | None = None,
+    tolerance_sec: float = 5.0,
 ) -> List[str]:
     """Return screenshot file paths closest to the marker moment (best first)."""
-    folder = steam_screenshots_dir(steam_id, app_id, steam_path=steam_path)
+    resolved_steam = steam_path or steam_root_from_clip_path(clip_path)
+    folder = steam_screenshots_dir(steam_id, app_id, steam_path=resolved_steam)
     if not os.path.isdir(folder):
         return []
+
+    vdf_hits = _vdf_screenshot_matches(
+        steam_id=steam_id,
+        app_id=app_id,
+        folder=folder,
+        steam_path=resolved_steam,
+        timeline_id=timeline_id,
+        raw_time_ms=raw_time_ms,
+        json_start_utc=json_start_utc,
+        clip_path=clip_path,
+        marker_time_ms=marker_time_ms,
+        tolerance_sec=tolerance_sec,
+    )
+    if vdf_hits:
+        return vdf_hits
 
     targets = marker_shot_times(
         json_start_utc=json_start_utc,
