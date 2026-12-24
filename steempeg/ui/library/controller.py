@@ -4316,6 +4316,10 @@ class LibraryMixin:
 
         grid.blockSignals(False)
         grid.setUpdatesEnabled(True)
+        try:
+            grid.doItemsLayout()
+        except Exception:
+            pass
         if hasattr(self, "sync_clip_card_edge_roles"):
             QTimer.singleShot(0, self.sync_clip_card_edge_roles)
         # Progressive only attaches ClipCards for the viewport. sortItems moves
@@ -5047,8 +5051,16 @@ class LibraryMixin:
             item.setHidden(True)
 
         if getattr(self, "_clips_progressive_active", False):
-            # Placeholder only — ClipCard waits for viewport materialize.
-            return
+            # Materialize live quiet-appended clips right away (small batch),
+            # keeping bulk scans / offline catch-up viewport-lazy.
+            quiet_live = (
+                bool(getattr(self, "_scan_append_new_only", False))
+                and int(getattr(self, "_scan_inserted", 0) or 0) < 8
+                and not table.isRowHidden(row)
+            )
+            if not quiet_live:
+                # Placeholder only — ClipCard waits for viewport materialize.
+                return
         self._attach_clip_card_to_grid_item(item)
 
     def _publish_deferred_scan_grid_rows(self) -> None:
