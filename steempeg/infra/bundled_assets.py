@@ -35,6 +35,7 @@ _BASE_ASSETS = (
     "theatremode.png",
     "theatremodeclosed.png",
     "trim_icon.png",
+    "trimadvanced.png",
     "cancel.png",
     "linevolume.png",
     "btn_fullscreen.png",
