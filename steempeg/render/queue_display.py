@@ -1,11 +1,8 @@
 """Format render-queue job metadata for list/grid cards."""
 from __future__ import annotations
 
-import glob
 import os
 import re
-import sys
-from functools import lru_cache
 
 from steempeg.core.dash import discovery
 from steempeg.core.trim_model import format_trim_ms, snapshot_from_settings
@@ -113,33 +110,6 @@ def _short_codec(codec_text: str) -> str:
     return codec.split()[0]
 
 
-@lru_cache(maxsize=1)
-def _detect_vaapi_vendor_logo_key() -> str:
-    """Resolve Linux VAAPI GPU vendor logo key from DRM sysfs, if readable."""
-    if not sys.platform.startswith("linux"):
-        return "vaapilogo"
-    vendor_map = {
-        "0x1002": "amdlogo",
-        "0x8086": "intellogo",
-        "0x10de": "nvidialogo",
-    }
-    patterns = (
-        "/sys/class/drm/renderD*/device/vendor",
-        "/sys/class/drm/card*/device/vendor",
-    )
-    for pattern in patterns:
-        for path in sorted(glob.glob(pattern)):
-            try:
-                with open(path, encoding="utf-8") as handle:
-                    vendor = handle.read().strip().lower()
-            except OSError:
-                continue
-            key = vendor_map.get(vendor)
-            if key:
-                return key
-    return "vaapilogo"
-
-
 def encoder_vendor_logo_key(encoder_codec: str = "", encoder_display: str = "") -> str | None:
     """Return the asset stem for the active hardware/software encoder vendor."""
     codec = (encoder_codec or "").strip().lower()
@@ -151,7 +121,7 @@ def encoder_vendor_logo_key(encoder_codec: str = "", encoder_display: str = "") 
     if "qsv" in codec or "quicksync" in disp or "intel" in disp:
         return "intellogo"
     if "vaapi" in codec or "vaapi" in disp:
-        return _detect_vaapi_vendor_logo_key()
+        return "vaapilogo"
     if (
         "cpu" in disp
         or "software" in disp
@@ -313,10 +283,14 @@ def dash_job_summary_parts(
     full_text = format_dash_job_summary(name, settings)
     quality = (settings.quality_text or "").strip()
     is_direct = is_direct_copy_text(quality) and "Target" not in quality
-    if settings.audio_only or is_direct:
+    if settings.audio_only:
         return full_text, None, "", full_text
 
-    vendor_key = encoder_vendor_logo_key(settings.encoder_codec, settings.encoder_display)
+    vendor_key = (
+        "steempeglogo"
+        if is_direct
+        else encoder_vendor_logo_key(settings.encoder_codec, settings.encoder_display)
+    )
     codec = _short_codec(settings.codec_text)
     if not vendor_key or not codec:
         return full_text, None, "", full_text
