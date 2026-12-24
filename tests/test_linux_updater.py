@@ -180,6 +180,57 @@ class LinuxUpdaterTests(unittest.TestCase):
                 if os.path.exists(sh_path):
                     os.remove(sh_path)
 
+    def test_fetch_pages_release_rows_caps_connect_timeout(self) -> None:
+        from steempeg.services import release_catalog
+
+        fake_resp = mock.Mock(status_code=200)
+        fake_resp.json.return_value = {"releases": [{"tag_name": "v64", "draft": False}]}
+        with mock.patch.object(release_catalog.requests, "get", return_value=fake_resp) as get_mock:
+            rows = release_catalog._fetch_pages_release_rows(timeout=10.0)
+
+        self.assertEqual(rows, [{"tag_name": "v64", "draft": False}])
+        self.assertEqual(get_mock.call_args.kwargs.get("timeout"), (1.5, 10.0))
+
+    def test_hidden_update_center_rate_limit_exits_exec_and_emits_finished(self) -> None:
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+
+        from steempeg.services.release_catalog import RateLimitInfo
+        from steempeg.ui import update_center
+
+        app = QApplication.instance() or QApplication([])
+        with (
+            mock.patch.object(update_center, "load_releases_cache", return_value=[]),
+            mock.patch.object(update_center.UpdateCenterDialog, "start_release_check"),
+        ):
+            dlg = update_center.UpdateCenterDialog(local_backups=[])
+            self.assertTrue(dlg._hold_hidden_until_catalog)
+            events: list[str] = []
+            dlg.catalog_check_finished.connect(lambda: events.append("finished"))
+            dlg.rate_limited.connect(lambda info, has_cached: events.append(f"limited:{has_cached}"))
+            dlg._on_fetch_rate_limited(RateLimitInfo(reset_at=0))
+
+            # Safety timer ensures test fails cleanly instead of hanging if exec() stalls.
+            hung: list[bool] = []
+
+            def _timeout() -> None:
+                hung.append(True)
+                dlg.setVisible(True)
+                dlg.reject()
+
+            timer = QTimer()
+            timer.setSingleShot(True)
+            timer.timeout.connect(_timeout)
+            timer.start(1000)
+            rc = dlg.exec()
+            timer.stop()
+            app.processEvents()
+            dlg.deleteLater()
+
+        self.assertFalse(hung, "UpdateCenterDialog.exec() hung while hidden")
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ["finished", "limited:False"])
+
 
 if __name__ == "__main__":
     unittest.main()
