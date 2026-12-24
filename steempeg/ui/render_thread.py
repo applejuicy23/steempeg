@@ -1199,14 +1199,20 @@ class RenderThread(QThread):
                         # Do the final timestamp shift here. -shortest must wait
                         # until after DASH timestamp normalization, if needed.
                         copy_ts_fix += "-avoid_negative_ts make_zero "
+                    copy_input_fix = ""
+                    if is_mpd:
+                        from steempeg.core.dash.health import initial_decode_timeline_jump
+
+                        if initial_decode_timeline_jump(os.path.dirname(mpd)) is not None:
+                            copy_input_fix = "-fflags +igndts "
                     if self.mute_audio:
                         cmd = (
-                            f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" '
+                            f'"{self.ffmpeg_exe}" {copy_input_fix}-i "{safe_mpd}" '
                             f'{fps_arg}-c:v copy {copy_ts_fix}-an -y "{temp_mp4}"'
                         )
                     else:
                         cmd = (
-                            f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" '
+                            f'"{self.ffmpeg_exe}" {copy_input_fix}-i "{safe_mpd}" '
                             f'{fps_arg}-c copy {copy_ts_fix}-y "{temp_mp4}"'
                         )
             elif "Target File Size" in self.quality_text:
