@@ -25,6 +25,20 @@
       "message": "Thanks for installing Steempeg v63! :3"
     },
     {
+      "id": "v64-welcome",
+      "versions": ["64", "64.1"],
+      "title": "Welcome to Steempeg v64!",
+      "message": "Thanks for installing Steempeg v64! :3"
+    },
+    {
+      "id": "v64-known-issues",
+      "versions": ["64"],
+      "critical": true,
+      "title": "Known issues in v64: Direct Copy (Smart Renderer) & PyAV previews",
+      "message": "Direct Copy exports may fail with a timestamp error when Smart Renderer is enabled, and PyAV timeline hover previews fall back to slower FFmpeg decoding in compiled builds. A fix is coming in v64.1.",
+      "details": "We are aware of the following issues in Steempeg v64:\n\n- Direct Copy + Smart Renderer: full-clip Direct Copy exports on healthy HEVC recordings can abort with a false 'Non-monotonic DTS' error. Workaround: turn off Smart Renderer in Render Settings (Export) for Direct Copy exports until v64.1.\n- PyAV timeline hover previews: compiled builds cannot launch the PyAV preview worker and automatically fall back to FFmpeg (hover thumbnails still work, just slower).\n- New clip popup position: the corner notification may occasionally appear offset from the screen corner during fullscreen gaming.\n\nAll of these are fixed for the upcoming v64.1 update."
+    },
+    {
       "id": "v63-hotfix-v63f-available",
       "versions": ["63"],
       "critical": true,
