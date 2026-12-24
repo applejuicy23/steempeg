@@ -41,6 +41,8 @@ def _stop_group(widget: QWidget, attr: str) -> None:
         except RuntimeError:
             pass
         setattr(widget, attr, None)
+        if attr == "_footer_overlay_anim":
+            widget._footer_overlay_anim_show = None  # type: ignore[attr-defined]
 
 
 def _opacity_effect(widget: QWidget) -> QGraphicsOpacityEffect:
@@ -184,20 +186,24 @@ def animate_footer_overlay_widget(
     """Fade the trim tools while adaptive placement owns their geometry."""
     if widget is None:
         return
+    prev_fx = widget.graphicsEffect()
+    prev_o = float(prev_fx.opacity()) if isinstance(prev_fx, QGraphicsOpacityEffect) else None
     _stop_group(widget, "_footer_overlay_anim")
 
     if show:
         widget.show()
         widget.raise_()
         fx = _opacity_effect(widget)
-        fx.setOpacity(0.0)
-        start_o, end_o = 0.0, 1.0
+        start_o = prev_o if (prev_o is not None and 0.0 < prev_o < 1.0) else 0.0
+        fx.setOpacity(start_o)
+        end_o = 1.0
     else:
         if not widget.isVisible():
             return
         fx = _opacity_effect(widget)
-        fx.setOpacity(float(fx.opacity()) if fx.opacity() > 0 else 1.0)
-        start_o, end_o = float(fx.opacity()), 0.0
+        start_o = prev_o if (prev_o is not None and prev_o > 0.0) else 1.0
+        fx.setOpacity(start_o)
+        end_o = 0.0
 
     group = QParallelAnimationGroup(widget)
     o_anim = QPropertyAnimation(fx, b"opacity", widget)
@@ -209,6 +215,7 @@ def animate_footer_overlay_widget(
 
     def _finish() -> None:
         widget._footer_overlay_anim = None  # type: ignore[attr-defined]
+        widget._footer_overlay_anim_show = None  # type: ignore[attr-defined]
         if show:
             _clear_opacity_effect(widget)
             widget.raise_()
@@ -218,6 +225,7 @@ def animate_footer_overlay_widget(
 
     group.finished.connect(_finish)
     widget._footer_overlay_anim = group  # type: ignore[attr-defined]
+    widget._footer_overlay_anim_show = bool(show)  # type: ignore[attr-defined]
     group.start(QAbstractAnimation.DeletionPolicy.KeepWhenStopped)
 
 

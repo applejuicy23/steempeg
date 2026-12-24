@@ -130,9 +130,11 @@ def _apply_trim_tools_visibility(app, tools: QWidget, trim: QWidget, active: boo
     from steempeg.ui.player.controls.footer_pill_anim import animate_footer_overlay_widget
 
     was = bool(tools.isVisible())
-    if active and was:
+    anim = getattr(tools, "_footer_overlay_anim", None)
+    anim_show = getattr(tools, "_footer_overlay_anim_show", None)
+    if active and was and (anim is None or anim_show is True):
         return
-    if (not active) and (not was):
+    if (not active) and (not was) and (anim is None or anim_show is False):
         return
 
     if active:
@@ -146,11 +148,17 @@ def _apply_trim_tools_visibility(app, tools: QWidget, trim: QWidget, active: boo
 
 
 def _ensure_footer_overlay_visible(widget: QWidget) -> None:
-    """Undo a stopped fade that left opacity at 0 while still ``isVisible``."""
+    """Undo a stale fade-out or opacity 0 while still ``isVisible``."""
     if widget is None:
         return
-    if getattr(widget, "_footer_overlay_anim", None) is not None:
-        return
+    anim = getattr(widget, "_footer_overlay_anim", None)
+    anim_show = getattr(widget, "_footer_overlay_anim_show", None)
+    if anim is not None:
+        if anim_show is True:
+            return
+        from steempeg.ui.player.controls.footer_pill_anim import _stop_group
+
+        _stop_group(widget, "_footer_overlay_anim")
     from PySide6.QtWidgets import QGraphicsOpacityEffect
 
     fx = widget.graphicsEffect()
