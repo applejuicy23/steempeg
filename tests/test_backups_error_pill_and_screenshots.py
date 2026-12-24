@@ -95,6 +95,8 @@ class LocalBackupManagementTests(unittest.TestCase):
             )
             self.addCleanup(dlg.close)
             self.assertTrue(dlg._btn_delete_backup.isEnabled())
+            self.assertFalse(dlg._btn_delete_backup.isHidden())
+            self.assertEqual(dlg._btn_delete_backup.text(), "")
             self.assertIsNotNone(dlg._backup_combo)
 
             with mock.patch("steempeg.ui.update_center.steempeg_question", return_value=True):
@@ -104,12 +106,14 @@ class LocalBackupManagementTests(unittest.TestCase):
             self.assertIsNone(dlg._backup_combo)
             self.assertEqual(dlg._backup_version_label.text(), "v62")
             self.assertTrue(dlg._btn_delete_backup.isEnabled())
+            self.assertFalse(dlg._btn_delete_backup.isHidden())
 
             with mock.patch("steempeg.ui.update_center.steempeg_question", return_value=True):
                 dlg._on_delete_backup_clicked()
             self.assertFalse(os.path.exists(b1))
             self.assertEqual(dlg._backup_version_label.text(), "No local backup")
             self.assertFalse(dlg._btn_delete_backup.isEnabled())
+            self.assertTrue(dlg._btn_delete_backup.isHidden())
             self.assertFalse(dlg._btn_restore.isEnabled())
 
 

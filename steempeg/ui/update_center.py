@@ -7,8 +7,19 @@ import re
 import sys
 import webbrowser
 
-from PySide6.QtCore import Qt, QThread, Signal, QSize, QUrl, QObject, QTimer
-from PySide6.QtGui import QIcon, QPainter, QPixmap, QShowEvent, QTextCursor, QTextDocument, QTextImageFormat
+from PySide6.QtCore import Qt, QThread, Signal, QSize, QUrl, QObject, QTimer, QPointF, QRectF
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QImage,
+    QPainter,
+    QPen,
+    QPixmap,
+    QShowEvent,
+    QTextCursor,
+    QTextDocument,
+    QTextImageFormat,
+)
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
     QComboBox,
@@ -217,6 +228,46 @@ def _backup_frame_style() -> str:
     from steempeg.ui import ui_theme as ut
 
     return ut.update_center_backup_frame_stylesheet()
+
+
+def _backup_trash_icon(size: int = 16, color: str = "#ffcccc") -> QIcon:
+    """Paint a crisp 2x-DPR monochrome trash icon for backup deletion."""
+    dpr = 2.0
+    px = max(1, int(round(size * dpr)))
+    img = QImage(px, px, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.scale(px / 16.0, px / 16.0)
+    pen = QPen(
+        QColor(color),
+        1.5,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawLine(QPointF(2.8, 4.4), QPointF(13.2, 4.4))
+    p.drawLine(QPointF(6.0, 2.5), QPointF(10.0, 2.5))
+    p.drawRoundedRect(QRectF(4.2, 4.6, 7.6, 8.8), 1.3, 1.3)
+    p.drawLine(QPointF(6.6, 6.8), QPointF(6.6, 11.4))
+    p.drawLine(QPointF(9.4, 6.8), QPointF(9.4, 11.4))
+    p.end()
+    pix = QPixmap.fromImage(img)
+    pix.setDevicePixelRatio(dpr)
+    return QIcon(pix)
+
+
+def _backup_delete_button_style() -> str:
+    """Circular danger icon button matching Update Center's backup card."""
+    return (
+        "QPushButton { background-color: #3a1d1d; color: #ffcccc;"
+        " border: 1px solid #7a3535; border-radius: 17px; padding: 0px; outline: none; }"
+        " QPushButton:hover { background-color: #522626; border: 1px solid #b84a4a; }"
+        " QPushButton:pressed { background-color: #2c1616; border: 1px solid #7a3535; }"
+        " QPushButton:disabled { background-color: #222222; border: 1px solid #2d2d2d; }"
+    )
 
 
 _SCROLL_STYLE = _scroll_style()
@@ -863,6 +914,7 @@ class UpdateCenterDialog(SteempegDialog):
         self.setMinimumSize(mw, mh)
         self.setMaximumHeight(rh)
         self.resize(rw, rh)
+        self._live_scale_keep_centered = True
         self._releases: list[ReleaseEntry] = []
         self._local_backups = list(local_backups)
         self._install_root = install_root
@@ -991,11 +1043,17 @@ class UpdateCenterDialog(SteempegDialog):
         self._btn_restore.clicked.connect(self._on_restore_clicked)
         backup_btns.addWidget(self._btn_restore, 1)
 
-        self._btn_delete_backup = QPushButton("Delete")
+        self._btn_delete_backup = QPushButton("")
+        self._btn_delete_backup.setFixedSize(34, 34)
+        self._btn_delete_backup.setIcon(_backup_trash_icon(16))
+        self._btn_delete_backup.setIconSize(QSize(16, 16))
         self._btn_delete_backup.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn_delete_backup.setStyleSheet(ut.dialog_btn_danger_stylesheet())
+        self._btn_delete_backup.setStyleSheet(_backup_delete_button_style())
         self._btn_delete_backup.setToolTip("Delete selected local backup")
-        self._btn_delete_backup.setEnabled(bool(self._local_backups))
+        self._btn_delete_backup.setAccessibleName("Delete selected local backup")
+        has_initial_backup = bool(self._local_backups)
+        self._btn_delete_backup.setEnabled(has_initial_backup)
+        self._btn_delete_backup.setVisible(has_initial_backup)
         self._btn_delete_backup.clicked.connect(self._on_delete_backup_clicked)
         backup_btns.addWidget(self._btn_delete_backup, 0)
 
@@ -1652,6 +1710,7 @@ class UpdateCenterDialog(SteempegDialog):
         has_backup = backup is not None
         if hasattr(self, "_btn_delete_backup"):
             self._btn_delete_backup.setEnabled(has_backup)
+            self._btn_delete_backup.setVisible(has_backup)
         if not has_backup:
             self._btn_restore.setText("Restore")
             self._btn_restore.setEnabled(False)
@@ -1763,7 +1822,7 @@ class UpdateCenterDialog(SteempegDialog):
         if hasattr(self, "_btn_restore"):
             self._btn_restore.setStyleSheet(_BTN_SECONDARY)
         if hasattr(self, "_btn_delete_backup"):
-            self._btn_delete_backup.setStyleSheet(ut.dialog_btn_danger_stylesheet())
+            self._btn_delete_backup.setStyleSheet(_backup_delete_button_style())
         if hasattr(self, "_refresh_actions"):
             self._refresh_actions()
         selected = self._selected
