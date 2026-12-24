@@ -299,8 +299,14 @@ class TrimAdvancedSequenceUiTests(unittest.TestCase):
         self.assertEqual(ctrl.sequence, (seg_b.id, seg_a.id))
         dlg_on._on_seq_duplicate()
         self.assertEqual(ctrl.sequence, (seg_b.id, seg_b.id, seg_a.id))
-        self.assertIn("(1,2)", dlg_on._table.item(1, 0).text())
-        self.assertIn("(3)", dlg_on._table.item(0, 0).text())
+        from PySide6.QtCore import Qt
+
+        self.assertEqual(dlg_on._table.item(1, 0).text(), "Trim #2")
+        self.assertEqual(dlg_on._table.item(0, 0).text(), "Trim #1")
+        self.assertEqual(
+            [dlg_on._seq_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(3)],
+            [seg_b.id, seg_b.id, seg_a.id],
+        )
 
 
 class SequenceExportHelpersAndFfmpegTests(unittest.TestCase):
