@@ -158,6 +158,11 @@ _BASE_ASSETS = (
     "deep_search_render.svg",
     "dangerdanger.svg",
     "infoinf.svg",
+    "dash_chevrons.svg",
+    "nvidialogo.svg",
+    "amdlogo.svg",
+    "intellogo.png",
+    "cpulogo.svg",
 )
 
 _HEALTH_ASSETS = tuple(sorted({*HEALTH_ICON_FILES.values(), WARNING_ICON_FILE}))
