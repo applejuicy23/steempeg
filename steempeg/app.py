@@ -3460,7 +3460,10 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         target_w = 40
         if add is not None:
             try:
-                target_w = max(32, int(add.width() or 40))
+                aw = int(add.width() or 40)
+                ah = int(add.height() or aw)
+                target_w = max(24, min(aw, ah))
+                btn.setFixedHeight(target_w)
             except RuntimeError:
                 target_w = 40
 
@@ -4595,21 +4598,26 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 frame.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
                 frame.setStyleSheet(ut.player_chrome_pill_stylesheet(radius=chip_r))
 
-        # Local QSS embeds QToolTip — re-bake after theme switch.
-        _pill_inner = with_tooltip_style(
-            "QPushButton { background: transparent; border-radius: 20px; border: none; }\n"
-            "QPushButton:hover { background: rgba(255, 255, 255, 40); }"
-        )
-        _pill_pressed = with_tooltip_style(
-            "QPushButton { background: transparent; border-radius: 20px; border: none; }\n"
-            "QPushButton:hover { background: rgba(255, 255, 255, 40); }\n"
-            "QPushButton:pressed { background: rgba(255, 255, 255, 60); }"
-        )
-        for attr in ("btn_theater", "btn_fullscreen"):
+        # Local QSS embeds QToolTip — re-bake after theme switch using live button radius
+        # so Qt Fusion never drops border-radius when a pill button is < 40px.
+        def _pill_qss(btn: QWidget, *, pressed: bool) -> str:
+            r = max(1, min(btn.width() or 40, btn.height() or 40) // 2)
+            extra = (
+                "\nQPushButton:pressed { background: rgba(255, 255, 255, 60); }"
+                if pressed
+                else ""
+            )
+            return with_tooltip_style(
+                f"QPushButton {{ background: transparent; border-radius: {r}px; border: none; }}\n"
+                "QPushButton:hover { background: rgba(255, 255, 255, 40); }"
+                + extra
+            )
+
+        for attr in ("btn_theater", "btn_fullscreen", "btn_add_marker"):
             btn = getattr(self, attr, None)
             if btn is not None:
                 try:
-                    btn.setStyleSheet(_pill_inner)
+                    btn.setStyleSheet(_pill_qss(btn, pressed=False))
                 except RuntimeError:
                     pass
         for attr in (
@@ -4623,7 +4631,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             btn = getattr(self, attr, None)
             if btn is not None:
                 try:
-                    btn.setStyleSheet(_pill_pressed)
+                    btn.setStyleSheet(_pill_qss(btn, pressed=True))
                 except RuntimeError:
                     pass
         try:
@@ -4634,13 +4642,6 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             sync_trim_advanced_button_style(self)
         except Exception:
             pass
-        for attr in ("btn_add_marker",):
-            btn = getattr(self, attr, None)
-            if btn is not None:
-                try:
-                    btn.setStyleSheet(_pill_inner)
-                except RuntimeError:
-                    pass
 
         btn_trim = getattr(self, "btn_trim", None)
         if btn_trim is not None:
