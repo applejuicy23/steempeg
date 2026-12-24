@@ -250,6 +250,22 @@ class MarkerSettingsDialog(SteempegDialog):
         if canvas is not None:
             canvas.marker_chrome_changed.connect(self._sync_clip_markers_from_canvas)
 
+    def _prepare_geometry_before_map(self) -> None:
+        """Polish and activate scroll-page layouts before map to prevent scrollbar flash."""
+        super()._prepare_geometry_before_map()
+        for child in self.findChildren(QWidget):
+            child.ensurePolished()
+        for scroll in self.findChildren(QScrollArea):
+            inner = scroll.widget()
+            if inner is not None and inner.layout() is not None:
+                inner.layout().activate()
+        tabs = getattr(self, "_tabs", None)
+        if tabs is not None and tabs.layout() is not None:
+            tabs.layout().activate()
+        if self.layout() is not None:
+            self.layout().activate()
+        self._center_on_parent()
+
     def apply_ui_theme_chrome(self) -> None:
         """Live-retint when Settings switches UI theme while Marker Settings is open."""
         super().apply_ui_theme_chrome()
