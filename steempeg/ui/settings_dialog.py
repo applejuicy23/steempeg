@@ -573,6 +573,7 @@ class SettingsDialog(SteempegDialog):
             self._design_w = _SETTINGS_RAIL_DESIGN_W
             self.setMinimumWidth(_SETTINGS_RAIL_MIN_W)
         self.setMinimumHeight(_SETTINGS_MIN_H)
+        self._live_scale_keep_centered = True
         self._apply_settings_geometry()
 
         settings = prepared_settings if prepared_settings is not None else _load_settings(app)

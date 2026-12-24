@@ -349,11 +349,11 @@ class WindowsNativeScale(InterfaceScaleController):
                             max_h = max(min_h, host.maximumHeight())
                             w = min(
                                 avail.width(),
-                                max(min_w, min(max_w, round(frame.width() / factor))),
+                                max(min_w, min(max_w, frame.width())),
                             )
                             h = min(
                                 avail.height(),
-                                max(min_h, min(max_h, round(frame.height() / factor))),
+                                max(min_h, min(max_h, frame.height())),
                             )
                             cx = frame.x() + frame.width() / 2.0
                             cy = frame.y() + frame.height() / 2.0
