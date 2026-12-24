@@ -5,7 +5,18 @@ import os
 from collections.abc import Callable
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPolygonF, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QIcon,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -19,6 +30,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -39,12 +52,23 @@ from steempeg.ui import ui_theme as ut
 from steempeg.ui.icon_utils import apply_square_icon, square_fit_pixmap
 from steempeg.ui.message_dialog import dialog_theme
 from steempeg.ui.player.trim_controller import TrimStateController
+from steempeg.ui.pro_appearance import accent_qcolor
 from steempeg.ui.widgets.combo_chrome import (
-    combo_popup_item_rules,
+    apply_dark_combo_popup,
+    compact_combo_stylesheet,
     install_wide_contents_combo_popup,
 )
 from steempeg.ui.widgets.dialog_chrome import SteempegDialog
 from steempeg.ui.widgets.pro_badge import ProBadge
+
+_SEQ_ROLE_COLOR = Qt.ItemDataRole.UserRole + 1
+_SEQ_ROLE_TITLE = Qt.ItemDataRole.UserRole + 2
+_SEQ_ROLE_META = Qt.ItemDataRole.UserRole + 3
+_SEQ_CHIP_H = 52
+_SEQ_CHIP_MIN_W = 128
+_SEQ_CHIP_MAX_W = 176
+_SEQ_CHIPS_PER_ROW = 6
+_SEQ_DOT_PX = 10
 
 _COL_SEG = 0
 _COL_START = 1
@@ -202,9 +226,24 @@ def _swatch_pixmap(hex_color: str, size: int) -> QPixmap:
 
 
 class _TimeLineEdit(QLineEdit):
-    """Timecode field where Escape reverts edits instead of closing TA."""
+    """Timecode field matching Preset name chrome with centered leading clock icon."""
 
     escape_pressed = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._clock_size = 15
+        self._clock_gap = 10
+        self._clock_pix = _ta_pixmap("clock", self._clock_size, "#909090")
+        self.setTextMargins(self._clock_size + self._clock_gap - 2, 0, 0, 0)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        x = 1 + self._clock_gap
+        y = (self.height() - self._clock_size) / 2.0
+        painter.drawPixmap(QPointF(float(x), y), self._clock_pix)
+        painter.end()
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape:
@@ -212,6 +251,130 @@ class _TimeLineEdit(QLineEdit):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+class _SequenceListWidget(QListWidget):
+    """Wrapping chip list that recomputes 6-per-row widths on resize/scrollbar change."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._bound_vbar = None
+        self.bind_scrollbar_relayout()
+
+    def bind_scrollbar_relayout(self) -> None:
+        vbar = self.verticalScrollBar()
+        if vbar is None or vbar is self._bound_vbar:
+            return
+        self._bound_vbar = vbar
+        vbar.rangeChanged.connect(lambda _lo, _hi: self.scheduleDelayedItemsLayout())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.scheduleDelayedItemsLayout()
+
+
+class _SequenceChipDelegate(QStyledItemDelegate):
+    """Paint 2-line Sequence Rendering chips: dot + ``Trim #N`` over time/duration."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._title_font = tok.ui_qfont(pixel_size=13, weight=QFont.Weight.Bold)
+        self._meta_font = tok.ui_qfont(pixel_size=12, weight=QFont.Weight.Normal)
+
+    def sizeHint(self, option, index) -> QSize:
+        del option
+        title = str(index.data(_SEQ_ROLE_TITLE) or "")
+        meta = str(index.data(_SEQ_ROLE_META) or "")
+        fm_title = QFontMetrics(self._title_font)
+        fm_meta = QFontMetrics(self._meta_font)
+        top_w = _SEQ_DOT_PX + 7 + fm_title.horizontalAdvance(title)
+        bot_w = fm_meta.horizontalAdvance(meta)
+        content_w = max(_SEQ_CHIP_MIN_W, max(top_w, bot_w) + 22)
+
+        owner = self.parent()
+        if isinstance(owner, QListWidget) and owner.viewport().width() > 0:
+            spacing = owner.spacing()
+            vp_w = owner.viewport().width()
+            slot_w = (vp_w - 2) // _SEQ_CHIPS_PER_ROW
+            target_w = max(_SEQ_CHIP_MIN_W, min(_SEQ_CHIP_MAX_W, slot_w - 2 * spacing))
+            min_fit_w = _SEQ_CHIPS_PER_ROW * (_SEQ_CHIP_MIN_W + 2 * spacing) + 2
+            if vp_w >= min_fit_w:
+                width = target_w
+            else:
+                width = max(_SEQ_CHIP_MIN_W, content_w)
+        else:
+            width = content_w
+        return QSize(width, _SEQ_CHIP_H)
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        p = ut.active_palette()
+        state = option.state
+        selected = bool(state & QStyle.StateFlag.State_Selected)
+        hovered = bool(state & QStyle.StateFlag.State_MouseOver)
+
+        rect = QRectF(option.rect).adjusted(1.0, 1.0, -1.0, -1.0)
+        if selected:
+            fill = accent_qcolor(QColor("#3a2e54"))
+            border = accent_qcolor(QColor("#b29ae7"))
+            border_w = 2.0
+            meta_color = QColor("#e2d9f3")
+        elif hovered:
+            fill = QColor(p.button_secondary_hover_bg)
+            border = accent_qcolor(QColor("#6b5a8e"))
+            border_w = 1.0
+            meta_color = QColor("#bcbcbc")
+        else:
+            fill = QColor(p.button_secondary_bg)
+            border = QColor(p.border_default)
+            border_w = 1.0
+            meta_color = QColor("#a8a8a8")
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.setBrush(fill)
+        painter.setPen(QPen(border, border_w))
+        painter.drawRoundedRect(rect, 10.0, 10.0)
+
+        title = str(index.data(_SEQ_ROLE_TITLE) or "")
+        meta = str(index.data(_SEQ_ROLE_META) or "")
+        dot_color = QColor(str(index.data(_SEQ_ROLE_COLOR) or "#ffcc00"))
+        if not dot_color.isValid():
+            dot_color = QColor("#ffcc00")
+
+        left_x = rect.left() + 11.0
+        top_w = max(0.0, rect.width() - (11.0 + _SEQ_DOT_PX + 7.0 + 10.0))
+        bot_w = max(0.0, rect.width() - 21.0)
+        top_row_rect = QRectF(left_x + _SEQ_DOT_PX + 7.0, rect.top() + 7.0, top_w, 18)
+        bot_row_rect = QRectF(left_x, rect.top() + 27.0, bot_w, 17)
+
+        dot_y = top_row_rect.center().y() - _SEQ_DOT_PX / 2.0
+        painter.setPen(QPen(QColor(255, 255, 255, 70), 1.0))
+        painter.setBrush(dot_color)
+        painter.drawEllipse(QRectF(left_x, dot_y, _SEQ_DOT_PX, _SEQ_DOT_PX))
+
+        painter.setFont(self._title_font)
+        painter.setPen(QColor("#ffffff"))
+        elided_title = QFontMetrics(self._title_font).elidedText(
+            title, Qt.TextElideMode.ElideRight, int(top_w)
+        )
+        painter.drawText(
+            top_row_rect,
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            elided_title,
+        )
+
+        painter.setFont(self._meta_font)
+        painter.setPen(meta_color)
+        elided_meta = QFontMetrics(self._meta_font).elidedText(
+            meta, Qt.TextElideMode.ElideRight, int(bot_w)
+        )
+        painter.drawText(
+            bot_row_rect,
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            elided_meta,
+        )
+        painter.restore()
 
 
 class TrimAdvancedDialog(SteempegDialog):
@@ -256,8 +419,8 @@ class TrimAdvancedDialog(SteempegDialog):
 
         self.setModal(False)
         self.setWindowModality(Qt.WindowModality.NonModal)
-        self.setMinimumSize(940, 620)
-        self.resize(990, 650)
+        self.setMinimumSize(980, 610)
+        self.resize(1060, 650)
 
         root = self.content_layout
         root.setSpacing(12)
@@ -270,6 +433,28 @@ class TrimAdvancedDialog(SteempegDialog):
         self._apply_trim_form_chrome()
         self._connect_controller()
         self._sync_from_controller(self._controller.snapshot, force_fields=True)
+
+    def _prepare_geometry_before_map(self) -> None:
+        """Polish children and activate layouts before first map so SR never shifts."""
+        super()._prepare_geometry_before_map()
+        for child in self.findChildren(QWidget):
+            child.ensurePolished()
+        if hasattr(self, "_btn_start_playhead") and hasattr(self, "_start_edit"):
+            btn_h = max(34, self._btn_start_playhead.sizeHint().height())
+            self._start_edit.setFixedHeight(btn_h)
+            self._end_edit.setFixedHeight(btn_h)
+        for widget in (
+            getattr(self, "_seq_pro_body", None),
+            getattr(self, "_seq_frame", None),
+            getattr(self, "_segments_card", None),
+            getattr(self, "_editor_card", None),
+            self,
+        ):
+            if widget is not None and widget.layout() is not None:
+                widget.layout().activate()
+        if hasattr(self, "_seq_list"):
+            self._seq_list.doItemsLayout()
+        self._center_on_parent()
 
     # -- UI construction ------------------------------------------------------
 
@@ -296,15 +481,7 @@ class TrimAdvancedDialog(SteempegDialog):
             "font-size: 18px; font-weight: bold; background: transparent;"
         )
         header.addWidget(title, 0, Qt.AlignmentFlag.AlignVCenter)
-
         header.addStretch(1)
-
-        self._lbl_summary = QLabel("")
-        self._lbl_summary.setStyleSheet(
-            f"color: {tok.TEXT_MUTED}; font-size: 12px; background: transparent; "
-            f"font-family: {tok.FONT_APP};"
-        )
-        header.addWidget(self._lbl_summary, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(header)
 
     def _build_body(self, root: QVBoxLayout) -> None:
@@ -314,12 +491,22 @@ class TrimAdvancedDialog(SteempegDialog):
         self._segments_card = QFrame()
         self._segments_card.setObjectName("trimSegmentsCard")
         left = QVBoxLayout(self._segments_card)
-        left.setContentsMargins(14, 12, 14, 12)
-        left.setSpacing(10)
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(0)
 
+        self._segments_header = QFrame()
+        self._segments_header.setObjectName("trimSegmentsHeader")
+        seg_head_lay = QHBoxLayout(self._segments_header)
+        seg_head_lay.setContentsMargins(16, 11, 16, 11)
+        seg_head_lay.setSpacing(8)
         self._lbl_segments_title = QLabel("Segments")
-        self._lbl_segments_title.setStyleSheet(_section_qss())
-        left.addWidget(self._lbl_segments_title)
+        self._lbl_segments_title.setStyleSheet(
+            f"color: {tok.TEXT_TITLE}; font-size: 15px; font-weight: bold; "
+            f"background: transparent; border: none; font-family: {tok.FONT_APP};"
+        )
+        seg_head_lay.addWidget(self._lbl_segments_title, 0, Qt.AlignmentFlag.AlignVCenter)
+        seg_head_lay.addStretch(1)
+        left.addWidget(self._segments_header)
 
         self._table = QTableWidget(0, 5)
         self._table.setObjectName("trimSegmentTable")
@@ -350,7 +537,7 @@ class TrimAdvancedDialog(SteempegDialog):
         hdr.setSectionsClickable(False)
         hdr.setStretchLastSection(False)
         hdr.setSectionResizeMode(_COL_SEG, QHeaderView.ResizeMode.Fixed)
-        self._table.setColumnWidth(_COL_SEG, 76)
+        self._table.setColumnWidth(_COL_SEG, 98)
         hdr.setSectionResizeMode(_COL_START, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(_COL_END, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(_COL_DUR, QHeaderView.ResizeMode.Fixed)
@@ -362,23 +549,26 @@ class TrimAdvancedDialog(SteempegDialog):
         self._table.itemDoubleClicked.connect(self._on_table_double_clicked)
         left.addWidget(self._table, 1)
 
-        left_btns = QHBoxLayout()
-        left_btns.setSpacing(6)
+        self._segments_footer = QFrame()
+        self._segments_footer.setObjectName("trimSegmentsFooter")
+        left_btns = QHBoxLayout(self._segments_footer)
+        left_btns.setContentsMargins(14, 10, 14, 10)
+        left_btns.setSpacing(8)
         self._btn_add = QPushButton("+ Add Trim")
         self._btn_add.setObjectName("trimAddAction")
         self._btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_add.clicked.connect(self._on_add_trim)
 
         self._btn_undo = QPushButton("Undo")
-        self._btn_undo.setIcon(_ta_icon("undo", 13))
-        self._btn_undo.setIconSize(QSize(13, 13))
+        self._btn_undo.setIcon(_ta_icon("undo", 15))
+        self._btn_undo.setIconSize(QSize(15, 15))
         self._btn_undo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_undo.setToolTip("Undo last trim change (Ctrl+Z)")
         self._btn_undo.clicked.connect(self._on_undo)
 
         self._btn_redo = QPushButton("Redo")
-        self._btn_redo.setIcon(_ta_icon("redo", 13))
-        self._btn_redo.setIconSize(QSize(13, 13))
+        self._btn_redo.setIcon(_ta_icon("redo", 15))
+        self._btn_redo.setIconSize(QSize(15, 15))
         self._btn_redo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_redo.setToolTip("Redo trim change (Ctrl+Y)")
         self._btn_redo.clicked.connect(self._on_redo)
@@ -387,15 +577,15 @@ class TrimAdvancedDialog(SteempegDialog):
         left_btns.addStretch(1)
         left_btns.addWidget(self._btn_undo)
         left_btns.addWidget(self._btn_redo)
-        left.addLayout(left_btns)
+        left.addWidget(self._segments_footer)
 
         columns.addWidget(self._segments_card, 6)
 
         self._editor_card = QFrame()
         self._editor_card.setObjectName("trimEditorCard")
         right = QVBoxLayout(self._editor_card)
-        right.setContentsMargins(14, 12, 14, 12)
-        right.setSpacing(8)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
         self._right_stack = QStackedWidget()
         self._right_stack.setStyleSheet("background: transparent; border: none;")
 
@@ -420,37 +610,43 @@ class TrimAdvancedDialog(SteempegDialog):
         editor_page.setStyleSheet("background: transparent; border: none;")
         ed = QVBoxLayout(editor_page)
         ed.setContentsMargins(0, 0, 0, 0)
-        ed.setSpacing(8)
+        ed.setSpacing(0)
 
-        ed_head = QHBoxLayout()
+        self._editor_header = QFrame()
+        self._editor_header.setObjectName("trimEditorHeader")
+        ed_head = QHBoxLayout(self._editor_header)
+        ed_head.setContentsMargins(16, 11, 16, 11)
         ed_head.setSpacing(8)
         self._ed_swatch = QLabel()
         self._ed_swatch.setFixedSize(_SWATCH_HEAD_PX, _SWATCH_HEAD_PX)
         self._ed_swatch.setStyleSheet("background: transparent; border: none;")
         self._ed_title = QLabel("Trim #1")
-        self._ed_title.setStyleSheet(_section_qss())
-        self._ed_id_lbl = QLabel("")
-        self._ed_id_lbl.setStyleSheet(_hint_qss())
-        self._ed_dur_lbl = QLabel("")
-        self._ed_dur_lbl.setStyleSheet(_hint_qss())
+        self._ed_title.setStyleSheet(
+            f"color: {tok.TEXT_TITLE}; font-size: 15px; font-weight: bold; "
+            f"background: transparent; border: none; font-family: {tok.FONT_APP};"
+        )
         ed_head.addWidget(self._ed_swatch, 0, Qt.AlignmentFlag.AlignVCenter)
         ed_head.addWidget(self._ed_title, 0, Qt.AlignmentFlag.AlignVCenter)
-        ed_head.addWidget(self._ed_id_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         ed_head.addStretch(1)
-        ed_head.addWidget(self._ed_dur_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
-        ed.addLayout(ed_head)
+        ed.addWidget(self._editor_header)
 
+        self._editor_body = QWidget()
+        self._editor_body.setObjectName("trimEditorBody")
+        self._editor_body.setStyleSheet("background: transparent; border: none;")
+        ed_body = QVBoxLayout(self._editor_body)
+        ed_body.setContentsMargins(16, 12, 16, 12)
+        ed_body.setSpacing(12)
+
+        start_group = QVBoxLayout()
+        start_group.setContentsMargins(0, 0, 0, 0)
+        start_group.setSpacing(4)
         lbl_start = QLabel("Start")
         lbl_start.setStyleSheet(_field_label_qss())
-        ed.addWidget(lbl_start)
+        start_group.addWidget(lbl_start)
         start_row = QHBoxLayout()
-        start_row.setSpacing(6)
+        start_row.setSpacing(8)
         self._start_edit = _TimeLineEdit()
         self._start_edit.setPlaceholderText("MM:SS.mmm")
-        self._start_edit.addAction(
-            _ta_icon("clock", 14, "#909090"),
-            QLineEdit.ActionPosition.LeadingPosition,
-        )
         self._start_edit.textEdited.connect(lambda _t: self._on_field_edited(self._start_edit))
         self._start_edit.returnPressed.connect(
             lambda: self._commit_bound(True, revert_on_invalid=False)
@@ -460,30 +656,26 @@ class TrimAdvancedDialog(SteempegDialog):
         )
         self._start_edit.escape_pressed.connect(lambda: self._revert_field(True))
         self._btn_start_playhead = QPushButton("Playhead")
-        self._btn_start_playhead.setIcon(_ta_icon("playhead", 13))
-        self._btn_start_playhead.setIconSize(QSize(13, 13))
+        self._btn_start_playhead.setIcon(_ta_icon("playhead", 15))
+        self._btn_start_playhead.setIconSize(QSize(15, 15))
         self._btn_start_playhead.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_start_playhead.setToolTip("Set Start to current playhead")
         self._btn_start_playhead.clicked.connect(self._on_start_playhead)
         start_row.addWidget(self._start_edit, 1)
         start_row.addWidget(self._btn_start_playhead)
-        ed.addLayout(start_row)
+        start_group.addLayout(start_row)
+        ed_body.addLayout(start_group)
 
-        self._lbl_start_bounds = QLabel("")
-        self._lbl_start_bounds.setStyleSheet(_hint_qss())
-        ed.addWidget(self._lbl_start_bounds)
-
+        end_group = QVBoxLayout()
+        end_group.setContentsMargins(0, 0, 0, 0)
+        end_group.setSpacing(4)
         lbl_end = QLabel("End")
         lbl_end.setStyleSheet(_field_label_qss())
-        ed.addWidget(lbl_end)
+        end_group.addWidget(lbl_end)
         end_row = QHBoxLayout()
-        end_row.setSpacing(6)
+        end_row.setSpacing(8)
         self._end_edit = _TimeLineEdit()
         self._end_edit.setPlaceholderText("MM:SS.mmm")
-        self._end_edit.addAction(
-            _ta_icon("clock", 14, "#909090"),
-            QLineEdit.ActionPosition.LeadingPosition,
-        )
         self._end_edit.textEdited.connect(lambda _t: self._on_field_edited(self._end_edit))
         self._end_edit.returnPressed.connect(
             lambda: self._commit_bound(False, revert_on_invalid=False)
@@ -493,49 +685,49 @@ class TrimAdvancedDialog(SteempegDialog):
         )
         self._end_edit.escape_pressed.connect(lambda: self._revert_field(False))
         self._btn_end_playhead = QPushButton("Playhead")
-        self._btn_end_playhead.setIcon(_ta_icon("playhead", 13))
-        self._btn_end_playhead.setIconSize(QSize(13, 13))
+        self._btn_end_playhead.setIcon(_ta_icon("playhead", 15))
+        self._btn_end_playhead.setIconSize(QSize(15, 15))
         self._btn_end_playhead.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_end_playhead.setToolTip("Set End to current playhead")
         self._btn_end_playhead.clicked.connect(self._on_end_playhead)
         end_row.addWidget(self._end_edit, 1)
         end_row.addWidget(self._btn_end_playhead)
-        ed.addLayout(end_row)
-
-        self._lbl_end_bounds = QLabel("")
-        self._lbl_end_bounds.setStyleSheet(_hint_qss())
-        ed.addWidget(self._lbl_end_bounds)
+        end_group.addLayout(end_row)
+        ed_body.addLayout(end_group)
 
         self._lbl_validation = QLabel("")
         self._lbl_validation.setWordWrap(True)
-        self._lbl_validation.setMinimumHeight(18)
         self._lbl_validation.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         self._set_validation_message("")
-        ed.addWidget(self._lbl_validation)
+        ed_body.addWidget(self._lbl_validation)
 
-        ed.addStretch(1)
+        ed_body.addStretch(1)
+        ed.addWidget(self._editor_body, 1)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(6)
+        self._editor_footer = QFrame()
+        self._editor_footer.setObjectName("trimEditorFooter")
+        actions = QHBoxLayout(self._editor_footer)
+        actions.setContentsMargins(14, 10, 14, 10)
+        actions.setSpacing(8)
         self._btn_split = QPushButton("Split")
-        self._btn_split.setIcon(_ta_icon("scissors", 13))
-        self._btn_split.setIconSize(QSize(13, 13))
+        self._btn_split.setIcon(_ta_icon("scissors", 15))
+        self._btn_split.setIconSize(QSize(15, 15))
         self._btn_split.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_split.setToolTip("Split segment at playhead (or midpoint)")
         self._btn_split.clicked.connect(self._on_split_segment)
 
         self._btn_jump = QPushButton("Jump to Start")
-        self._btn_jump.setIcon(_ta_icon("jump_start", 13))
-        self._btn_jump.setIconSize(QSize(13, 13))
+        self._btn_jump.setIcon(_ta_icon("jump_start", 15))
+        self._btn_jump.setIconSize(QSize(15, 15))
         self._btn_jump.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_jump.clicked.connect(self._on_jump_to_start)
 
         self._btn_repeat_seg = QPushButton("Repeat")
         self._btn_repeat_seg.setObjectName("trimRepeatAction")
-        self._btn_repeat_seg.setIcon(_ta_icon("repeat", 13))
-        self._btn_repeat_seg.setIconSize(QSize(13, 13))
+        self._btn_repeat_seg.setIcon(_ta_icon("repeat", 15))
+        self._btn_repeat_seg.setIconSize(QSize(15, 15))
         self._btn_repeat_seg.setCheckable(True)
         self._btn_repeat_seg.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_repeat_seg.setToolTip("Loop only this Trim segment during playback")
@@ -543,8 +735,8 @@ class TrimAdvancedDialog(SteempegDialog):
 
         self._btn_remove = QPushButton("Remove Trim")
         self._btn_remove.setObjectName("trimDangerAction")
-        self._btn_remove.setIcon(_ta_icon("trash", 13, "#f87171"))
-        self._btn_remove.setIconSize(QSize(13, 13))
+        self._btn_remove.setIcon(_ta_icon("trash", 15, "#f87171"))
+        self._btn_remove.setIconSize(QSize(15, 15))
         self._btn_remove.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_remove.clicked.connect(self._on_remove_segment)
 
@@ -552,7 +744,7 @@ class TrimAdvancedDialog(SteempegDialog):
         actions.addWidget(self._btn_jump)
         actions.addWidget(self._btn_repeat_seg)
         actions.addWidget(self._btn_remove)
-        ed.addLayout(actions)
+        ed.addWidget(self._editor_footer)
 
         self._right_stack.addWidget(empty_page)
         self._right_stack.addWidget(editor_page)
@@ -567,33 +759,50 @@ class TrimAdvancedDialog(SteempegDialog):
         self._seq_frame = QFrame()
         self._seq_frame.setObjectName("trimSequencePanel")
         seq_lay = QVBoxLayout(self._seq_frame)
-        seq_lay.setContentsMargins(14, 12, 14, 12)
+        seq_lay.setContentsMargins(16, 12, 16, 12)
         seq_lay.setSpacing(10)
 
         head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(8)
         seq_icon = QLabel()
-        seq_icon.setFixedSize(16, 16)
+        seq_icon.setFixedSize(18, 18)
         seq_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         seq_icon.setStyleSheet("background: transparent; border: none;")
-        seq_icon.setPixmap(_ta_pixmap("sequence", 16, "#d8d8d8"))
+        seq_icon.setPixmap(_ta_pixmap("sequence", 18, "#e0e0e0"))
         head.addWidget(seq_icon, 0, Qt.AlignmentFlag.AlignVCenter)
 
         lbl_seq = QLabel("Sequence Rendering")
-        lbl_seq.setStyleSheet(_section_qss())
+        lbl_seq.setStyleSheet(
+            f"color: {tok.TEXT_TITLE}; font-size: 16px; font-weight: bold; "
+            f"background: transparent; border: none; font-family: {tok.FONT_APP};"
+        )
         head.addWidget(lbl_seq, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self._seq_pro_badge = ProBadge(size="title")
+        self._seq_pro_badge = ProBadge(size="splash")
         head.addWidget(self._seq_pro_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         head.addStretch(1)
 
-        self._lbl_seq_export = QLabel("Export:")
-        self._lbl_seq_export.setStyleSheet(_hint_qss())
+        self._lbl_seq_export = QLabel("Export")
+        self._lbl_seq_export.setStyleSheet(
+            f"color: #888888; font-weight: bold; font-family: {tok.FONT_APP}; "
+            "font-size: 13px; background: transparent; border: none;"
+        )
         head.addWidget(self._lbl_seq_export, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._combo_export_mode = QComboBox()
+        self._combo_export_mode.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._combo_export_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self._combo_export_mode.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
         self._combo_export_mode.addItem("Joined (1 video)", EXPORT_MODE_JOINED)
         self._combo_export_mode.addItem("Separate clips", EXPORT_MODE_SEPARATE)
+        self._combo_export_mode.setFont(
+            tok.pin_ui_font(
+                self._combo_export_mode.font(), pixel_size=13, weight=QFont.Weight.Bold
+            )
+        )
         install_wide_contents_combo_popup(self._combo_export_mode)
         self._combo_export_mode.currentIndexChanged.connect(self._on_export_mode_changed)
         head.addWidget(self._combo_export_mode, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -603,33 +812,36 @@ class TrimAdvancedDialog(SteempegDialog):
         self._seq_pro_body.setStyleSheet("background: transparent; border: none;")
         body_lay = QVBoxLayout(self._seq_pro_body)
         body_lay.setContentsMargins(0, 0, 0, 0)
-        body_lay.setSpacing(8)
+        body_lay.setSpacing(10)
 
-        self._seq_list = QListWidget()
+        self._seq_list = _SequenceListWidget()
         self._seq_list.setObjectName("trimSequenceList")
-        self._seq_list.setFixedHeight(66)
+        self._seq_list.setFixedHeight(76)
         self._seq_list.setFlow(QListWidget.Flow.LeftToRight)
         self._seq_list.setWrapping(True)
         self._seq_list.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self._seq_list.setSpacing(6)
-        self._seq_list.setIconSize(QSize(_SWATCH_LIST_PX, _SWATCH_LIST_PX))
+        self._seq_list.setSpacing(4)
+        self._seq_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._seq_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self._seq_list.setMouseTracking(True)
         self._seq_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._seq_list.setItemDelegate(_SequenceChipDelegate(self._seq_list))
         self._seq_list.itemSelectionChanged.connect(self._sync_sequence_buttons)
         self._seq_list.itemDoubleClicked.connect(self._on_seq_item_double_clicked)
         body_lay.addWidget(self._seq_list)
 
         seq_btns = QHBoxLayout()
-        seq_btns.setSpacing(6)
+        seq_btns.setSpacing(8)
         self._btn_seq_left = QPushButton("Move Left")
-        self._btn_seq_left.setIcon(_ta_icon("left", 12))
-        self._btn_seq_left.setIconSize(QSize(12, 12))
+        self._btn_seq_left.setIcon(_ta_icon("left", 13))
+        self._btn_seq_left.setIconSize(QSize(13, 13))
         self._btn_seq_left.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_seq_left.setToolTip("Move selected step earlier")
         self._btn_seq_left.clicked.connect(lambda: self._on_seq_move(-1))
 
         self._btn_seq_right = QPushButton("Move Right")
-        self._btn_seq_right.setIcon(_ta_icon("right", 12))
-        self._btn_seq_right.setIconSize(QSize(12, 12))
+        self._btn_seq_right.setIcon(_ta_icon("right", 13))
+        self._btn_seq_right.setIconSize(QSize(13, 13))
         self._btn_seq_right.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self._btn_seq_right.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_seq_right.setToolTip("Move selected step later")
@@ -646,15 +858,15 @@ class TrimAdvancedDialog(SteempegDialog):
         self._btn_seq_add_active.clicked.connect(self._on_seq_append_active)
 
         self._btn_seq_remove = QPushButton("Remove Step")
-        self._btn_seq_remove.setIcon(_ta_icon("trash", 13))
-        self._btn_seq_remove.setIconSize(QSize(13, 13))
+        self._btn_seq_remove.setIcon(_ta_icon("trash", 15))
+        self._btn_seq_remove.setIconSize(QSize(15, 15))
         self._btn_seq_remove.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_seq_remove.setToolTip("Remove selected step from the render sequence")
         self._btn_seq_remove.clicked.connect(self._on_seq_remove)
 
         self._btn_seq_reset = QPushButton("Reset Order")
-        self._btn_seq_reset.setIcon(_ta_icon("reset", 13))
-        self._btn_seq_reset.setIconSize(QSize(13, 13))
+        self._btn_seq_reset.setIcon(_ta_icon("reset", 15))
+        self._btn_seq_reset.setIconSize(QSize(15, 15))
         self._btn_seq_reset.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_seq_reset.setToolTip("Reset sequence to timeline order")
         self._btn_seq_reset.clicked.connect(self._on_seq_reset)
@@ -716,41 +928,46 @@ class TrimAdvancedDialog(SteempegDialog):
         self._apply_trim_form_chrome()
 
     def _apply_trim_form_chrome(self) -> None:
-        from steempeg.ui.library.library_styles import install_library_vertical_scrollbar
+        from steempeg.ui.library.library_styles import (
+            LIBRARY_SCROLLBAR_VERTICAL,
+            install_library_vertical_scrollbar,
+        )
         from steempeg.ui.window_chrome import _TrafficLight
 
         p = ut.active_palette()
-        c = ut.combo_chrome_colors()
-        field_qss = ut.marker_settings_field_stylesheet()
+        card_divider = "#3a3a3a" if p.name == ut.UI_THEME_DEFAULT else p.button_secondary_border
+        table_body_bg = "#252525" if p.name == ut.UI_THEME_DEFAULT else p.bg_clip_card_plate
+        table_header_bg = ut.neo_settings_panel_background()
+        field_qss = ut.presets_line_edit_stylesheet()
         host_qss = ut.marker_settings_list_host_stylesheet()
-        secondary = ut.dash_secondary_button_stylesheet(
-            font=12, radius=8, pad="5px 11px"
-        )
+        secondary = ut.settings_dialog_secondary_button_stylesheet()
         repeat_qss = (
             secondary
             + " QPushButton:checked {"
-            " background-color: #3a2e54; border: 1px solid #b29ae7; color: #f0ecff; }"
+            " background-color: #3a2e54; border: 2px solid #b29ae7; color: #f0ecff; }"
             " QPushButton:checked:hover {"
-            " background-color: #4a3d66; border: 1px solid #c4b5e8; }"
+            " background-color: #4a3d66; border: 2px solid #c4b5e8; }"
         )
         add_qss = (
             f"QPushButton {{ background-color: #292236; color: #f0ecff;"
-            f" border: 1px solid #6b5a8e; border-radius: 8px; padding: 6px 14px;"
-            f" font-family: {tok.FONT_APP}; font-size: 12px; font-weight: bold; }}"
-            " QPushButton:hover { background-color: #3a324a; border-color: #b29ae7; }"
-            " QPushButton:pressed { background-color: #221c2e; border-color: #8e7cc3; }"
+            f" border: 2px solid #6b5a8e; border-radius: 8px; padding: 8px 16px;"
+            f" font-family: {tok.FONT_APP}; font-size: 12px; font-weight: bold;"
+            " outline: none; }"
+            " QPushButton:hover { background-color: #3a324a; border: 2px solid #b29ae7; }"
+            " QPushButton:pressed { background-color: #221c2e; border: 2px solid #8e7cc3; }"
             f" QPushButton:disabled {{ background-color: {p.button_disabled_bg};"
-            f" color: #666666; border: 1px solid {p.button_disabled_border}; }}"
+            f" color: #555555; border: 2px solid {p.button_disabled_border}; }}"
         )
         danger_card_qss = (
             f"QPushButton {{ background-color: #3a1d1d; color: #ffcccc;"
-            f" border: 1px solid #7a3535; border-radius: 8px; padding: 5px 11px;"
-            f" font-family: {tok.FONT_APP}; font-size: 12px; font-weight: bold; }}"
-            " QPushButton:hover { background-color: #522626; border-color: #9a4545;"
+            f" border: 2px solid #7a3535; border-radius: 8px; padding: 8px 16px;"
+            f" font-family: {tok.FONT_APP}; font-size: 12px; font-weight: bold;"
+            " outline: none; }"
+            " QPushButton:hover { background-color: #522626; border: 2px solid #9a4545;"
             " color: #ffffff; }"
-            " QPushButton:pressed { background-color: #2c1616; border-color: #7a3535; }"
+            " QPushButton:pressed { background-color: #2c1616; border: 2px solid #7a3535; }"
             f" QPushButton:disabled {{ background-color: {p.button_disabled_bg};"
-            f" color: #666666; border: 1px solid {p.button_disabled_border}; }}"
+            f" color: #555555; border: 2px solid {p.button_disabled_border}; }}"
         )
         row_del_qss = (
             "QPushButton#trimRowDeleteBtn { background: transparent; border: none;"
@@ -773,49 +990,64 @@ class TrimAdvancedDialog(SteempegDialog):
                     ut.render_settings_plate_stylesheet(radius=12, object_name=obj_name),
                 )
 
-        ut.set_stylesheet_if_changed(self._table, host_qss)
+        for header_frame, obj_name in (
+            (getattr(self, "_segments_header", None), "trimSegmentsHeader"),
+            (getattr(self, "_editor_header", None), "trimEditorHeader"),
+        ):
+            if header_frame is not None:
+                ut.set_stylesheet_if_changed(
+                    header_frame,
+                    f"QFrame#{obj_name} {{ background: transparent; border: none;"
+                    f" border-bottom: 1px solid {card_divider}; }}",
+                )
+
+        for footer_frame, obj_name in (
+            (getattr(self, "_segments_footer", None), "trimSegmentsFooter"),
+            (getattr(self, "_editor_footer", None), "trimEditorFooter"),
+        ):
+            if footer_frame is not None:
+                ut.set_stylesheet_if_changed(
+                    footer_frame,
+                    f"QFrame#{obj_name} {{ background: transparent; border: none;"
+                    f" border-top: 1px solid {card_divider}; }}",
+                )
+
+        table_qss = host_qss + (
+            f"\nQTableWidget#trimSegmentTable {{"
+            f" background-color: {table_body_bg}; border: none; border-radius: 0px; }}"
+            f"\nQTableWidget#trimSegmentTable QHeaderView {{"
+            f" background-color: {table_header_bg}; border: none; }}"
+            f"\nQTableWidget#trimSegmentTable QHeaderView::section {{"
+            f" background-color: {table_header_bg}; color: #e0e0e0; padding: 7px 8px;"
+            f" border: none; border-bottom: 1px solid {card_divider};"
+            f" font-family: {tok.FONT_APP}; font-size: 13px; font-weight: bold; }}"
+            f"\nQTableWidget#trimSegmentTable QTableCornerButton::section {{"
+            f" background-color: {table_header_bg}; border: none; }}"
+        )
+        ut.set_stylesheet_if_changed(self._table, table_qss)
         install_library_vertical_scrollbar(self._table)
 
         if hasattr(self, "_seq_list"):
             seq_bg = "#252525" if p.name == ut.UI_THEME_DEFAULT else p.bg_clip_card_plate
             seq_qss = (
                 f"QListWidget#trimSequenceList {{ background-color: {seq_bg};"
-                f" border: 1px solid {p.border_card}; border-radius: 8px; padding: 6px;"
-                f" color: {tok.TEXT_PRIMARY}; font-family: {tok.FONT_APP};"
-                " font-size: 12px; font-weight: bold; outline: none; }"
-                f" QListWidget#trimSequenceList::item {{"
-                f" background-color: {p.button_secondary_bg};"
-                f" border: 1px solid {p.border_default}; border-radius: 8px;"
-                " padding: 6px 12px; margin-right: 4px; }"
-                " QListWidget#trimSequenceList::item:hover:!selected {"
-                f" background-color: {p.button_secondary_hover_bg};"
-                " border-color: #6b5a8e; }"
-                " QListWidget#trimSequenceList::item:selected {"
-                " background-color: #3a2e54; border: 1px solid #b29ae7;"
-                " color: #ffffff; }"
+                f" border: 1px solid {p.border_card}; border-radius: 10px;"
+                " padding: 6px; outline: none; }"
+                " QListWidget#trimSequenceList::item {"
+                " background: transparent; border: none; padding: 0px; margin: 0px; }"
+                + LIBRARY_SCROLLBAR_VERTICAL
             )
             ut.set_stylesheet_if_changed(self._seq_list, seq_qss)
+            install_library_vertical_scrollbar(self._seq_list)
+            if isinstance(self._seq_list, _SequenceListWidget):
+                self._seq_list.bind_scrollbar_relayout()
 
         if hasattr(self, "_combo_export_mode"):
-            arrow_path = get_resource_path("arrow.png").replace("\\", "/")
-            arrow_rule = (
-                f" QComboBox::down-arrow {{ image: url('{arrow_path}');"
-                " width: 10px; height: 10px; }"
-                if os.path.isfile(arrow_path)
-                else ""
+            ut.set_stylesheet_if_changed(
+                self._combo_export_mode,
+                compact_combo_stylesheet(settings_popup=True),
             )
-            combo_qss = (
-                f"QComboBox {{ background-color: {c.field_bg}; color: #f0f0f0;"
-                f" border: 1px solid {c.field_border}; border-radius: 6px;"
-                f" padding: 4px 28px 4px 10px; font-size: 12px; font-family: {tok.FONT_APP};"
-                f" min-height: 24px; }}"
-                " QComboBox:focus, QComboBox:hover { border-color: #6b5a8e; }"
-                " QComboBox::drop-down { subcontrol-origin: padding;"
-                " subcontrol-position: top right; border: none; width: 24px; }"
-                + arrow_rule
-                + combo_popup_item_rules()
-            )
-            ut.set_stylesheet_if_changed(self._combo_export_mode, combo_qss)
+            apply_dark_combo_popup(self._combo_export_mode)
 
         for edit in (self._start_edit, self._end_edit):
             ut.set_stylesheet_if_changed(edit, field_qss)
@@ -839,6 +1071,10 @@ class TrimAdvancedDialog(SteempegDialog):
                 ut.set_stylesheet_if_changed(btn, row_del_qss)
             else:
                 ut.set_stylesheet_if_changed(btn, secondary)
+
+        btn_h = max(34, self._btn_start_playhead.sizeHint().height())
+        for edit in (self._start_edit, self._end_edit):
+            edit.setFixedHeight(btn_h)
 
         badge = getattr(self, "_seq_pro_badge", None)
         if badge is not None:
@@ -928,6 +1164,7 @@ class TrimAdvancedDialog(SteempegDialog):
         if not text:
             self._lbl_validation.setText("")
             self._lbl_validation.setStyleSheet(_hint_qss())
+            self._lbl_validation.setVisible(False)
             return
         color = "#f87171" if error else "#fbbf24"
         self._lbl_validation.setText(text)
@@ -935,6 +1172,7 @@ class TrimAdvancedDialog(SteempegDialog):
             f"color: {color}; font-size: 12px; background: transparent; "
             f"font-family: {tok.FONT_APP};"
         )
+        self._lbl_validation.setVisible(True)
 
     def _clear_legacy_staging(self) -> None:
         canvas = getattr(getattr(self._app, "custom_timeline", None), "canvas", None)
@@ -1036,16 +1274,7 @@ class TrimAdvancedDialog(SteempegDialog):
         seg: TrimSegment,
         force_hours: bool,
     ) -> None:
-        snap = self._controller.snapshot
-        if snap.has_custom_sequence or snap.is_separate_export:
-            positions = snap.sequence_positions_for(seg.id)
-            if positions:
-                badge = f"({','.join(str(p) for p in positions)})"
-            else:
-                badge = "(—)"
-            idx_text = f"#{row_idx + 1} {badge}"
-        else:
-            idx_text = f"#{row_idx + 1}"
+        idx_text = f"Trim #{row_idx + 1}"
         start_text = format_trim_ms(seg.start_ms, force_hours=force_hours)
         end_text = format_trim_ms(seg.end_ms, force_hours=force_hours)
         dur_text = format_trim_ms(seg.duration_ms, force_hours=force_hours)
@@ -1125,12 +1354,13 @@ class TrimAdvancedDialog(SteempegDialog):
 
         self._right_stack.setCurrentIndex(1)
         idx = self._controller.index_of(seg.id)
+        num = idx + 1 if idx >= 0 else 1
+        dur_text = format_trim_ms(seg.duration_ms, force_hours=force_hours)
         self._ed_swatch.setPixmap(_swatch_pixmap(seg.color, _SWATCH_HEAD_PX))
-        self._ed_title.setText(f"Trim #{idx + 1 if idx >= 0 else 1}")
-        self._ed_id_lbl.setText(f"ID: {seg.id}")
-        self._ed_dur_lbl.setText(
-            f"Duration: {format_trim_ms(seg.duration_ms, force_hours=force_hours)}"
-        )
+        self._ed_title.setText(f"Trim #{num}")
+        meta_tip = f"Trim #{num}\nID: {seg.id}\nDuration: {dur_text}"
+        self._ed_title.setToolTip(meta_tip)
+        self._ed_swatch.setToolTip(meta_tip)
 
         self._update_field_text(
             self._start_edit,
@@ -1142,24 +1372,6 @@ class TrimAdvancedDialog(SteempegDialog):
             format_trim_ms(seg.end_ms, force_hours=force_hours),
             force=force_fields,
         )
-
-        bounds = self._controller.neighbor_bounds(seg.id)
-        min_len = self._controller.effective_min_segment_ms
-        if bounds is not None:
-            left_limit, right_limit = bounds
-            max_start = max(left_limit, seg.end_ms - min_len)
-            min_end = min(right_limit, seg.start_ms + min_len)
-            self._lbl_start_bounds.setText(
-                f"Allowed: {format_trim_ms(left_limit, force_hours=force_hours)} – "
-                f"{format_trim_ms(max_start, force_hours=force_hours)}"
-            )
-            self._lbl_end_bounds.setText(
-                f"Allowed: {format_trim_ms(min_end, force_hours=force_hours)} – "
-                f"{format_trim_ms(right_limit, force_hours=force_hours)}"
-            )
-        else:
-            self._lbl_start_bounds.setText("")
-            self._lbl_end_bounds.setText("")
 
         self._btn_split.setEnabled(self._split_target_ms(seg) is not None)
         self._btn_jump.setEnabled(True)
@@ -1179,30 +1391,11 @@ class TrimAdvancedDialog(SteempegDialog):
         snapshot: TrimSnapshot,
         force_hours: bool,
     ) -> None:
+        del force_hours
         if snapshot.is_trim_mode and segs:
-            count = len(segs)
-            self._lbl_segments_title.setText(f"Segments ({count})")
-            noun = "segment" if count == 1 else "segments"
-            total = format_trim_ms(snapshot.total_duration_ms, force_hours=force_hours)
-            if snapshot.is_separate_export:
-                steps = len(snapshot.ordered_segments())
-                self._lbl_summary.setText(
-                    f"{count} {noun} • {steps} separate • Total {total}"
-                )
-            elif snapshot.has_custom_sequence:
-                steps = len(snapshot.ordered_segments())
-                self._lbl_summary.setText(
-                    f"{count} {noun} • {steps} steps (SR) • Total {total}"
-                )
-            else:
-                self._lbl_summary.setText(f"{count} {noun} • Total {total}")
-        elif self._controller.duration_ms > 0:
-            self._lbl_segments_title.setText("Segments")
-            clip_dur = format_trim_ms(self._controller.duration_ms, force_hours=force_hours)
-            self._lbl_summary.setText(f"No trim segments • Clip {clip_dur}")
+            self._lbl_segments_title.setText(f"Segments ({len(segs)})")
         else:
             self._lbl_segments_title.setText("Segments")
-            self._lbl_summary.setText("No clip loaded")
 
         has_free = bool(self._controller.free_gaps())
         self._btn_add.setEnabled(has_free)
@@ -1263,9 +1456,13 @@ class TrimAdvancedDialog(SteempegDialog):
                         seg_num, seg = entry
                         dur_s = f"{seg.duration_ms / 1000.0:.1f}s"
                         start_str = format_trim_ms(seg.start_ms, force_hours=force_hours)
-                        label = f"({step}) #{seg_num} • {start_str} ({dur_s})"
-                        item = QListWidgetItem(self._swatch_icon(seg.color), label)
+                        title = f"Trim #{seg_num}"
+                        meta = f"{start_str} ({dur_s})"
+                        item = QListWidgetItem(f"{title} {meta}")
                         item.setData(Qt.ItemDataRole.UserRole, sid)
+                        item.setData(_SEQ_ROLE_COLOR, seg.color)
+                        item.setData(_SEQ_ROLE_TITLE, title)
+                        item.setData(_SEQ_ROLE_META, meta)
                         item.setToolTip(
                             f"Step {step}: Trim #{seg_num} "
                             f"({format_trim_ms(seg.start_ms, force_hours=force_hours)} – "
