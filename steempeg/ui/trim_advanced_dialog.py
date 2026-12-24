@@ -91,7 +91,7 @@ def _hint_qss() -> str:
 
 def _field_label_qss() -> str:
     return (
-        f"color: #909090; font-size: 12px; font-weight: bold; background: transparent; "
+        f"color: #8a8a8a; font-size: 13px; font-weight: bold; background: transparent; "
         f"border: none; font-family: {tok.FONT_APP};"
     )
 
@@ -940,7 +940,7 @@ class TrimAdvancedDialog(SteempegDialog):
         table_header_bg = ut.neo_settings_panel_background()
         field_qss = ut.presets_line_edit_stylesheet()
         host_qss = ut.marker_settings_list_host_stylesheet()
-        secondary = ut.settings_dialog_secondary_button_stylesheet()
+        secondary = ut.dash_secondary_button_stylesheet(font=13, radius=8, pad="8px 16px")
         repeat_qss = (
             secondary
             + " QPushButton:checked {"
@@ -951,7 +951,7 @@ class TrimAdvancedDialog(SteempegDialog):
         add_qss = (
             f"QPushButton {{ background-color: #292236; color: #f0ecff;"
             f" border: 2px solid #6b5a8e; border-radius: 8px; padding: 8px 16px;"
-            f" font-family: {tok.FONT_APP}; font-size: 12px; font-weight: bold;"
+            f" font-family: {tok.FONT_APP}; font-size: 13px; font-weight: bold;"
             " outline: none; }"
             " QPushButton:hover { background-color: #3a324a; border: 2px solid #b29ae7; }"
             " QPushButton:pressed { background-color: #221c2e; border: 2px solid #8e7cc3; }"
@@ -961,7 +961,7 @@ class TrimAdvancedDialog(SteempegDialog):
         danger_card_qss = (
             f"QPushButton {{ background-color: #3a1d1d; color: #ffcccc;"
             f" border: 2px solid #7a3535; border-radius: 8px; padding: 8px 16px;"
-            f" font-family: {tok.FONT_APP}; font-size: 12px; font-weight: bold;"
+            f" font-family: {tok.FONT_APP}; font-size: 13px; font-weight: bold;"
             " outline: none; }"
             " QPushButton:hover { background-color: #522626; border: 2px solid #9a4545;"
             " color: #ffffff; }"
@@ -976,8 +976,8 @@ class TrimAdvancedDialog(SteempegDialog):
             " border: 1px solid #7a3535; }"
             " QPushButton#trimRowDeleteBtn:pressed { background-color: #3a1d1d; }"
         )
-        about_primary = ut.about_accent_button_stylesheet()
-        about_danger = ut.about_danger_button_stylesheet()
+        about_primary = ut.about_accent_button_stylesheet() + " QPushButton { font-size: 13px; }"
+        about_danger = ut.about_danger_button_stylesheet() + " QPushButton { font-size: 13px; }"
 
         for card, obj_name in (
             (getattr(self, "_segments_card", None), "trimSegmentsCard"),
