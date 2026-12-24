@@ -1,6 +1,6 @@
 """Steam Deck / Xbox-layout gamepad button ids + in-process event bus.
 
-Real HID / Steam Input (later) and Dev Mode pad emulator both emit here so
+Linux SDL controllers and the Dev Mode pad emulator both emit here so
 Portable actions share one path.
 """
 from __future__ import annotations

@@ -4421,6 +4421,9 @@ class SettingsDialog(SteempegDialog):
 
         merged = dict(prev)
         merged.update(pending)
+        gamepad = getattr(self._app, "_linux_gamepad", None)
+        if gamepad is not None:
+            gamepad.set_enabled(deck_controls)
         workspace = getattr(self._app, "_workspace_session", None)
         if workspace is not None:
             workspace.refresh_settings()

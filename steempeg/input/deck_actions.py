@@ -29,6 +29,7 @@ off for Windows / Linux. Developer mode also enables the pad for QA.
 from __future__ import annotations
 
 import logging
+import sys
 from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, Qt
@@ -59,6 +60,12 @@ def install_deck_actions(app: Any) -> None:
 
     install_deck_popup_hold(app)
     _install_front_memory(app)
+    if sys.platform.startswith("linux") and QApplication.instance() is not None:
+        from steempeg.input.linux_gamepad import LinuxGamepad
+        from steempeg.ui.settings_prefs import load_deck_controls
+
+        app._linux_gamepad = LinuxGamepad(QApplication.instance(), bus)
+        app._linux_gamepad.set_enabled(load_deck_controls(app.load_user_settings()))
     _log.info("Deck gamepad actions installed")
 
 

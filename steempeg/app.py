@@ -1681,7 +1681,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
             install_deck_actions(self)
         except Exception:
-            pass
+            logging.exception("Could not install gamepad controls")
 
 
 
