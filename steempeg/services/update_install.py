@@ -116,7 +116,7 @@ def ensure_portable_executables(root: str) -> None:
     for name in ("ffmpeg", "ffprobe"):
         _mark(os.path.join(root, "bin", name))
 
-    for rel in ("venv/bin", "bin"):
+    for rel in ("python/bin", "venv/bin", "bin"):
         base = os.path.join(root, rel)
         if not os.path.isdir(base):
             continue
@@ -198,8 +198,7 @@ if [[ -e .git ]]; then
   refuse_install "install folder is a Git checkout"
 fi
 case "$folder" in
-  steempeg) ;;
-  steempeg-linux|steempeg-steamdeck)
+  steempeg*)
     if [[ ! -x "$launcher" ]] ||
        [[ ! -d _internal && ! -f steempeg/version.py ]]; then
       refuse_install "portable Steempeg layout not found"
@@ -359,7 +358,7 @@ should_keep() {{
 rm -rf {_sh_quote(os.path.join(exe_dir, backup_folder))}
 mkdir -p {_sh_quote(os.path.join(exe_dir, backup_folder))}
 for item in * .[!.]* ..?*; do
-  [[ -e "$item" ]] || continue
+  [[ -e "$item" || -L "$item" ]] || continue
   should_keep "$item" && continue
   mv -- "$item" {_sh_quote(os.path.join(exe_dir, backup_folder))}/
 done
@@ -367,7 +366,7 @@ done
     else:
         body += """
 for item in * .[!.]* ..?*; do
-  [[ -e "$item" ]] || continue
+  [[ -e "$item" || -L "$item" ]] || continue
   should_keep "$item" && continue
   rm -rf -- "$item"
 done
@@ -379,6 +378,7 @@ cp -a {_sh_quote(source_dir)}/. .
 chmod +x {_sh_quote(os.path.join(exe_dir, new_exe_name))} 2>/dev/null || true
 chmod +x Steempeg.sh Steempeg-linux Steempeg Steempeg-steamdeck 2>/dev/null || true
 chmod +x bin/ffmpeg bin/ffprobe 2>/dev/null || true
+if [[ -d python/bin ]]; then chmod -R a+x python/bin 2>/dev/null || true; fi
 if [[ -d venv/bin ]]; then chmod -R a+x venv/bin 2>/dev/null || true; fi
 if [[ -d bin ]]; then
   find bin -type f \\( -name 'ffmpeg' -o -name 'ffprobe' -o -name '*.so*' \\) -exec chmod a+x {{}} + 2>/dev/null || true

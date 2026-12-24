@@ -32,12 +32,26 @@ from steempeg.ui.message_dialog import steempeg_critical
 
 def _relaunch_main(exe_dir: str) -> None:
     """Start Steempeg again after a cancelled or failed update."""
-    from steempeg.infra.paths import running_executable
+    from steempeg.infra.paths import is_frozen_build, running_executable
 
-    exe = running_executable()
-    if not exe or not os.path.isfile(exe):
-        logging.error("UPDATE_HANDLER: cannot relaunch, missing %s", exe)
-        return
+    cmd: list[str]
+    if sys.platform != "win32" and exe_dir:
+        launcher = os.path.join(exe_dir, find_app_executable(exe_dir))
+        if os.path.isfile(launcher) and os.access(launcher, os.X_OK):
+            cmd = [launcher]
+        else:
+            exe = running_executable()
+            if not exe or not os.path.isfile(exe):
+                logging.error("UPDATE_HANDLER: cannot relaunch, missing %s", exe)
+                return
+            cmd = [exe] if is_frozen_build() else [exe, "-m", "steempeg"]
+    else:
+        exe = running_executable()
+        if not exe or not os.path.isfile(exe):
+            logging.error("UPDATE_HANDLER: cannot relaunch, missing %s", exe)
+            return
+        cmd = [exe] if is_frozen_build() else [exe, "-m", "steempeg"]
+
     kwargs: dict = {"cwd": exe_dir or None, "close_fds": True}
     if sys.platform == "win32":
         kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -46,8 +60,8 @@ def _relaunch_main(exe_dir: str) -> None:
         kwargs["stderr"] = subprocess.DEVNULL
     else:
         kwargs["start_new_session"] = True
-    logging.info("UPDATE_HANDLER: relaunch %s", exe)
-    subprocess.Popen([exe], **kwargs)
+    logging.info("UPDATE_HANDLER: relaunch %s", cmd)
+    subprocess.Popen(cmd, **kwargs)
 
 
 def run_update_handler(job_path: str) -> int:

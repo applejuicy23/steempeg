@@ -472,8 +472,43 @@ class UpdaterMixin:
             keep_render_history=bool(keep.get("render_history", True)),
             keep_presets=bool(keep.get("presets", True)),
         )
+        bridge = getattr(self, "_instance_bridge", None)
+        if bridge is not None:
+            try:
+                close_fn = getattr(bridge, "close", None)
+                if callable(close_fn):
+                    close_fn()
+                else:
+                    server = getattr(bridge, "_server", None)
+                    if server is not None:
+                        server.close()
+            except Exception as exc:
+                logging.debug("Could not close instance bridge before update: %s", exc)
+        lock = getattr(self, "_instance_lock", None)
+        if lock is not None:
+            try:
+                lock.unlock()
+            except Exception as exc:
+                logging.debug("Could not unlock instance lock before update: %s", exc)
+            try:
+                delattr(self, "_instance_lock")
+            except Exception:
+                pass
+
         spawn_update_handler(job)
         self._allow_quit_past_tray()
+        if sys.platform != "win32":
+            ui = getattr(self, "ui", None)
+            if ui is not None:
+                try:
+                    ui.hide()
+                except Exception:
+                    pass
+            try:
+                logging.shutdown()
+            except Exception:
+                pass
+            os._exit(0)
         QApplication.quit()
         sys.exit(0)
 
