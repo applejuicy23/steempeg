@@ -490,12 +490,12 @@ _TRIM_BUTTON_BODY = (
 )
 _TRIM_CANCEL_BUTTON_BODY = (
     "QPushButton {"
-    "background-color: #a52c2c; color: #ffffff;"
-    "border: 2px solid #ff4444; border-radius: 15px;"
+    "background-color: #7d2222; color: #ffffff;"
+    "border: 2px solid #d94848; border-radius: 15px;"
     "padding: 0 12px; font-weight: bold;"
     "}"
-    "QPushButton:hover { background-color: #c03838; border: 2px solid #ff6666; }"
-    "QPushButton:pressed { background-color: #6e1a1a; }"
+    "QPushButton:hover { background-color: #992b2b; border: 2px solid #ee6262; }"
+    "QPushButton:pressed { background-color: #591616; }"
     "QPushButton:disabled { background-color: #222222; color: #555555; border: 2px solid #2d2d2d; }"
 )
 STYLE_TRIM_BUTTON = with_tooltip_style(_TRIM_BUTTON_BODY)

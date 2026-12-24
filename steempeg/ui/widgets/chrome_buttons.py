@@ -115,10 +115,10 @@ class SmoothTrimButton(QPushButton):
             return QColor("#222222"), QColor("#2d2d2d"), QColor("#555555")
         if self._trim_active:
             if self.isDown():
-                return QColor("#6e1a1a"), QColor("#ff4444"), QColor("#ffffff")
+                return QColor("#591616"), QColor("#d94848"), QColor("#ffffff")
             if self._hovered or self.underMouse():
-                return QColor("#c03838"), QColor("#ff6666"), QColor("#ffffff")
-            return QColor("#a52c2c"), QColor("#ff4444"), QColor("#ffffff")
+                return QColor("#992b2b"), QColor("#ee6262"), QColor("#ffffff")
+            return QColor("#7d2222"), QColor("#d94848"), QColor("#ffffff")
         if self.isDown():
             return QColor("#6b5520"), QColor("#cfa94a"), QColor("#ffffff")
         if self._hovered or self.underMouse():
