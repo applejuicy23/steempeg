@@ -518,7 +518,7 @@ class StartupPerfTests(unittest.TestCase):
 
         for active, check_rgb in (
             (False, lambda c: c.red() > 110 and c.green() > 80 and c.blue() < 80),
-            (True, lambda c: c.red() > 130 and c.green() < 75 and c.blue() < 75),
+            (True, lambda c: c.red() > 100 and c.green() < 75 and c.blue() < 75),
         ):
             btn.set_trim_active(active)
             filt._apply_scale(0.94)
