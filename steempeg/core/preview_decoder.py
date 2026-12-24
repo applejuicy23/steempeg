@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 
-from steempeg.infra.paths import is_frozen_build
+from steempeg.infra.paths import is_frozen_build, running_executable
 
 WIDTH, HEIGHT = 192, 108
 _HEADER = struct.Struct("<I")
@@ -90,7 +90,7 @@ def _read_exact(stream, size: int) -> bytes | None:
 def _worker_command() -> list[str]:
     """Return command to launch the standalone PyAV preview worker."""
     if is_frozen_build():
-        return [sys.executable, "--preview-worker"]
+        return [running_executable(), "--preview-worker"]
     return [sys.executable, "-m", "steempeg.core.preview_decoder"]
 
 

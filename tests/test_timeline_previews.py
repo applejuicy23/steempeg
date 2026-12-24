@@ -223,3 +223,20 @@ class TimelinePreviewTests(unittest.TestCase):
         self.assertTrue(widget.img_label.pixmap().isNull())
         self.assertTrue(widget._loading_overlay._spin.isActive())
         widget.clear_for_new_media()
+
+    def test_worker_command_uses_running_executable_when_frozen(self):
+        from steempeg.core import preview_decoder
+
+        with (
+            patch.object(preview_decoder, "is_frozen_build", return_value=True),
+            patch.object(
+                preview_decoder,
+                "running_executable",
+                return_value=r"C:\Steempeg\Steempeg.exe",
+            ),
+            patch.object(preview_decoder.sys, "executable", r"C:\Steempeg\python.exe"),
+        ):
+            self.assertEqual(
+                preview_decoder._worker_command(),
+                [r"C:\Steempeg\Steempeg.exe", "--preview-worker"],
+            )
