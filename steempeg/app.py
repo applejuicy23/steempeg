@@ -2631,7 +2631,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 self.btn_trim_advanced.setCursor(Qt.PointingHandCursor)
                 self.btn_trim_advanced.setToolTip("Trim Advanced")
                 self.btn_trim_advanced.setStyleSheet(btn_style)
-                ta_icon = get_resource_path("markersettings.png")
+                ta_icon = get_resource_path("trimadvanced.png")
                 if os.path.exists(ta_icon):
                     self.btn_trim_advanced.setIcon(QIcon(ta_icon))
                     self.btn_trim_advanced.setIconSize(QSize(22, 22))

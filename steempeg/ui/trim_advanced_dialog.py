@@ -466,9 +466,9 @@ class TrimAdvancedDialog(SteempegDialog):
         header.setSpacing(10)
 
         icon_lbl = QLabel()
-        pix = load_pixmap("trim_icon.png", 22)
+        pix = load_pixmap("trimadvanced.png", 22)
         if pix.isNull():
-            raw = get_resource_path("trim_icon.png")
+            raw = get_resource_path("trimadvanced.png")
             if os.path.isfile(raw):
                 pix = square_fit_pixmap(QPixmap(raw), 22, dpr=1.0)
         apply_square_icon(icon_lbl, pix, 24)
