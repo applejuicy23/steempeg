@@ -1149,7 +1149,7 @@ def restyle_export_page(ui):
     card_box.setSpacing(10)
     cap = QLabel("Final Render Details")
     cap.setStyleSheet(
-        "color: #b29ae7; background: transparent; font-size: 11px; font-weight: bold; " + _font_css()
+        "color: #b29ae7; background: transparent; font-size: 14px; font-weight: bold; " + _font_css()
     )
     card_box.addWidget(cap)
     card_box.addWidget(summary)
@@ -1400,11 +1400,8 @@ def _retint_render_settings_combos(ui) -> None:
     ph = 12 if dense.scale >= 0.85 else 8
     fname = getattr(ui, "input_filename", None)
     if fname is not None:
-        fname.setStyleSheet(
-            ut.settings_density_line_edit_stylesheet(
-                border=border, btn_r=btn_r, field_font=field_font, ph=ph
-            )
-        )
+        fname.setStyleSheet(ut.presets_line_edit_stylesheet())
+        fname.setTextMargins(0, 0, 0, 0)
     dest = getattr(ui, "destination_button", None)
     if dest is not None:
         dest.setStyleSheet(
@@ -1423,7 +1420,7 @@ def apply_presets_tab_theme_chrome(ui) -> None:
         name.setTextMargins(0, 0, 0, 0)
     search = getattr(ui, "preset_search_edit", None)
     if search is not None:
-        search.setStyleSheet(ut.presets_line_edit_stylesheet(compact=True))
+        search.setStyleSheet(ut.presets_line_edit_stylesheet())
         search.setTextMargins(0, 0, 0, 0)
     lst = getattr(ui, "preset_list", None)
     if lst is not None:
@@ -1572,21 +1569,10 @@ def apply_settings_panel_density(ui, dense) -> None:
     ph = 12 if dense.scale >= 0.85 else 8
     fname = getattr(ui, "input_filename", None)
     if fname is not None:
-        # Same trick as Save as…: vertical centering from fixed height only.
-        # QSS padding-top/bottom + setFixedHeight pushes glyphs onto the floor
-        # (underscores / descenders clipped).
-        fname.setStyleSheet(
-            ut.settings_density_line_edit_stylesheet(
-                border=border, btn_r=btn_r, field_font=field_font, ph=ph
-            )
-        )
+        # Match Preset name chrome; keep fixed height + zero vertical margins.
+        fname.setStyleSheet(ut.presets_line_edit_stylesheet())
         fname.setFixedHeight(line_h)
         fname.setTextMargins(0, 0, 0, 0)
-        fnt = fname.font()
-        fnt = tok.pin_ui_font(fnt)
-        fnt.setBold(True)
-        fnt.setPixelSize(field_font)
-        fname.setFont(fnt)
 
     dest = getattr(ui, "destination_button", None)
     if dest is not None:
@@ -2005,16 +1991,22 @@ def restyle_presets_page(ui, app) -> None:
 
     list_cap = QLabel("Standard & Custom")
     list_cap.setStyleSheet(_FIELD_LABEL_QSS)
-    root.addWidget(list_cap)
 
     search_edit = QLineEdit()
     search_edit.setObjectName("preset_search_edit")
     search_edit.setPlaceholderText("Search…")
     search_edit.setClearButtonEnabled(True)
-    search_edit.setStyleSheet(ut.presets_line_edit_stylesheet(compact=True))
+    search_edit.setStyleSheet(ut.presets_line_edit_stylesheet())
     search_edit.setTextMargins(0, 0, 0, 0)
     ui.preset_search_edit = search_edit
-    root.addWidget(_content_width_wrap(search_edit))
+
+    search_block = QWidget()
+    search_lay = QVBoxLayout(search_block)
+    search_lay.setContentsMargins(0, 0, 0, 0)
+    search_lay.setSpacing(4)
+    search_lay.addWidget(list_cap)
+    search_lay.addWidget(search_edit)
+    root.addWidget(_content_width_wrap(search_block))
 
     preset_list = QListWidget()
     preset_list.setObjectName("preset_list")
