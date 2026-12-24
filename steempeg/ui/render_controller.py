@@ -1727,22 +1727,66 @@ class RenderMixin:
         *,
         full_text: str | None = None,
     ) -> None:
-        """Render the dashboard summary line with an optional encoder vendor logo."""
+        """Render the dashboard summary line with custom chevrons and encoder logo."""
         self._bottom_summary_parts = (prefix, vendor_key, suffix, full_text)
         label = getattr(self, "bottom_text_label", None)
         if label is None:
             return
         plain = full_text if full_text is not None else f"{prefix}{suffix}"
-        if vendor_key and hasattr(label, "set_rich_summary"):
-            from steempeg.ui.icon_assets import encoder_vendor_pixmap
+        has_sep = "  >>  " in plain
+        if (vendor_key or has_sep) and hasattr(label, "set_rich_summary"):
+            from steempeg.ui.icon_assets import (
+                dash_chevrons_pixmap,
+                dash_preset_mode_pixmap,
+                encoder_vendor_pixmap,
+            )
 
             px_size = label.font().pixelSize()
             if px_size <= 0:
                 px_size = max(12, label.fontMetrics().height())
-            icon_px = max(14, int(round(px_size * 1.15)))
-            pix = encoder_vendor_pixmap(vendor_key, icon_px)
-            if not pix.isNull():
-                label.set_rich_summary(prefix, pix, suffix, full_text=plain)
+            text_color_name = label._text_color().name()
+            sep_pix = (
+                dash_chevrons_pixmap(
+                    max(10, int(round(px_size * 0.85))),
+                    color=text_color_name,
+                )
+                if has_sep
+                else None
+            )
+            preset_mode = None
+            if has_sep:
+                after_sep = plain.split("  >>  ", 1)[1].lstrip()
+                if after_sep.startswith("Direct"):
+                    preset_mode = "direct"
+                elif after_sep.startswith("Original"):
+                    preset_mode = "original"
+            preset_pix = (
+                dash_preset_mode_pixmap(
+                    preset_mode,
+                    max(14, int(round(px_size * 1.05))),
+                    color=text_color_name,
+                )
+                if preset_mode
+                else None
+            )
+            vendor_pix = (
+                encoder_vendor_pixmap(vendor_key, max(14, int(round(px_size * 1.05))))
+                if vendor_key
+                else None
+            )
+            if (
+                (vendor_pix is not None and not vendor_pix.isNull())
+                or (sep_pix is not None and not sep_pix.isNull())
+                or (preset_pix is not None and not preset_pix.isNull())
+            ):
+                label.set_rich_summary(
+                    prefix,
+                    vendor_pix,
+                    suffix,
+                    full_text=plain,
+                    sep_icon=sep_pix,
+                    preset_icon=preset_pix,
+                )
                 return
         label.setText(plain)
 
@@ -5528,11 +5572,13 @@ class RenderMixin:
                 fps_display,
                 source_height=int(getattr(self, "current_orig_height", 0) or 0),
             )
-            codec_tail = f"{codec} (Muted)" if mute_audio else codec
-            text_part = (
+            vendor_key = "steempeglogo"
+            summary_suffix = f"{codec} (Muted)" if mute_audio else codec
+            summary_prefix = (
                 f"{game_name}  >>  {direct_head}  •  "
-                f"{video_bitrate_display}  •  {codec_tail}"
+                f"{video_bitrate_display}  •  "
             )
+            text_part = f"{summary_prefix}{summary_suffix}"
         else:
             enc_data = (
                 self.ui.combo_encoder.currentData(Qt.UserRole)
