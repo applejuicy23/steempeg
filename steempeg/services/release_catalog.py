@@ -1072,8 +1072,12 @@ def _looks_like_transport_block(exc: BaseException) -> bool:
 
 def _fetch_pages_release_rows(*, timeout: float) -> list[dict] | None:
     """Raw site catalog rows, or None when Pages has no readable catalog."""
+    if isinstance(timeout, (tuple, list)):
+        req_timeout = timeout
+    else:
+        req_timeout = (min(1.5, float(timeout)), float(timeout))
     try:
-        response = requests.get(CHANGELOG_RELEASES_URL, headers=HEADERS, timeout=timeout)
+        response = requests.get(CHANGELOG_RELEASES_URL, headers=HEADERS, timeout=req_timeout)
     except requests.RequestException:
         logging.warning("RELEASE_CATALOG: Pages catalog unreachable")
         return None

@@ -890,6 +890,7 @@ class UpdateCenterDialog(SteempegDialog):
     install_requested = Signal(object)
     restore_requested = Signal(object)
     rate_limited = Signal(object, bool)
+    catalog_check_finished = Signal()
 
     def __init__(
         self,
@@ -1335,6 +1336,7 @@ class UpdateCenterDialog(SteempegDialog):
             return
         self._catalog_fetch_finished = True
         self._refreshing_catalog = False
+        self.catalog_check_finished.emit()
         self._on_releases_loaded(releases, from_cache=False)
         self._reveal_catalog_shell()
 
@@ -1446,6 +1448,7 @@ class UpdateCenterDialog(SteempegDialog):
             return
         self._catalog_fetch_finished = True
         self._refreshing_catalog = False
+        self.catalog_check_finished.emit()
         if self._releases:
             self._status_label.setText("Could not refresh. Showing cached releases.")
             self._status_label.setStyleSheet("color: #e8b86d; font-size: 11px;")
@@ -1459,6 +1462,7 @@ class UpdateCenterDialog(SteempegDialog):
             return
         self._catalog_fetch_finished = True
         self._refreshing_catalog = False
+        self.catalog_check_finished.emit()
         has_cached = bool(self._releases) or not self._hold_hidden_until_catalog
         if has_cached:
             if not self._releases:
@@ -1847,6 +1851,12 @@ class UpdateCenterDialog(SteempegDialog):
 
     def done(self, result: int) -> None:
         self._detach_fetch_thread()
+        self._hold_hidden_until_catalog = False
+        # Qt6 QDialog::done() exits exec() via setVisible(false), which returns
+        # early and hangs exec() if the dialog stayed hidden waiting for data.
+        if not self.isVisible():
+            self.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            self.setVisible(True)
         super().done(result)
 
     def closeEvent(self, event):

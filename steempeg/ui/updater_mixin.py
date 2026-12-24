@@ -212,6 +212,15 @@ class UpdaterMixin:
         ):
             self.set_status("Checking for updates…")
 
+    def _finish_update_check_status(self) -> None:
+        tb = getattr(getattr(self, "ui", None), "title_bar", None)
+        spin = getattr(tb, "btn_check_updates", None) if tb is not None else None
+        if spin is not None and hasattr(spin, "set_busy"):
+            spin.set_busy(False)
+        self._update_check_busy = False
+        if not getattr(self, "_is_rendering", False):
+            self.set_status("Ready")
+
     def _resume_update_center_after_clip_scan(self) -> None:
         dialog = getattr(self, "_active_update_center", None)
         if dialog is None or self._clips_loading_for_update_check():
@@ -384,6 +393,7 @@ class UpdaterMixin:
             )
             dlg.install_requested.connect(self._install_release_entry)
             dlg.restore_requested.connect(self._restore_local_backup)
+            dlg.catalog_check_finished.connect(self._finish_update_check_status)
 
             reopen_after_limit = False
 
