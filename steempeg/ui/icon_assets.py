@@ -1446,23 +1446,120 @@ def _cached_vendor_placeholder_pixmap(vendor_key: str, size: int, eff_dpr: float
     return pix
 
 
+_HEIGHT_FITTED_CACHE: dict[tuple[str, int, float, float], QPixmap] = {}
+
+
+def dash_chevrons_pixmap(
+    size: int = 12,
+    *,
+    color: str = "#e8e8e8",
+    dpr: float | None = None,
+) -> QPixmap:
+    """Compact bold double-chevron separator glyph for the render dashboard summary."""
+    return tinted_pixmap("dash_chevrons.svg", color, size, dpr=_resolve_health_dpr(dpr))
+
+
+def dash_preset_mode_pixmap(
+    mode: str | None,
+    size: int = 15,
+    *,
+    color: str = "#e8e8e8",
+    dpr: float | None = None,
+) -> QPixmap:
+    """Return rocket for Direct or bolt for Original in the render dashboard summary."""
+    key = (mode or "").strip().lower()
+    if key == "direct":
+        asset = "rocket.svg"
+    elif key == "original":
+        asset = "bolt.svg"
+    else:
+        return QPixmap()
+    return tinted_pixmap(asset, color, size, dpr=_resolve_health_dpr(dpr))
+
+
+def _load_height_fitted_pixmap(
+    filename: str,
+    target_h: int,
+    *,
+    max_aspect: float = 2.8,
+    dpr: float,
+) -> QPixmap:
+    """Decode SVG/PNG scaled by target height without squashing wide wordmarks."""
+    eff_dpr = max(1.0, float(dpr))
+    h = max(1, int(target_h))
+    key = (filename, h, float(max_aspect), eff_dpr)
+    hit = _HEIGHT_FITTED_CACHE.get(key)
+    if hit is not None:
+        return QPixmap(hit)
+
+    phys_h = max(1, int(round(h * eff_dpr)))
+    path = get_resource_path(filename)
+    if filename.lower().endswith(".svg"):
+        from PySide6.QtSvg import QSvgRenderer
+
+        renderer = QSvgRenderer(path)
+        if not renderer.isValid():
+            return QPixmap()
+        default = renderer.defaultSize()
+        base_w = max(1.0, float(default.width() if default.isValid() else phys_h))
+        base_h = max(1.0, float(default.height() if default.isValid() else phys_h))
+        aspect = min(float(max_aspect), base_w / base_h)
+        phys_w = max(1, int(round(phys_h * aspect)))
+        image = QImage(phys_w, phys_h, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        renderer.render(painter, QRectF(0.0, 0.0, float(phys_w), float(phys_h)))
+        painter.end()
+        pix = QPixmap.fromImage(image)
+    else:
+        raw = QPixmap(path)
+        if raw.isNull():
+            return QPixmap()
+        aspect = min(float(max_aspect), float(raw.width()) / max(1.0, float(raw.height())))
+        phys_w = max(1, int(round(phys_h * aspect)))
+        pix = raw.scaled(
+            phys_w,
+            phys_h,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+    pix.setDevicePixelRatio(eff_dpr)
+    _HEIGHT_FITTED_CACHE[key] = pix
+    return QPixmap(pix)
+
+
 def encoder_vendor_pixmap(
     vendor_key: str | None,
     size: int = 16,
     *,
     dpr: float | None = None,
 ) -> QPixmap:
-    """Load real ``<vendor_key>.svg/.png`` asset if present, else a HiDPI placeholder pill."""
+    """Load real ``<vendor_key>.svg/.png`` (or Linux penguin for VAAPI), else placeholder."""
     import os
 
     key = (vendor_key or "").strip().lower()
     if not key:
         return QPixmap()
-    for ext in (".svg", ".png"):
-        filename = f"{key}{ext}"
+    eff_dpr = _resolve_health_dpr(dpr)
+    candidates = [f"{key}.svg", f"{key}.png"]
+    if key == "vaapilogo":
+        candidates.append("linux.png")
+    elif key == "steempeglogo":
+        try:
+            from steempeg.ui.settings_prefs import resolve_steempeg_pro
+
+            if resolve_steempeg_pro():
+                candidates.append("logo_pro.png")
+        except Exception:
+            pass
+        candidates.append("logo.png")
+    target_h = int(round(size * 1.25)) if key == "cpulogo" else int(size)
+    for filename in candidates:
         path = get_resource_path(filename)
         if path and os.path.isfile(path):
-            pix = load_pixmap(filename, size, dpr=dpr)
+            pix = _load_height_fitted_pixmap(filename, target_h, dpr=eff_dpr)
             if not pix.isNull():
                 return pix
-    return QPixmap(_cached_vendor_placeholder_pixmap(key, int(size), _resolve_health_dpr(dpr)))
+    return QPixmap(_cached_vendor_placeholder_pixmap(key, int(size), eff_dpr))
