@@ -71,3 +71,18 @@ class NewClipPopupTests(unittest.TestCase):
                 self.assertEqual(popup.pos(), _slot_positions(area, corner, [popup.size()])[0])
                 self.assertTrue(area.contains(popup.geometry()))
                 self.assertTrue(popup.isVisible())
+
+    def test_stale_screen_rebinds_live_primary_before_placing(self):
+        stack = NewClipPopupStack(lambda path: None, lambda path: None, corner="bottom_right")
+        self.addCleanup(stack.deleteLater)
+        stack._screen = None
+        stack.show_clip(NewClipInfo("stale-screen-clip", "", "Test game", "", "", 4.0))
+        popup = stack._popups[0]
+        self.addCleanup(popup.close)
+        live = QGuiApplication.primaryScreen()
+        area = live.availableGeometry()
+        if not area.isValid() or area.isEmpty():
+            area = live.geometry()
+        self.assertIs(stack._screen, live)
+        stack._place_popups()
+        self.assertEqual(popup.pos(), _slot_positions(area, "bottom_right", [popup.size()])[0])

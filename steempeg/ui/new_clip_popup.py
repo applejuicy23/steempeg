@@ -493,7 +493,10 @@ class NewClipPopupStack(QObject):
         self._corner = normalize_new_clip_popup_corner(corner)
         self._popups: list[NewClipPopup] = []
         self._screen = None
-        QGuiApplication.instance().primaryScreenChanged.connect(self._bind_screen)
+        app = QGuiApplication.instance()
+        app.primaryScreenChanged.connect(self._bind_screen)
+        if hasattr(app, "screenAdded"):
+            app.screenAdded.connect(self._on_screen_added)
         self._bind_screen(QGuiApplication.primaryScreen())
 
     def set_corner(self, corner: str) -> None:
@@ -502,15 +505,43 @@ class NewClipPopupStack(QObject):
             self._corner = corner
             self._place_popups()
 
-    def _bind_screen(self, screen) -> None:
-        if self._screen is not None and isValid(self._screen):
-            self._screen.availableGeometryChanged.disconnect(self._work_area_changed)
-        self._screen = screen
-        if screen is not None:
-            screen.availableGeometryChanged.connect(self._work_area_changed)
+    def _on_screen_added(self, _screen) -> None:
+        self._live_primary_screen()
         self._place_popups()
 
-    def _work_area_changed(self, _area: QRect) -> None:
+    def _bind_screen(self, screen, *, place: bool = True) -> None:
+        if self._screen is not None and isValid(self._screen):
+            for sig in (
+                self._screen.availableGeometryChanged,
+                self._screen.geometryChanged,
+                self._screen.logicalDotsPerInchChanged,
+            ):
+                try:
+                    sig.disconnect(self._work_area_changed)
+                except (RuntimeError, TypeError):
+                    pass
+        if screen is None or not isValid(screen):
+            screen = QGuiApplication.primaryScreen()
+        self._screen = screen if (screen is not None and isValid(screen)) else None
+        if self._screen is not None:
+            for sig in (
+                self._screen.availableGeometryChanged,
+                self._screen.geometryChanged,
+                self._screen.logicalDotsPerInchChanged,
+            ):
+                sig.connect(self._work_area_changed)
+        if place:
+            self._place_popups()
+
+    def _live_primary_screen(self):
+        live = QGuiApplication.primaryScreen()
+        if live is not None and isValid(live):
+            if live is not self._screen:
+                self._bind_screen(live, place=False)
+            return live
+        return self._screen if self._screen is not None and isValid(self._screen) else None
+
+    def _work_area_changed(self, *_args) -> None:
         self._place_popups()
 
     def show_clip(self, info: NewClipInfo) -> None:
@@ -550,11 +581,12 @@ class NewClipPopupStack(QObject):
         self._place_popups(animate=True)
 
     def _place_popups(self, *, new: NewClipPopup | None = None, animate: bool = False) -> None:
-        screen = self._screen
-        area = (
-            screen.availableGeometry() if screen is not None and isValid(screen)
-            else QRect(0, 0, 1920, 1080)
-        )
+        screen = self._live_primary_screen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            area = avail if (avail.isValid() and not avail.isEmpty()) else screen.geometry()
+        else:
+            area = QRect(0, 0, 1920, 1080)
         targets = _slot_positions(area, self._corner, [popup.size() for popup in self._popups])
         from_top = self._corner.startswith("top")
         # Move existing cards before showing the newest one.
