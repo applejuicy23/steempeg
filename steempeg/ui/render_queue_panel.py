@@ -1427,6 +1427,27 @@ class RenderQueuePanel(QWidget):
         except RuntimeError:
             pass
 
+    def hold_scroll_position(self) -> None:
+        """Freeze the current vertical scroll position across the next card rebuild."""
+        if self._add_peek_key is not None:
+            return
+        try:
+            self._rest_vscroll = int(self._scroll.verticalScrollBar().value())
+        except RuntimeError:
+            return
+        self._hold_rest_scroll = True
+
+    def _restore_held_scroll(self, target_v: int) -> None:
+        if not self._hold_rest_scroll or self._add_peek_key is not None:
+            return
+        try:
+            bar = self._scroll.verticalScrollBar()
+            clamped = max(0, min(int(target_v), int(bar.maximum())))
+        except RuntimeError:
+            return
+        self._set_vscroll(clamped)
+        self._hold_rest_scroll = False
+
     def restore_rest_scroll(self) -> None:
         if self._add_peek_key is not None:
             return
@@ -1920,7 +1941,12 @@ class RenderQueuePanel(QWidget):
         peek_key = self._add_peek_key
         peek_paths = list(peek_key) if peek_key else []
         self.clear_add_peek(restore_scroll=False)
-        self._clear_cards()
+        prev_applying = self._applying_scroll
+        self._applying_scroll = True
+        try:
+            self._clear_cards()
+        finally:
+            self._applying_scroll = prev_applying
         self._show_active_host()
 
         if not jobs:
@@ -1949,7 +1975,12 @@ class RenderQueuePanel(QWidget):
             self._list_layout.addStretch()
             QTimer.singleShot(0, self._refresh_list_card_widths)
 
-        self._scroll_to_selected()
+        if self._hold_rest_scroll:
+            target_v = self._rest_vscroll
+            self._set_vscroll(target_v)
+            QTimer.singleShot(0, lambda v=target_v: self._restore_held_scroll(v))
+        else:
+            self._scroll_to_selected()
         if peek_paths:
             self.set_add_peek(peek_paths)
 
