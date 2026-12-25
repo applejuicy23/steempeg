@@ -26,17 +26,38 @@
     },
     {
       "id": "v64-welcome",
-      "versions": ["64", "64.1"],
+      "versions": ["64"],
       "title": "Welcome to Steempeg v64!",
       "message": "Thanks for installing Steempeg v64! :3"
+    },
+    {
+      "id": "v64.1-welcome",
+      "versions": ["64.1"],
+      "title": "Welcome to Steempeg v64.1!",
+      "message": "Thanks for installing Steempeg v64.1! :3"
+    },
+    {
+      "id": "v64.2-welcome",
+      "versions": ["64.2"],
+      "title": "Welcome to Steempeg v64.2!",
+      "message": "Thanks for installing Steempeg v64.2! :3"
     },
     {
       "id": "v64-known-issues",
       "versions": ["64"],
       "critical": true,
       "title": "Known issues in v64: Direct Copy (Smart Renderer) & PyAV previews",
-      "message": "Direct Copy exports may fail with a timestamp error when Smart Renderer is enabled, and PyAV timeline hover previews fall back to slower FFmpeg decoding in compiled builds. A fix is coming in v64.1.",
-      "details": "We are aware of the following issues in Steempeg v64:\n\n- Direct Copy + Smart Renderer: full-clip Direct Copy exports on healthy HEVC recordings can abort with a false 'Non-monotonic DTS' error. Workaround: turn off Smart Renderer in Render Settings (Export) for Direct Copy exports until v64.1.\n- PyAV timeline hover previews: compiled builds cannot launch the PyAV preview worker and automatically fall back to FFmpeg (hover thumbnails still work, just slower).\n- New clip popup position: the corner notification may occasionally appear offset from the screen corner during fullscreen gaming.\n\nAll of these are fixed for the upcoming v64.1 update."
+      "message": "Direct Copy exports may fail with a timestamp error when Smart Renderer is enabled, and PyAV timeline hover previews fall back to slower FFmpeg decoding in compiled builds. These were fixed in v64.1 — please update directly to v64.2.",
+      "details": "We are aware of the following issues in Steempeg v64 (all fixed in v64.1):\n\n- Direct Copy + Smart Renderer: full-clip Direct Copy exports on healthy HEVC recordings can abort with a false 'Non-monotonic DTS' error. Workaround: turn off Smart Renderer in Render Settings (Export) for Direct Copy exports until you update.\n- PyAV timeline hover previews: compiled builds cannot launch the PyAV preview worker and automatically fall back to FFmpeg (hover thumbnails still work, just slower).\n- New clip popup position: the corner notification may occasionally appear offset from the screen corner during fullscreen gaming.\n\nPlease update directly to v64.2, which also includes the Update Center and Linux Btrfs NOCOW improvements.",
+      "action": "update"
+    },
+    {
+      "id": "v64.1-update-center-fix",
+      "versions": ["64.1"],
+      "title": "Update Center fix available in v64.2",
+      "message": "If you experience issues with Update Center (slow opening, hanging on check, or blocked GitHub Pages), please update to v64.2.",
+      "details": "Steempeg v64.2 makes Update Center open immediately while syncing, adds faster failover when GitHub Pages is unreachable, and automatically enables Btrfs NOCOW (+C) on rendered_videos on Linux.\n\nOpen Update Center, select v64.2, and update.",
+      "action": "update"
     },
     {
       "id": "v63-hotfix-v63f-available",
