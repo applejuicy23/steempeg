@@ -1563,3 +1563,44 @@ def encoder_vendor_pixmap(
             if not pix.isNull():
                 return pix
     return QPixmap(_cached_vendor_placeholder_pixmap(key, int(size), eff_dpr))
+
+
+def encoder_combo_icon(
+    vendor_key: str | None,
+    size: int = 16,
+    *,
+    box_width: int = 16,
+    dpr: float | None = None,
+) -> QIcon:
+    """Return a fixed-box DPR-aware QIcon so combo item labels align vertically."""
+    eff_dpr = max(1.0, float(_resolve_health_dpr(dpr)))
+    pix = encoder_vendor_pixmap(vendor_key, size, dpr=eff_dpr)
+    if pix.isNull():
+        return QIcon()
+    logical_h = max(1, int(size))
+    logical_w = max(int(box_width), logical_h)
+    phys_w = max(1, int(round(logical_w * eff_dpr)))
+    phys_h = max(1, int(round(logical_h * eff_dpr)))
+    # Strip DPR before blitting onto the raw physical canvas (otherwise QPainter
+    # divides the source pixmap by DPR and shrinks it into the top-left corner).
+    src = QPixmap(pix)
+    src.setDevicePixelRatio(1.0)
+    if src.width() > phys_w or src.height() > phys_h:
+        src = src.scaled(
+            phys_w,
+            phys_h,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+    canvas = QImage(phys_w, phys_h, QImage.Format.Format_ARGB32_Premultiplied)
+    canvas.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(canvas)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    tx = (phys_w - src.width()) // 2
+    ty = (phys_h - src.height()) // 2
+    painter.drawPixmap(tx, ty, src)
+    painter.end()
+    result = QPixmap.fromImage(canvas)
+    result.setDevicePixelRatio(eff_dpr)
+    return QIcon(result)
