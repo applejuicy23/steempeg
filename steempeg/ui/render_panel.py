@@ -35,11 +35,16 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from shiboken6 import isValid
 
 from steempeg.ui.ui_density import COMFORT
-from steempeg.ui.icon_assets import arrow_icon, warning_icon
+from steempeg.ui.icon_assets import (
+    arrow_icon,
+    encoder_vendor_logo_key,
+    encoder_vendor_pixmap,
+    warning_icon,
+)
 from steempeg.ui import ui_theme as ut
 from steempeg.ui.layout_defaults import (
     SETTINGS_CONTENT_WIDTH,
@@ -160,8 +165,8 @@ class SourcePathsBox(QWidget):
     copy button on the right. render_controller calls set_sources([...]) with full
     directory paths; legacy setText() resets/placeholders are still handled."""
 
-    _CAP_QSS = "color: #8a8a8a; font-size: 11px; font-weight: bold; background: transparent; " + _font_css()
-    _ROW_QSS = "QFrame#srcRow { background-color: #252525; border-radius: 10px; }"
+    _CAP_QSS = _FIELD_LABEL_QSS
+    _ROW_QSS = "QFrame#srcRow { background-color: #252525; border: 1px solid #3a3a3a; border-radius: 10px; }"
     _PATH_QSS = ("color: #b29ae7; font-size: 11px; font-weight: bold;"
                  " font-family: 'Consolas', monospace; background: transparent; border: none;")
     _MSG_QSS = ("color: #8a8a8a; font-size: 11px; font-weight: bold;"
@@ -413,12 +418,18 @@ class SummaryLabel(QWidget):
                 if v == value:
                     return True
                 self._pairs[idx] = (k, value)
+                if key == "Encoder":
+                    self._rebuild()
+                    return True
                 cols = self._cols
                 r, c = idx // cols, idx % cols
                 base = c * 3 + 1
                 item = self._grid.itemAtPosition(r, base)
-                if item and item.widget():
-                    item.widget().setText(value)
+                widget = item.widget() if item else None
+                if widget is not None and hasattr(widget, "setText"):
+                    widget.setText(value)
+                else:
+                    self._rebuild()
                 return True
         return False
 
@@ -464,6 +475,27 @@ class SummaryLabel(QWidget):
             )
             # No AlignLeft — that sizes the cell to sizeHint (0 for ElidedLabel)
             # and blanks every value. Fill the cell so stretch width elides properly.
+            if k == "Encoder":
+                vendor_key = (
+                    "steempeglogo"
+                    if v.strip().lower() == "steempeg"
+                    else encoder_vendor_logo_key("", v)
+                )
+                pix = encoder_vendor_pixmap(vendor_key, 15) if vendor_key else QPixmap()
+                if not pix.isNull():
+                    cell = QWidget()
+                    cell.setStyleSheet("background: transparent;")
+                    lay = QHBoxLayout(cell)
+                    lay.setContentsMargins(0, 0, 0, 0)
+                    lay.setSpacing(6)
+                    icon_lbl = QLabel()
+                    icon_lbl.setStyleSheet("background: transparent; border: none;")
+                    icon_lbl.setPixmap(pix)
+                    icon_lbl.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+                    lay.addWidget(icon_lbl, 0, Qt.AlignVCenter)
+                    lay.addWidget(self._label(v, self._val_qss, elide=True), 1, Qt.AlignVCenter)
+                    self._grid.addWidget(cell, r, base + 1)
+                    continue
             self._grid.addWidget(self._label(v, self._val_qss, elide=True), r, base + 1)
 
         # Value columns share width and elide (Est. File Size was clipped hard).
@@ -1425,6 +1457,12 @@ def apply_presets_tab_theme_chrome(ui) -> None:
     lst = getattr(ui, "preset_list", None)
     if lst is not None:
         lst.setStyleSheet(ut.presets_list_widget_stylesheet())
+        solo_qss = ut.presets_apply_solo_stylesheet()
+        split_qss = ut.presets_apply_split_stylesheet()
+        for btn in lst.findChildren(QPushButton, "PresetApplySolo"):
+            btn.setStyleSheet(solo_qss)
+        for split in lst.findChildren(QWidget, "PresetApplySplit"):
+            split.setStyleSheet(split_qss)
 
 
 def apply_settings_panel_density(ui, dense) -> None:
@@ -1720,6 +1758,7 @@ class PresetListRow(QWidget):
 
         # Refresh-style Apply ▾ split (see RefreshButton + library_menu_stylesheet).
         apply_split = QWidget()
+        apply_split.setObjectName("PresetApplySplit")
         apply_split.setFixedHeight(34)
         apply_split.setStyleSheet(ut.presets_apply_split_stylesheet())
         apply_lay = QHBoxLayout(apply_split)
@@ -1871,12 +1910,12 @@ class PresetSectionHeader(QWidget):
         self.setObjectName("PresetSectionHeader")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(6, 10, 6, 2)
-        # Title-case purple caption — same language as Quality Preset combo.
+        # Title-case purple caption — match Final Render Details font (14px bold).
         display = (title or "").strip().title()
         lbl = QLabel(display)
-        lbl.setFont(tok.ui_qfont(11, weight=QFont.Weight.Bold))
         lbl.setStyleSheet(
-            "QLabel { color: #b29ae7; background: transparent; }"
+            "QLabel { color: #b29ae7; background: transparent; font-size: 14px;"
+            " font-weight: bold; " + _font_css() + " }"
         )
         lay.addWidget(lbl)
         lay.addStretch(1)
