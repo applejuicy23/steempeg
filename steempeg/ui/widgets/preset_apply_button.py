@@ -26,7 +26,7 @@ def _check_icon() -> QIcon:
 class PresetApplyButton(QPushButton):
     def __init__(self, parent=None):
         super().__init__("Apply", parent)
-        self.setFixedWidth(72)
+        self.setMinimumWidth(72)
         self.setIconSize(QSize(18, 18))
 
     def set_applied(self, applied: bool) -> None:
