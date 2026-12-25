@@ -15,8 +15,8 @@ import sys
 import time
 from datetime import timedelta
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
-from PySide6.QtGui import QFontMetrics, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer
+from PySide6.QtGui import QFontMetrics, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -114,6 +114,7 @@ from steempeg.ui.icon_assets import (
     canceled_badge_icon,
     render_status_circle_frame,
     completed_badge_icon,
+    encoder_combo_icon,
     error_badge_icon,
     loading_wave_frame,
     paused_badge_icon,
@@ -175,6 +176,9 @@ from steempeg.ui.widgets.combo_chrome import (
 )
 from steempeg.ui.render_panel import set_settings_panel_locked
 from steempeg.ui.render_job_builder import (
+    DIRECT_COPY_ENCODER_DATA,
+    DIRECT_COPY_ENCODER_LABEL,
+    _real_encoder_from_combo,
     apply_job_settings_to_ui,
     build_render_job_from_ui,
     collect_queue_add_payload,
@@ -492,25 +496,90 @@ class RenderMixin:
                 if widget is not None:
                     widget.setEnabled(True)
 
+    def _set_combo_encoder_direct_copy_mode(self, active: bool) -> None:
+        """Toggle the disabled ``[Steempeg logo] Steempeg`` placeholder in ``combo_encoder``."""
+        combo = getattr(self.ui, "combo_encoder", None)
+        if combo is None:
+            return
+        combo.setIconSize(QSize(16, 16))
+        if active:
+            cur_data = combo.currentData(Qt.UserRole)
+            if cur_data is not None and str(cur_data) != DIRECT_COPY_ENCODER_DATA:
+                self._saved_real_encoder = (str(cur_data), combo.currentText())
+            combo.blockSignals(True)
+            placeholder_idx = -1
+            for i in range(combo.count()):
+                if str(combo.itemData(i, Qt.UserRole) or "") == DIRECT_COPY_ENCODER_DATA:
+                    placeholder_idx = i
+                    break
+            if placeholder_idx < 0:
+                combo.addItem(
+                    encoder_combo_icon("steempeglogo", 16),
+                    DIRECT_COPY_ENCODER_LABEL,
+                    DIRECT_COPY_ENCODER_DATA,
+                )
+                placeholder_idx = combo.count() - 1
+            combo.setCurrentIndex(placeholder_idx)
+            combo.blockSignals(False)
+            combo.setEnabled(False)
+            combo.setToolTip(
+                "Direct Copy does not use a video encoder. Turn on Re-encoding to choose an encoder."
+            )
+            return
+
+        combo.blockSignals(True)
+        for i in range(combo.count() - 1, -1, -1):
+            if str(combo.itemData(i, Qt.UserRole) or "") == DIRECT_COPY_ENCODER_DATA:
+                combo.removeItem(i)
+        saved = getattr(self, "_saved_real_encoder", None)
+        restored = False
+        if saved and saved[0] and saved[0] != DIRECT_COPY_ENCODER_DATA:
+            for i in range(combo.count()):
+                if str(combo.itemData(i, Qt.UserRole) or "") == saved[0]:
+                    combo.setCurrentIndex(i)
+                    restored = True
+                    break
+            if not restored and saved[1]:
+                for i in range(combo.count()):
+                    if combo.itemText(i) == saved[1]:
+                        combo.setCurrentIndex(i)
+                        restored = True
+                        break
+        if not restored and combo.count() > 0 and combo.currentIndex() < 0:
+            combo.setCurrentIndex(0)
+        combo.blockSignals(False)
+        combo.setEnabled(True)
+        combo.setToolTip("")
+
     def detect_gpu_and_set_encoder(self):
         """Probe the hardware encoders and fill the encoder dropdown."""
         if not hasattr(self.ui, 'combo_encoder'):
             return
-        self.ui.combo_encoder.clear()
+        combo = self.ui.combo_encoder
+        combo.clear()
+        combo.setIconSize(QSize(16, 16))
 
         logging.info("Starting silent hardware encoder probe...")
         encoders = capabilities.detect_supported_encoders()
         logging.info(f"Probe done. Available: {[name for name, _ in encoders]}")
         for display_name, codec in encoders:
-            self.ui.combo_encoder.addItem(display_name, codec)
+            vendor_key = encoder_vendor_logo_key(str(codec or ""), str(display_name or ""))
+            icon = encoder_combo_icon(vendor_key, 16) if vendor_key else QIcon()
+            combo.addItem(icon, display_name, codec)
 
         # Prefer NVENC / AMF / QSV — never default to CPU when HW is present.
         idx = capabilities.preferred_encoder_index(encoders)
-        self.ui.combo_encoder.setCurrentIndex(idx)
+        combo.setCurrentIndex(idx)
+        if encoders:
+            self._saved_real_encoder = (str(encoders[idx][1]), str(encoders[idx][0]))
         logging.info(
             "Default encoder → %s",
             encoders[idx][0] if encoders else "?",
         )
+        if hasattr(self.ui, "combo_quality"):
+            q_text = self.ui.combo_quality.currentText() or ""
+            if is_direct_copy_text(q_text) and "Target File Size" not in q_text:
+                self._set_combo_encoder_direct_copy_mode(True)
         self.refresh_encode_speed_options()
 
     def refresh_encode_speed_options(self, preferred_id: str | None = None) -> None:
@@ -526,7 +595,9 @@ class RenderMixin:
                 current_id = str(data)
 
         codec_raw = ui.combo_codec.currentText() if hasattr(ui, "combo_codec") else ""
-        enc_data = ui.combo_encoder.currentData(Qt.UserRole) if hasattr(ui, "combo_encoder") else "libx264"
+        _enc_disp, enc_data = _real_encoder_from_combo(
+            ui, getattr(self, "_saved_real_encoder", None)
+        )
         resolved = resolve_video_encoder(
             codec_raw,
             str(enc_data) if enc_data else "libx264",
@@ -4960,10 +5031,7 @@ class RenderMixin:
                 self.ui.combo_fps.setEnabled(False)
             if hasattr(self.ui, 'combo_codec'): self.ui.combo_codec.setEnabled(False)
             if hasattr(self.ui, 'combo_encoder'):
-                self.ui.combo_encoder.setEnabled(False)
-                self.ui.combo_encoder.setToolTip(
-                    "Direct Copy does not use a video encoder. Turn on Re-encoding to choose an encoder."
-                )
+                self._set_combo_encoder_direct_copy_mode(True)
             if hasattr(self.ui, 'combo_encode_speed'):
                 self.ui.combo_encode_speed.setEnabled(False)
             self.ui.combo_bitrate.blockSignals(False)
@@ -4979,8 +5047,7 @@ class RenderMixin:
             if hasattr(self.ui, 'combo_codec'):
                 self.ui.combo_codec.setEnabled(True)
             if hasattr(self.ui, 'combo_encoder'):
-                self.ui.combo_encoder.setEnabled(True)
-                self.ui.combo_encoder.setToolTip("")
+                self._set_combo_encoder_direct_copy_mode(False)
             if hasattr(self.ui, 'combo_encode_speed'):
                 self.ui.combo_encode_speed.setEnabled(True)
             sync_pro_bitrate_lock(self)
@@ -4992,8 +5059,7 @@ class RenderMixin:
         if hasattr(self.ui, 'combo_fps'): self.ui.combo_fps.setEnabled(True)
         if hasattr(self.ui, 'combo_codec'): self.ui.combo_codec.setEnabled(True)
         if hasattr(self.ui, 'combo_encoder'):
-            self.ui.combo_encoder.setEnabled(True)
-            self.ui.combo_encoder.setToolTip("")
+            self._set_combo_encoder_direct_copy_mode(False)
         if hasattr(self.ui, 'combo_encode_speed'):
             self.ui.combo_encode_speed.setEnabled(True)
         sync_pro_bitrate_lock(self)
@@ -5478,7 +5544,7 @@ class RenderMixin:
                 f"FPS: {fps_display}\n"
                 f"Bitrate: {video_bitrate_display}\n"
                 f"Codec: Source video (copy)\n"
-                f"Encoder: —\n"
+                f"Encoder: {DIRECT_COPY_ENCODER_LABEL}\n"
                 f"Sound: Original audio\n"
                 f"Other settings: Direct Copy\n"
                 f"Est. File Size: {size_str}"
@@ -5580,12 +5646,10 @@ class RenderMixin:
             )
             text_part = f"{summary_prefix}{summary_suffix}"
         else:
-            enc_data = (
-                self.ui.combo_encoder.currentData(Qt.UserRole)
-                if hasattr(self.ui, "combo_encoder")
-                else ""
+            enc_disp, enc_data = _real_encoder_from_combo(
+                self.ui, getattr(self, "_saved_real_encoder", None)
             )
-            vendor_key = encoder_vendor_logo_key(str(enc_data or ""), encoder)
+            vendor_key = encoder_vendor_logo_key(str(enc_data or ""), enc_disp or encoder)
             summary_suffix = f"{codec} (Muted)" if mute_audio else codec
             summary_prefix = (
                 f"{game_name}  >>  {q_word}, {fps_display}  •  "
@@ -7262,7 +7326,15 @@ class RenderMixin:
         if not ids:
             return
         selected_id = getattr(self, "_selected_queue_job_id", None)
+        selected_idx = 0
+        for idx, job in enumerate(self.render_queue.jobs):
+            if job.id == selected_id:
+                selected_idx = idx
+                break
         was_selected = selected_id in ids
+        panel = getattr(self, "render_queue_panel", None)
+        if panel is not None and hasattr(panel, "hold_scroll_position"):
+            panel.hold_scroll_position()
         removed_any = False
         removed_jobs: list = []
         for job_id in ids:
@@ -7282,7 +7354,8 @@ class RenderMixin:
             self._on_queue_became_empty()
             return
         if was_selected:
-            nxt = self.render_queue.jobs[0]
+            nxt_idx = min(max(0, selected_idx), len(self.render_queue.jobs) - 1)
+            nxt = self.render_queue.jobs[nxt_idx]
             self.activate_queue_job(nxt.id)
         sidebar = getattr(self, "_portable_queue_sidebar", None)
         portable_visible = False
