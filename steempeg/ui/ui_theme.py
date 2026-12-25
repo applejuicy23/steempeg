@@ -996,8 +996,14 @@ def render_settings_plate_stylesheet(
 def render_settings_source_row_stylesheet() -> str:
     """Per-directory source path rows in Source Info."""
     p = _active
-    bg = "#252525" if p.name == UI_THEME_DEFAULT else p.bg_clip_card_plate
-    return f"QFrame#srcRow {{ background-color: {bg}; border-radius: 10px; }}"
+    if p.name == UI_THEME_DEFAULT:
+        bg, border = "#252525", "#3a3a3a"
+    else:
+        bg, border = p.bg_clip_card_plate, p.button_secondary_border
+    return (
+        f"QFrame#srcRow {{ background-color: {bg}; border: 1px solid {border};"
+        f" border-radius: 10px; }}"
+    )
 
 
 def render_settings_output_path_row_stylesheet() -> str:
@@ -2177,27 +2183,26 @@ def presets_list_widget_stylesheet() -> str:
 
 
 def presets_apply_solo_stylesheet() -> str:
-    """Standalone Apply pill (Standard ladder rows — no ▾ half)."""
-    c = _frameless_card_dialog_colors()
+    """Standalone Apply pill (Standard ladder rows — matches Save as… chrome)."""
+    p = _active
     return f"""
     QPushButton#PresetApplySolo {{
         font-family: {tok.FONT_APP};
-        font-size: 12px;
+        font-size: 13px;
         font-weight: bold;
-        background-color: {c["btn_bg"]};
+        background-color: {p.button_secondary_bg};
         color: #ffffff;
-        border: 1px solid {c["btn_border"]};
+        border: 2px solid {p.button_secondary_border};
         border-radius: 12px;
         padding: 0px 12px;
-        min-height: 30px;
     }}
     QPushButton#PresetApplySolo:hover {{
-        background-color: {c["btn_hover_bg"]};
-        border: 1px solid #6b5a8e;
+        background-color: {p.button_secondary_hover_bg};
+        border: 2px solid #6b5a8e;
     }}
     QPushButton#PresetApplySolo:pressed {{
-        background-color: {c["btn_pressed_bg"]};
-        border: 1px solid #b29ae7;
+        background-color: {p.button_secondary_pressed_bg};
+        border: 2px solid #b29ae7;
     }}
     QPushButton#PresetApplySolo[presetApplied="true"] {{
         background-color: #292236;
@@ -2207,34 +2212,32 @@ def presets_apply_solo_stylesheet() -> str:
 
 
 def presets_apply_split_stylesheet() -> str:
-    """Compact Apply split using the shared dialog secondary colors."""
+    """Compact Apply ▾ split matching Save as… height, border, and font."""
     p = _active
-    c = _frameless_card_dialog_colors()
     side_border = p.border_default if p.name != UI_THEME_DEFAULT else "#555555"
     return f"""
     QPushButton#PresetApplyMain {{
         font-family: {tok.FONT_APP};
-        font-size: 12px;
+        font-size: 13px;
         font-weight: bold;
-        background-color: {c["btn_bg"]};
+        background-color: {p.button_secondary_bg};
         color: #ffffff;
-        border: 1px solid {c["btn_border"]};
+        border: 2px solid {p.button_secondary_border};
         border-right: none;
         border-top-left-radius: 12px;
         border-bottom-left-radius: 12px;
         border-top-right-radius: 0px;
         border-bottom-right-radius: 0px;
-        padding: 0px 10px;
-        min-height: 30px;
+        padding: 0px 12px;
     }}
     QPushButton#PresetApplyMain:hover {{
-        background-color: {c["btn_hover_bg"]};
-        border: 1px solid #6b5a8e;
+        background-color: {p.button_secondary_hover_bg};
+        border: 2px solid #6b5a8e;
         border-right: none;
     }}
     QPushButton#PresetApplyMain:pressed {{
-        background-color: {c["btn_pressed_bg"]};
-        border: 1px solid #b29ae7;
+        background-color: {p.button_secondary_pressed_bg};
+        border: 2px solid #b29ae7;
         border-right: none;
     }}
     QPushButton#PresetApplyMain[presetApplied="true"] {{
@@ -2242,32 +2245,30 @@ def presets_apply_split_stylesheet() -> str:
         border-color: #6b5a8e;
     }}
     QPushButton#PresetApplyMenu {{
-        background-color: {c["btn_bg"]};
+        background-color: {p.button_secondary_bg};
         color: #ffffff;
-        border: 1px solid {c["btn_border"]};
+        border: 2px solid {p.button_secondary_border};
         border-left: 1px solid {side_border};
         border-top-left-radius: 0px;
         border-bottom-left-radius: 0px;
         border-top-right-radius: 12px;
         border-bottom-right-radius: 12px;
         font-family: {tok.FONT_APP};
-        font-size: 12px;
+        font-size: 13px;
         font-weight: bold;
-        min-width: 22px;
-        max-width: 26px;
+        min-width: 24px;
+        max-width: 28px;
         padding: 0px;
-        min-height: 30px;
-        max-height: 30px;
     }}
     QPushButton#PresetApplyMenu:hover {{
-        background-color: {c["btn_hover_bg"]};
+        background-color: {p.button_secondary_hover_bg};
         color: #d4c4ff;
-        border: 1px solid #6b5a8e;
+        border: 2px solid #6b5a8e;
         border-left: 1px solid #6b5a8e;
     }}
     QPushButton#PresetApplyMenu:pressed {{
-        background-color: {c["btn_pressed_bg"]};
-        border: 1px solid #b29ae7;
+        background-color: {p.button_secondary_pressed_bg};
+        border: 2px solid #b29ae7;
         border-left: 1px solid #b29ae7;
     }}
     """
