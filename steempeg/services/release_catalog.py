@@ -541,14 +541,27 @@ def save_site_majors_cache(majors: dict[str, tuple[str, str]]) -> None:
         logging.exception("RELEASE_CATALOG: failed writing site majors cache")
 
 
+_PAGES_UNREACHABLE_UNTIL: float = 0.0
+_PAGES_UNREACHABLE_COOLDOWN_SEC: float = 60.0
+
+
 def fetch_site_majors(*, timeout: float = 8.0) -> dict[str, tuple[str, str]]:
     """Read major labels from the public changelog, caching updates locally.
 
     Falls back to the cached site majors when Pages is unreachable.
     Keys match ``_version_major_key``. Values are ``(label, detail)``.
     """
+    if time.monotonic() < _PAGES_UNREACHABLE_UNTIL:
+        logging.info(
+            "RELEASE_CATALOG: skipping changelog index (Pages recently unreachable); using cached majors"
+        )
+        return load_site_majors_cache()
+    if isinstance(timeout, (tuple, list)):
+        req_timeout = timeout
+    else:
+        req_timeout = (min(1.5, float(timeout)), float(timeout))
     try:
-        response = requests.get(CHANGELOG_INDEX_URL, headers=HEADERS, timeout=timeout)
+        response = requests.get(CHANGELOG_INDEX_URL, headers=HEADERS, timeout=req_timeout)
     except requests.RequestException:
         logging.warning("RELEASE_CATALOG: changelog index unreachable; using cached majors")
         return load_site_majors_cache()
@@ -1072,6 +1085,7 @@ def _looks_like_transport_block(exc: BaseException) -> bool:
 
 def _fetch_pages_release_rows(*, timeout: float) -> list[dict] | None:
     """Raw site catalog rows, or None when Pages has no readable catalog."""
+    global _PAGES_UNREACHABLE_UNTIL
     if isinstance(timeout, (tuple, list)):
         req_timeout = timeout
     else:
@@ -1079,11 +1093,13 @@ def _fetch_pages_release_rows(*, timeout: float) -> list[dict] | None:
     try:
         response = requests.get(CHANGELOG_RELEASES_URL, headers=HEADERS, timeout=req_timeout)
     except requests.RequestException:
+        _PAGES_UNREACHABLE_UNTIL = time.monotonic() + _PAGES_UNREACHABLE_COOLDOWN_SEC
         logging.warning("RELEASE_CATALOG: Pages catalog unreachable")
         return None
     if response.status_code != 200:
         logging.warning("RELEASE_CATALOG: Pages catalog returned %s", response.status_code)
         return None
+    _PAGES_UNREACHABLE_UNTIL = 0.0
     try:
         payload = response.json()
     except ValueError:

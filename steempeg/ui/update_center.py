@@ -930,7 +930,9 @@ class UpdateCenterDialog(SteempegDialog):
         self._refreshing_catalog = False
         self._catalog_fetch_finished = False
         self._initial_keep_prefs = keep_prefs
-        self._hold_hidden_until_catalog = not defer_fetch and not bool(load_releases_cache())
+        # Always map the modal dialog immediately so slow/blocked networks never
+        # leave the main window locked behind an invisible modal event loop.
+        self._hold_hidden_until_catalog = False
 
         self._apply_dialog_extras_styles()
 
@@ -1463,13 +1465,11 @@ class UpdateCenterDialog(SteempegDialog):
         self._catalog_fetch_finished = True
         self._refreshing_catalog = False
         self.catalog_check_finished.emit()
-        has_cached = bool(self._releases) or not self._hold_hidden_until_catalog
-        if has_cached:
+        cached = self._releases or load_releases_cache()
+        if cached:
             if not self._releases:
-                cached = load_releases_cache()
-                if cached:
-                    self._on_releases_loaded(cached, from_cache=True)
-                    self._reveal_catalog_shell()
+                self._on_releases_loaded(cached, from_cache=True)
+                self._reveal_catalog_shell()
             self._status_label.setText("Rate limited. Showing cached releases.")
             self._status_label.setStyleSheet("color: #e8b86d; font-size: 11px;")
             self.rate_limited.emit(info, True)

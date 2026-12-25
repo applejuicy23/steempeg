@@ -204,7 +204,7 @@ class LinuxUpdaterTests(unittest.TestCase):
             mock.patch.object(update_center.UpdateCenterDialog, "start_release_check"),
         ):
             dlg = update_center.UpdateCenterDialog(local_backups=[])
-            self.assertTrue(dlg._hold_hidden_until_catalog)
+            self.assertFalse(dlg._hold_hidden_until_catalog)
             events: list[str] = []
             dlg.catalog_check_finished.connect(lambda: events.append("finished"))
             dlg.rate_limited.connect(lambda info, has_cached: events.append(f"limited:{has_cached}"))
@@ -230,6 +230,63 @@ class LinuxUpdaterTests(unittest.TestCase):
         self.assertFalse(hung, "UpdateCenterDialog.exec() hung while hidden")
         self.assertEqual(rc, 0)
         self.assertEqual(events, ["finished", "limited:False"])
+
+    def test_update_center_opens_immediately_with_checking_status_without_cache(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from steempeg.ui import update_center
+
+        QApplication.instance() or QApplication([])
+        fake_thread = mock.Mock()
+        with (
+            mock.patch.object(update_center, "load_releases_cache", return_value=[]),
+            mock.patch.object(update_center, "_ReleaseFetchThread", return_value=fake_thread),
+        ):
+            dlg = update_center.UpdateCenterDialog(local_backups=[], defer_fetch=False)
+            try:
+                self.assertFalse(dlg._hold_hidden_until_catalog)
+                self.assertEqual(dlg._status_label.text(), "Checking for updates…")
+            finally:
+                dlg._detach_fetch_thread()
+                dlg.deleteLater()
+
+    def test_fetch_site_majors_caps_connect_timeout_and_skips_after_pages_failure(self) -> None:
+        import requests
+
+        from steempeg.services import release_catalog
+
+        release_catalog._PAGES_UNREACHABLE_UNTIL = 0.0
+        try:
+            ok_resp = mock.Mock(status_code=200)
+            ok_resp.json.return_value = {
+                "versions": [{"version": "64", "major": "Direct Copy", "major_detail": ""}]
+            }
+            with (
+                mock.patch.object(release_catalog.requests, "get", return_value=ok_resp) as get_mock,
+                mock.patch.object(release_catalog, "load_site_majors_cache", return_value={}),
+                mock.patch.object(release_catalog, "save_site_majors_cache"),
+            ):
+                majors = release_catalog.fetch_site_majors(timeout=8.0)
+
+            self.assertEqual(get_mock.call_args.kwargs.get("timeout"), (1.5, 8.0))
+            self.assertIn("64", majors)
+
+            cached = {"64": ("Cached", "")}
+            with (
+                mock.patch.object(
+                    release_catalog.requests,
+                    "get",
+                    side_effect=requests.ConnectionError("boom"),
+                ) as get_mock,
+                mock.patch.object(release_catalog, "load_site_majors_cache", return_value=cached),
+            ):
+                self.assertIsNone(release_catalog._fetch_pages_release_rows(timeout=10.0))
+                self.assertEqual(get_mock.call_count, 1)
+                result = release_catalog.fetch_site_majors(timeout=8.0)
+                self.assertEqual(result, cached)
+                self.assertEqual(get_mock.call_count, 1)
+        finally:
+            release_catalog._PAGES_UNREACHABLE_UNTIL = 0.0
 
 
 if __name__ == "__main__":
