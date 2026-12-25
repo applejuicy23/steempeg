@@ -359,14 +359,38 @@ def _mpd_paths_for_clip(app: SteempegApp, clip_path: str) -> list[str]:
     return _salvage_mpd_paths(clip_path)
 
 
+DIRECT_COPY_ENCODER_DATA = "__steempeg_direct_copy__"
+DIRECT_COPY_ENCODER_LABEL = "Steempeg"
+
+
+def _real_encoder_from_combo(
+    ui: Any,
+    saved: tuple[str, str] | None = None,
+) -> tuple[str, str]:
+    """Return ``(display_name, codec)`` from ``combo_encoder``, skipping Direct Copy placeholder."""
+    combo = getattr(ui, "combo_encoder", None)
+    if combo is None:
+        if saved and saved[0]:
+            return (saved[1], saved[0])
+        return ("", "libx264")
+    cur_data = combo.currentData(Qt.UserRole)
+    if cur_data and str(cur_data) != DIRECT_COPY_ENCODER_DATA:
+        return (combo.currentText(), str(cur_data))
+    if saved and saved[0] and saved[0] != DIRECT_COPY_ENCODER_DATA:
+        return (saved[1], saved[0])
+    for i in range(combo.count()):
+        data = combo.itemData(i, Qt.UserRole)
+        if data and str(data) != DIRECT_COPY_ENCODER_DATA:
+            return (combo.itemText(i), str(data))
+    return ("", "libx264")
+
+
 def _ui_encoder_snapshot(app: SteempegApp) -> tuple[str, str, str]:
     """Live encoder combo → (codec, display, encode_speed). Used for non-preview queue jobs."""
     ui = app.ui
     codec_raw = ui.combo_codec.currentText() if hasattr(ui, "combo_codec") else ""
-    encoder_display = ui.combo_encoder.currentText() if hasattr(ui, "combo_encoder") else ""
-    encoder_codec = (
-        ui.combo_encoder.currentData(Qt.UserRole) if hasattr(ui, "combo_encoder") else "libx264"
-    )
+    saved = getattr(app, "_saved_real_encoder", None)
+    encoder_display, encoder_codec = _real_encoder_from_combo(ui, saved)
     encoder_codec = resolve_video_encoder(
         codec_raw,
         str(encoder_codec or "libx264"),
@@ -503,10 +527,8 @@ def snapshot_settings_from_ui(
     fps = ui.combo_fps.currentText() if hasattr(ui, "combo_fps") else ""
     bitrate = ui.combo_bitrate.currentText() if hasattr(ui, "combo_bitrate") else ""
     codec_raw = ui.combo_codec.currentText() if hasattr(ui, "combo_codec") else ""
-    encoder_display = ui.combo_encoder.currentText() if hasattr(ui, "combo_encoder") else ""
-    encoder_codec = (
-        ui.combo_encoder.currentData(Qt.UserRole) if hasattr(ui, "combo_encoder") else "libx264"
-    )
+    saved = getattr(app, "_saved_real_encoder", None)
+    encoder_display, encoder_codec = _real_encoder_from_combo(ui, saved)
     encoder_codec = resolve_video_encoder(
         codec_raw,
         str(encoder_codec),
