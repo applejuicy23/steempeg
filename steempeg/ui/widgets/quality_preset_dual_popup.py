@@ -175,18 +175,18 @@ class QualityPresetDualPopup(QFrame):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(2)
 
-        # Same face as Presets tab section captions (Segoe UI Bold 11 / purple).
+        # Match Final Render Details caption font (tok.FONT_APP / 14px bold / purple).
         ph = _active_dense().combo_popup_item_pad_h
         hdr = QLabel(title)
-        hdr.setFont(tok.ui_qfont(11, weight=QFont.Weight.Bold))
         hdr.setContentsMargins(ph + 2, 0, 0, 0)
         hdr.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
         hdr.setStyleSheet(
-            f"QLabel {{ color: {_SECTION_FG.name()}; background: transparent; }}"
+            f"QLabel {{ color: {_SECTION_FG.name()}; background: transparent;"
+            f" font-family: {tok.FONT_APP}; font-size: 14px; font-weight: bold; }}"
         )
-        hdr.setFixedHeight(18)
+        hdr.setFixedHeight(22)
 
         lst = QListWidget()
         lst.setStyleSheet(_dual_list_stylesheet())
