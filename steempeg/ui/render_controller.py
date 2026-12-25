@@ -1840,8 +1840,13 @@ class RenderMixin:
                 if preset_mode
                 else None
             )
+            vendor_size = (
+                max(16, int(round(px_size * 1.35)))
+                if vendor_key == "steempeglogo"
+                else max(14, int(round(px_size * 1.05)))
+            )
             vendor_pix = (
-                encoder_vendor_pixmap(vendor_key, max(14, int(round(px_size * 1.05))))
+                encoder_vendor_pixmap(vendor_key, vendor_size)
                 if vendor_key
                 else None
             )

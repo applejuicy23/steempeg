@@ -398,6 +398,47 @@ class DashSummaryAndTrimQtTests(unittest.TestCase):
         finally:
             host.close()
 
+    def test_bottom_summary_steempeglogo_is_larger_than_vendor_logo(self) -> None:
+        from types import SimpleNamespace
+        from steempeg.ui.render_controller import RenderMixin
+
+        lbl = ElidedLabel()
+        lbl.setStyleSheet("color: #e0e0e0; font-size: 14px; font-weight: bold;")
+        lbl.ensurePolished()
+        lbl.resize(480, max(19, lbl.sizeHint().height()))
+        lbl.show()
+        host = SimpleNamespace(bottom_text_label=lbl, _bottom_summary_parts=None)
+        try:
+            RenderMixin._apply_bottom_summary(
+                host,
+                "Muse Dash  >>  Direct, 1440p60  •  22.0 Mbps  •  ",
+                "steempeglogo",
+                "H.265",
+                full_text="Muse Dash  >>  Direct, 1440p60  •  22.0 Mbps  •  H.265",
+            )
+            steem_icon = lbl._inline_icon
+            self.assertIsNotNone(steem_icon)
+            steem_h = steem_icon.height() / max(1.0, float(steem_icon.devicePixelRatio()))
+            lbl.grab()
+
+            RenderMixin._apply_bottom_summary(
+                host,
+                "Muse Dash  >>  1440p, 60 FPS  •  22.0 Mbps  •  ",
+                "amdlogo",
+                "H.265",
+                full_text="Muse Dash  >>  1440p, 60 FPS  •  22.0 Mbps  •  H.265",
+            )
+            amd_icon = lbl._inline_icon
+            self.assertIsNotNone(amd_icon)
+            amd_h = amd_icon.height() / max(1.0, float(amd_icon.devicePixelRatio()))
+            lbl.grab()
+
+            self.assertEqual(round(steem_h), 19)
+            self.assertEqual(round(amd_h), 15)
+            self.assertGreater(steem_h, amd_h)
+        finally:
+            lbl.close()
+
 
 if __name__ == "__main__":
     unittest.main()

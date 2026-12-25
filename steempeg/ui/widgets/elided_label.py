@@ -217,6 +217,9 @@ class ElidedLabel(QLabel):
                 py = center_y - ph / 2.0
             else:
                 py = float(rect.top()) + (float(rect.height()) - ph) / 2.0
+            max_top = float(rect.bottom()) + 1.0 - ph
+            if max_top >= float(rect.top()):
+                py = max(float(rect.top()), min(py, max_top))
             painter.drawPixmap(QRectF(x_pos, py, pw, ph), pix, QRectF(pix.rect()))
             return pw
 
