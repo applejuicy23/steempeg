@@ -6,6 +6,7 @@ resolve game names and icons, and let the user choose the clips folder. They run
 the application instance and reach its widgets and state through self.
 """
 import logging
+import math
 import os
 import re
 import time
@@ -66,7 +67,12 @@ from steempeg.ui.library.refresh_workers import (
     SteamNamesRefreshWorker,
     SteamRecordingRootsWorker,
 )
-from steempeg.library.scan import ScannedClip, clip_folder_default_sort_key
+from steempeg.library.scan import (
+    ScannedClip,
+    _find_mpd,
+    _parse_duration_from_mpd,
+    clip_folder_default_sort_key,
+)
 from steempeg.library.clips_library_cache import (
     clear_clips_library_cache,
     clips_from_library_cache,
@@ -100,6 +106,29 @@ from steempeg.ui import ui_theme as ut
 _CLIP_HEALTH_ROLE = Qt.UserRole + 2
 _CLIP_HEALTH_ISSUES_ROLE = Qt.UserRole + 3
 _CLIP_CURED_ROLE = Qt.UserRole + 4
+_CLIP_DURATION_PLACEHOLDERS = ("", "--:--", "—", "--")
+
+
+def _format_library_duration_sec(seconds: float | None) -> str:
+    """Format a duration in seconds identically to ``_parse_duration_from_mpd``."""
+    if seconds is None:
+        return ""
+    try:
+        val = float(seconds)
+    except (TypeError, ValueError):
+        return ""
+    if not math.isfinite(val) or val <= 0.0:
+        return ""
+    total_s = int(val)
+    if total_s <= 0:
+        total_s = 1
+    h, rem = divmod(total_s, 3600)
+    m, s = divmod(rem, 60)
+    if h == 0 and m == 0:
+        return f"{s}s"
+    if h == 0:
+        return f"{m}m {s}s"
+    return f"{h}h {m}m {s}s"
 _CLIP_CARD_FADE_OUT_MS = 200
 _CLIP_CARD_FADE_IN_MS = 220
 _CLIP_CARD_CASCADE_STEP_MS = 16
@@ -2158,6 +2187,85 @@ class LibraryMixin:
         self._register_salvaged_clip(clip_path)
         self._apply_cured_status_to_library_row(clip_path)
 
+    def _resolve_clip_duration_text(self, clip_path: str) -> str:
+        """Resolve a clip's display duration from salvage/regular MPD or active playback."""
+        if clip_path and os.path.isdir(clip_path):
+            salvage_mpds = (
+                self._salvage_manifests_on_disk(clip_path)
+                if hasattr(self, "_salvage_manifests_on_disk")
+                else []
+            )
+            for mpd_path in salvage_mpds:
+                dur = _parse_duration_from_mpd(mpd_path, dead=False)
+                if dur not in _CLIP_DURATION_PLACEHOLDERS:
+                    return dur
+            _has_mpd, _has_chunks, mpd_path = _find_mpd(clip_path)
+            dur = _parse_duration_from_mpd(mpd_path, dead=False)
+            if dur not in _CLIP_DURATION_PLACEHOLDERS:
+                return dur
+
+        preview = getattr(self, "_preview_clip_path", None)
+        if (
+            clip_path
+            and preview
+            and os.path.normpath(str(preview)) == os.path.normpath(clip_path)
+        ):
+            for candidate in (
+                getattr(self, "current_clip_duration_sec", None),
+                getattr(getattr(self, "player", None), "duration", None),
+            ):
+                dur = _format_library_duration_sec(candidate)
+                if dur:
+                    return dur
+        return ""
+
+    def _fill_missing_clip_row_duration(
+        self,
+        clip_path: str,
+        duration_sec: float | None = None,
+        *,
+        duration_str: str = "",
+        persist: bool = True,
+    ) -> bool:
+        """Backfill a missing or placeholder library duration for ``clip_path``."""
+        if not clip_path or not hasattr(self, "ui") or not hasattr(self.ui, "table_clips"):
+            return False
+        dur_text = (duration_str or "").strip()
+        if dur_text in _CLIP_DURATION_PLACEHOLDERS:
+            if duration_sec is not None:
+                dur_text = _format_library_duration_sec(duration_sec)
+            else:
+                dur_text = self._resolve_clip_duration_text(clip_path)
+        if dur_text in _CLIP_DURATION_PLACEHOLDERS:
+            return False
+
+        norm = os.path.normpath(clip_path)
+        table = self.ui.table_clips
+        matched = False
+        for row in range(table.rowCount()):
+            item = table.item(row, 0)
+            if item is None:
+                continue
+            row_path = item.data(Qt.UserRole)
+            if not row_path or os.path.normpath(str(row_path)) != norm:
+                continue
+            matched = True
+            dur_item = table.item(row, 3)
+            existing = (dur_item.text() if dur_item else "").strip()
+            if existing not in _CLIP_DURATION_PLACEHOLDERS:
+                return False
+            break
+        if not matched:
+            return False
+
+        self._on_clip_duration_ready(clip_path, dur_text)
+        if persist and hasattr(self, "_persist_clips_library_snapshot"):
+            try:
+                self._persist_clips_library_snapshot()
+            except Exception:
+                pass
+        return True
+
     def _apply_cured_status_to_library_row(self, clip_path: str) -> None:
         if not hasattr(self.ui, "table_clips"):
             return
@@ -2170,6 +2278,7 @@ class LibraryMixin:
             if row_path and os.path.normpath(row_path) == norm:
                 item.setData(_CLIP_CURED_ROLE, True)
                 break
+        self._fill_missing_clip_row_duration(clip_path, persist=True)
         # Keep Filters → Cured chip in sync (hidden until the first cured row).
         menu = getattr(self, "filter_menu", None)
         if menu is not None and hasattr(menu, "_sync_cured_health_pill"):

@@ -3728,6 +3728,14 @@ class PlayerMixin(VideoSurfaceInput):
             clip = getattr(self, "_preview_clip_path", None)
             if clip and hasattr(self, "_maybe_start_thumbs_after_quality"):
                 self._maybe_start_thumbs_after_quality(clip)
+            if clip and hasattr(self, "_fill_missing_clip_row_duration"):
+                is_unverified_dead = (
+                    hasattr(self, "_clip_is_dead")
+                    and self._clip_is_dead(clip)
+                    and not (hasattr(self, "_is_clip_cured") and self._is_clip_cured(clip))
+                )
+                if not is_unverified_dead:
+                    self._fill_missing_clip_row_duration(clip, float(duration_sec))
 
     def _poll_rendered_media_duration(self, file_path: str, switch_gen: int, attempt: int = 0) -> None:
         """MPV often reports duration a few hundred ms after play — poll before hover preview."""
