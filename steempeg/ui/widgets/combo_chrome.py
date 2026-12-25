@@ -83,7 +83,7 @@ _LINUX_LIST_POPUP_RULE = "QComboBox { combobox-popup: 0; }"
 class QualitySectionHeaderDelegate(QStyledItemDelegate):
     """Paint Quality Preset section rows (Standard / Custom) in Presets purple."""
 
-    _HEADER_H = 20  # tight caption — not a full combo row
+    _HEADER_H = 24  # match Final Render Details caption height
 
     def sizeHint(self, option, index):
         meta = index.data(Qt.ItemDataRole.UserRole)
@@ -98,8 +98,10 @@ class QualitySectionHeaderDelegate(QStyledItemDelegate):
             painter.save()
             # Flat caption — no disabled grey plate / border.
             text = index.data(Qt.ItemDataRole.DisplayRole) or ""
-            # Same stack as Presets section captions (Segoe UI / bold).
-            font = tok.ui_qfont(11, weight=QFont.Weight.Bold)
+            # Match Final Render Details caption font (tok.FONT_APP / 14px bold).
+            font = tok.pin_ui_font(QFont())
+            font.setBold(True)
+            font.setPixelSize(14)
             painter.setFont(font)
             painter.setPen(accent_qcolor(_SECTION_FG))
             pad = 8
