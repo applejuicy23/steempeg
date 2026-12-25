@@ -510,6 +510,72 @@ def reveal_in_file_manager(path: str) -> None:
         open_in_file_manager(parent)
 
 
+_BTRFS_SUPER_MAGIC = 0x9123683E
+_FS_NOCOW_FL = 0x00800000
+_BTRFS_NOCOW_CACHE: dict[str, bool] = {}
+
+
+def _is_linux_btrfs_path(path: str) -> bool:
+    """True only on Linux when ``path`` resides on a Btrfs filesystem."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+        import struct
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        buf = ctypes.create_string_buffer(256)
+        if libc.statfs(os.fsencode(path), buf) != 0:
+            return False
+        magic = struct.unpack_from("L", buf.raw, 0)[0]
+        return magic == _BTRFS_SUPER_MAGIC
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
+def ensure_linux_btrfs_nocow(directory: str) -> bool:
+    """Set Btrfs NOCOW (``+C``) on ``directory`` on Linux; safe no-op elsewhere.
+
+    Never raises and caches results per resolved path. On non-Linux platforms,
+    non-Btrfs filesystems (ext4, XFS, tmpfs, ...), or permission errors it
+    quietly returns ``False``.
+    """
+    if not sys.platform.startswith("linux") or not directory or not os.path.isdir(directory):
+        return False
+    real = os.path.realpath(directory)
+    if real in _BTRFS_NOCOW_CACHE:
+        return _BTRFS_NOCOW_CACHE[real]
+    if not _is_linux_btrfs_path(real):
+        _BTRFS_NOCOW_CACHE[real] = False
+        return False
+    try:
+        import ctypes
+        import fcntl
+        import struct
+
+        long_size = ctypes.sizeof(ctypes.c_long)
+        fs_ioc_getflags = (2 << 30) | (long_size << 16) | (0x66 << 8) | 1
+        fs_ioc_setflags = (1 << 30) | (long_size << 16) | (0x66 << 8) | 2
+        fd = os.open(real, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            buf = bytearray(long_size)
+            fcntl.ioctl(fd, fs_ioc_getflags, buf, True)
+            flags = struct.unpack("L", buf)[0]
+            if flags & _FS_NOCOW_FL:
+                _BTRFS_NOCOW_CACHE[real] = True
+                return True
+            fcntl.ioctl(fd, fs_ioc_setflags, struct.pack("L", flags | _FS_NOCOW_FL))
+            logging.info("Btrfs NOCOW (+C) enabled on %s", real)
+            _BTRFS_NOCOW_CACHE[real] = True
+            return True
+        finally:
+            os.close(fd)
+    except (OSError, ImportError, ValueError, AttributeError) as exc:
+        logging.debug("Could not enable Btrfs NOCOW (+C) on %s: %s", real, exc)
+        _BTRFS_NOCOW_CACHE[real] = False
+        return False
+
+
 def default_rendered_videos_dir() -> str:
     """Default library folder for finished exports (Rendered videos tab)."""
     return os.path.join(get_save_directory(), "rendered_videos")

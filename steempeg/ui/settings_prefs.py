@@ -364,7 +364,11 @@ def apply_default_render_tab(app, tab: object | None = None) -> int:
 
 def default_export_dir() -> str:
     """Default ``{install}/rendered_videos`` — create parents if missing."""
-    from steempeg.infra.paths import default_rendered_videos_dir, format_display_path
+    from steempeg.infra.paths import (
+        default_rendered_videos_dir,
+        ensure_linux_btrfs_nocow,
+        format_display_path,
+    )
 
     path = format_display_path(default_rendered_videos_dir())
     if not os.path.isdir(path):
@@ -372,6 +376,8 @@ def default_export_dir() -> str:
             os.makedirs(path, exist_ok=True)
         except OSError:
             logging.exception("Could not create default export dir %s", path)
+    if os.path.isdir(path):
+        ensure_linux_btrfs_nocow(path)
     return path
 
 
