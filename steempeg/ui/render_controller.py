@@ -421,6 +421,13 @@ class RenderMixin:
             if idx >= 0:
                 combo.setCurrentIndex(idx)
         combo.blockSignals(False)
+        self._sync_custom_combo_overlays()
+
+    def _sync_custom_combo_overlays(self) -> None:
+        """Keep custom FPS/bitrate overlays synced after signal-blocked combo updates."""
+        from steempeg.ui.render_job_builder import sync_custom_combo_overlays
+
+        sync_custom_combo_overlays(self, emit=False)
 
     def _schedule_real_audio_bitrate(self, mpd_path: str) -> None:
         """Replace the manifest's audio kbps (Steam always says 128) with the measured one."""
@@ -657,8 +664,19 @@ class RenderMixin:
     def refresh_output_format_availability(self) -> None:
         """Grey invalid container/codec/audio pairs; toggle lossless audio bitrate."""
         ui = self.ui
+        no_video = not getattr(self, "_current_source_has_video", True)
         no_audio = not getattr(self, "_current_clip_has_audio", True)
-        if no_audio and hasattr(ui, "check_audio_only") and ui.check_audio_only.isChecked():
+        if no_video:
+            if hasattr(ui, "check_audio_only") and not ui.check_audio_only.isChecked():
+                ui.check_audio_only.blockSignals(True)
+                ui.check_audio_only.setChecked(True)
+                ui.check_audio_only.blockSignals(False)
+            if hasattr(ui, "check_mute_audio") and ui.check_mute_audio.isChecked():
+                ui.check_mute_audio.blockSignals(True)
+                ui.check_mute_audio.setChecked(False)
+                ui.check_mute_audio.blockSignals(False)
+            no_audio = False
+        elif no_audio and hasattr(ui, "check_audio_only") and ui.check_audio_only.isChecked():
             ui.check_audio_only.blockSignals(True)
             ui.check_audio_only.setChecked(False)
             ui.check_audio_only.blockSignals(False)
@@ -671,9 +689,12 @@ class RenderMixin:
         is_original_copy = (
             is_direct_copy_text(quality_text) and "Target File" not in quality_text and not audio_only
         )
+        src_v_codec = str(getattr(self, "_current_source_video_codec", "") or "")
+        src_a_codec = str(getattr(self, "_current_source_audio_codec", "") or "")
 
         _tip_webm_copy = (
-            "Direct Copy preserves the source streams (H.264/AAC). For those streams, use MP4 or MKV."
+            "Direct Copy preserves the source streams. "
+            "Pick a container that supports them (e.g. MKV)."
         )
         _tip_wav_mp4 = "WAV (PCM) does not fit in MP4 — use MKV/MOV or pick AAC/FLAC."
         _tip_wav_webm = "WebM only supports Opus/Vorbis audio — not WAV."
@@ -684,6 +705,8 @@ class RenderMixin:
                 ok = is_valid_output_combo(
                     c, codec, audio_fmt, audio_only=audio_only, mute_audio=mute,
                     stream_copy=is_original_copy,
+                    source_video_codec=src_v_codec,
+                    source_audio_codec=src_a_codec,
                 )
                 tip = ""
                 if not ok and is_original_copy and c == "WebM":
@@ -696,6 +719,8 @@ class RenderMixin:
                 ok = is_valid_output_combo(
                     container, ctext, audio_fmt, audio_only=audio_only, mute_audio=mute,
                     stream_copy=is_original_copy,
+                    source_video_codec=src_v_codec,
+                    source_audio_codec=src_a_codec,
                 )
                 set_combo_item_enabled(ui.combo_codec, i, ok)
 
@@ -705,8 +730,10 @@ class RenderMixin:
                 ok = is_valid_output_combo(
                     container, codec, afmt, audio_only=audio_only, mute_audio=mute,
                     stream_copy=is_original_copy,
+                    source_video_codec=src_v_codec,
+                    source_audio_codec=src_a_codec,
                 )
-                if afmt == "Copy" and not is_original_copy:
+                if afmt == "Copy" and not is_original_copy and not no_video:
                     ok = False
                 tip = ""
                 if not ok and afmt == "WAV":
@@ -725,8 +752,22 @@ class RenderMixin:
         if hasattr(ui, "input_custom_abitrate"):
             ui.input_custom_abitrate.setEnabled(bitrate_enabled)
 
+        # Source has no video track: keep audio-only locked on and video tab off.
+        if no_video:
+            for name in ("check_audio_only", "check_mute_audio"):
+                widget = getattr(ui, name, None)
+                if widget is not None:
+                    widget.setEnabled(False)
+            for name in ("label_audio_format", "combo_audio_format"):
+                widget = getattr(ui, name, None)
+                if widget is not None:
+                    widget.setEnabled(True)
+            if hasattr(ui, "tab_video"):
+                ui.tab_video.setEnabled(False)
+            if hasattr(ui, "tab_audio"):
+                ui.tab_audio.setEnabled(True)
         # Source has no audio track: audio-only is off-limits; video-only export still works.
-        if no_audio:
+        elif no_audio:
             for name in (
                 "combo_audio_format", "combo_audio_bitrate", "label_audio_format",
                 "label_audio_bitrate", "input_custom_abitrate", "check_audio_only",
@@ -777,9 +818,12 @@ class RenderMixin:
         """Snap container/codec/audio to the first valid enabled triple."""
         ui = self.ui
         container, codec, audio_fmt, audio_only, mute, is_original_copy = self._output_mode_flags()
+        src_v_codec = str(getattr(self, "_current_source_video_codec", "") or "")
+        src_a_codec = str(getattr(self, "_current_source_audio_codec", "") or "")
         if is_valid_output_combo(
             container, codec, audio_fmt,
             audio_only=audio_only, mute_audio=mute, stream_copy=is_original_copy,
+            source_video_codec=src_v_codec, source_audio_codec=src_a_codec,
         ):
             return False
 
@@ -809,6 +853,7 @@ class RenderMixin:
                 if is_valid_output_combo(
                     test_c, test_codec, test_a,
                     audio_only=audio_only, mute_audio=mute, stream_copy=is_original_copy,
+                    source_video_codec=src_v_codec, source_audio_codec=src_a_codec,
                 ):
                     if combo.currentIndex() != i:
                         combo.blockSignals(True)
@@ -820,6 +865,7 @@ class RenderMixin:
             if is_valid_output_combo(
                 container, codec, audio_fmt,
                 audio_only=audio_only, mute_audio=mute, stream_copy=is_original_copy,
+                source_video_codec=src_v_codec, source_audio_codec=src_a_codec,
             ):
                 break
         return changed
@@ -1567,46 +1613,6 @@ class RenderMixin:
         except Exception as e:
             print(f"Failed to open folder: {e}")
 
-    def open_rendered_rerender_settings(self, file_path: str) -> bool:
-        """Create a queue job and open Render Settings for a finished video file."""
-        job = self._ensure_rendered_rerender_job(file_path)
-        if job is None:
-            return False
-        from steempeg.ui.desktop_render_settings import toggle_desktop_render_settings
-
-        toggle_desktop_render_settings(self, queue_job_id=job.id)
-        return True
-
-    def _ensure_rendered_rerender_job(self, file_path: str | None = None):
-        """Return the queued job for the active rendered video, creating it once."""
-        path = file_path or getattr(self, "_rendered_media_path", None)
-        if not path:
-            preview = getattr(self, "_preview_clip_path", None)
-            if preview and self._is_rendered_export_path(preview):
-                path = preview
-        if not path or not self._is_rendered_export_path(path):
-            return None
-        norm = os.path.normcase(os.path.normpath(path))
-        for queued in getattr(self.render_queue, "jobs", ()):
-            if os.path.normcase(os.path.normpath(queued.clip_path)) == norm:
-                return queued
-        from steempeg.ui.render_job_builder import build_render_job_from_file
-        from steempeg.ui.message_dialog import steempeg_warning
-
-        job = build_render_job_from_file(self, path)
-        if job is None:
-            steempeg_warning(
-                self.ui,
-                "Re-render",
-                "This file has no readable video stream and cannot be re-rendered.",
-            )
-            return None
-        self._close_desktop_queue_settings()
-        self.render_queue.add(job)
-        self._persist_render_queue()
-        self.refresh_render_queue_panel()
-        return job
-
     def open_rendered_file(self, file_path: str) -> None:
         """Open a rendered output with the system default app."""
         try:
@@ -1976,6 +1982,22 @@ class RenderMixin:
             return self._is_valid_clip_path(path)
         return True
 
+    def _is_playable_rendered_export_path(self, path: str | None) -> bool:
+        """True for an existing flat export file that is not marked Dead."""
+        if not self._is_rendered_export_path(path):
+            return False
+        if hasattr(self, "get_rendered_health_report"):
+            try:
+                if self.get_rendered_health_report(path).level == health.ClipHealth.DEAD:
+                    return False
+            except Exception:
+                pass
+        return True
+
+    def _is_export_source_path(self, path: str | None) -> bool:
+        """True for either a Steam DASH clip folder or a playable rendered media file."""
+        return self._is_export_clip_path(path) or self._is_playable_rendered_export_path(path)
+
     def _is_rendered_export_path(self, path: str | None) -> bool:
         """True for a flat finished export file (Rendered videos), not a Steam clip folder."""
         if not path:
@@ -2008,13 +2030,13 @@ class RenderMixin:
             }
 
     def _resolve_export_clip_path(self) -> str | None:
-        """Steam clip folder for single export — survives library tab switches.
-
-        While a finished export is on screen, never fall through to sticky Steam
-        clip memory — that made START RENDER re-encode the previous clip from
-        the Rendered videos tab. Queue-driven Start still uses pending jobs.
-        """
+        """Source path (Steam clip folder or playable rendered media) for single export."""
         if hasattr(self, "_is_previewing_rendered_media") and self._is_previewing_rendered_media():
+            active = getattr(self, "_rendered_media_path", None) or getattr(
+                self, "_preview_clip_path", None
+            )
+            if self._is_playable_rendered_export_path(active):
+                return os.path.normpath(active)
             return None
 
         preview = getattr(self, "_preview_clip_path", None)
@@ -2041,14 +2063,15 @@ class RenderMixin:
         job_id = getattr(self, "_selected_queue_job_id", None)
         if job_id:
             job = self.render_queue.get(job_id)
-            if job and self._is_export_clip_path(job.clip_path):
+            if job and self._is_export_source_path(job.clip_path):
                 path = os.path.normpath(job.clip_path)
-                self._last_export_clip_path = path
+                if self._is_export_clip_path(path):
+                    self._last_export_clip_path = path
                 return path
 
         # Sticky: keep last Steam clip after preview switches (e.g. Screenshots).
         sticky = getattr(self, "_last_export_clip_path", None)
-        if self._is_export_clip_path(sticky):
+        if self._is_export_source_path(sticky):
             return os.path.normpath(sticky)
 
         return None
@@ -2241,13 +2264,37 @@ class RenderMixin:
             from steempeg.core.rendered_media import (
                 duration_from_source_clip,
                 is_sane_media_duration,
+                load_rendered_companion_meta,
                 parse_app_id_from_clip_folder,
                 parse_app_id_from_name,
                 save_rendered_companion_meta,
             )
 
-            clip_name = os.path.basename(job.clip_path or "")
-            app_id = parse_app_id_from_name(clip_name) or parse_app_id_from_clip_folder(clip_name)
+            source_path = job.clip_path or ""
+            source_game_name = job.game_name or ""
+            source_icon_path = job.game_icon_path or ""
+            if source_path and os.path.isfile(source_path):
+                src_meta = load_rendered_companion_meta(
+                    source_path, cache_dir=getattr(self, "cache_dir", None)
+                ) or {}
+                app_id = str(src_meta.get("app_id") or "")
+                origin_clip = str(src_meta.get("clip_path") or "")
+                if origin_clip and os.path.isdir(origin_clip):
+                    source_path = origin_clip
+                if not app_id:
+                    origin_name = os.path.basename(source_path)
+                    app_id = (
+                        parse_app_id_from_name(origin_name)
+                        or parse_app_id_from_clip_folder(origin_name)
+                    )
+                source_game_name = str(src_meta.get("game_name") or source_game_name)
+                source_icon_path = str(src_meta.get("game_icon_path") or source_icon_path)
+            else:
+                clip_name = os.path.basename(source_path)
+                app_id = (
+                    parse_app_id_from_name(clip_name)
+                    or parse_app_id_from_clip_folder(clip_name)
+                )
             expected_sec = None
             measured_durations = None
             s = job.settings
@@ -2283,9 +2330,9 @@ class RenderMixin:
             save_rendered_companion_meta(
                 output_file,
                 app_id=app_id,
-                game_name=job.game_name,
-                clip_path=job.clip_path,
-                game_icon_path=job.game_icon_path,
+                game_name=source_game_name,
+                clip_path=source_path,
+                game_icon_path=source_icon_path,
                 duration_sec=None,
                 expected_duration_sec=expected_sec,
                 stream_copy=stream_copy,
@@ -2305,9 +2352,9 @@ class RenderMixin:
                 expected_duration_sec=expected_sec,
                 extra={
                     "app_id": app_id or "",
-                    "game_name": job.game_name or "",
-                    "clip_path": job.clip_path or "",
-                    "game_icon_path": job.game_icon_path or "",
+                    "game_name": source_game_name or "",
+                    "clip_path": source_path or "",
+                    "game_icon_path": source_icon_path or "",
                 },
                 cache_dir=getattr(self, "cache_dir", None),
             )
@@ -2704,7 +2751,8 @@ class RenderMixin:
             hasattr(self, "_is_previewing_rendered_media")
             and self._is_previewing_rendered_media()
         )
-        btn.setEnabled(self._queue_is_active() or not previewing_export)
+        dead_rendered = previewing_export and not self._resolve_export_clip_path()
+        btn.setEnabled(self._queue_is_active() or not dead_rendered)
         open_dlg = getattr(self, "_desktop_render_settings_dlg", None)
         try:
             if open_dlg is not None:
@@ -3671,92 +3719,216 @@ class RenderMixin:
         self, file_path: str, *, preserve_ui_selection: bool = False, settings_only: bool = False
     ) -> None:
         """Fill Render Settings from a finished flat media file."""
+        from steempeg.render.output_formats import preferred_stream_copy_container
         from steempeg.ui.render_job_builder import probe_media_file_render_defaults
 
         defaults = probe_media_file_render_defaults(file_path)
         if not defaults:
             if hasattr(self.ui, "source_label"):
+                if hasattr(self.ui.source_label, "set_sources"):
+                    self.ui.source_label.set_sources([])
                 self.ui.source_label.setText("Source: Unable to read media file")
             return
 
-        current_quality = self.ui.combo_quality.currentText() if preserve_ui_selection else ""
-        current_fps = self.ui.combo_fps.currentText() if preserve_ui_selection else ""
-        current_bitrate = self.ui.combo_bitrate.currentText() if preserve_ui_selection else ""
+        current_quality = (
+            self.ui.combo_quality.currentText()
+            if preserve_ui_selection and hasattr(self.ui, "combo_quality")
+            else ""
+        )
+        current_fps = (
+            self.ui.combo_fps.currentText()
+            if preserve_ui_selection and hasattr(self.ui, "combo_fps")
+            else ""
+        )
+        current_bitrate = (
+            self.ui.combo_bitrate.currentText()
+            if preserve_ui_selection and hasattr(self.ui, "combo_bitrate")
+            else ""
+        )
+        has_video = bool(defaults.get("has_video"))
+        has_audio = bool(defaults.get("has_audio"))
+        width = int(defaults.get("width") or 0)
         height = int(defaults.get("height") or 0)
-        fps = int(defaults.get("fps") or 60)
+        fps = int(defaults.get("fps") or (60 if has_video else 0))
         bitrate_mbps = float(defaults.get("bitrate_mbps") or 0.0)
         duration = float(defaults.get("duration") or 0.0)
         audio_kbps = int(defaults.get("audio_bitrate_kbps") or 192)
+        video_codec_raw = str(defaults.get("video_codec_raw") or "")
+        audio_codec_raw = str(defaults.get("audio_codec_raw") or "")
+        file_size_bytes = int(defaults.get("file_size_bytes") or 0)
+
         total_seconds = max(0, int(duration))
         hours, remainder = divmod(total_seconds, 3600)
         minutes, seconds = divmod(remainder, 60)
         duration_text = (
             f"{hours}:{minutes:02d}:{seconds:02d}"
-            if hours else f"{minutes}:{seconds:02d}"
+            if hours else f"{minutes:02d}:{seconds:02d}"
         )
-        self.current_source_raw_paths = os.path.dirname(os.path.abspath(file_path))
-        self.current_orig_height = height or 1080
+        if file_size_bytes >= 1024 * 1024 * 1024:
+            size_text = f"{file_size_bytes / (1024 * 1024 * 1024):.2f} GB"
+        elif file_size_bytes > 0:
+            size_text = f"{file_size_bytes / (1024 * 1024):.1f} MB"
+        else:
+            size_text = "Unknown"
+
+        abs_file = os.path.abspath(file_path)
+        self.current_source_raw_paths = abs_file
+        self.current_orig_height = (height or 1080) if has_video else 0
         self.current_orig_fps = fps
         self.current_orig_bitrate = bitrate_mbps
         self.current_orig_audio_bitrate = audio_kbps
-        self._current_clip_has_audio = bool(defaults.get("has_audio"))
+        self._current_clip_has_audio = has_audio
+        self._current_source_has_video = has_video
+        self._current_source_video_codec = video_codec_raw
+        self._current_source_audio_codec = audio_codec_raw
+        if not settings_only:
+            self.current_clip_duration_sec = duration
+            self.current_clip_duration_str = duration_text
 
         if hasattr(self.ui, "source_label"):
-            self.ui.source_label.setText(f"Source: {os.path.abspath(file_path)}")
+            if hasattr(self.ui.source_label, "set_sources"):
+                self.ui.source_label.set_sources([abs_file])
+            else:
+                self.ui.source_label.setText(f"Source: {abs_file}")
         if hasattr(self.ui, "orig_res_label"):
-            self.ui.orig_res_label.setText(
-                f"Original resolution: {height}p" if height else "Original resolution: Unknown"
-            )
+            if not has_video:
+                self.ui.orig_res_label.setText("Original resolution: Audio only")
+            elif width and height:
+                self.ui.orig_res_label.setText(f"Original resolution: {width}x{height}")
+            elif height:
+                self.ui.orig_res_label.setText(f"Original resolution: {height}p")
+            else:
+                self.ui.orig_res_label.setText("Original resolution: Unknown")
         if hasattr(self.ui, "label_duration"):
             self.ui.label_duration.setText(f"Time: {duration_text}")
+        if hasattr(self.ui, "label_size"):
+            self.ui.label_size.setText(f"Size: {size_text}")
         if hasattr(self.ui, "label_fps"):
-            self.ui.label_fps.setText(f"FPS: {fps}")
+            self.ui.label_fps.setText(f"FPS: {fps}" if has_video else "FPS: —")
         if hasattr(self.ui, "label_vbitrate"):
-            self.ui.label_vbitrate.setText(_source_vbitrate_label(bitrate_mbps))
+            if has_video:
+                self.ui.label_vbitrate.setText(_source_vbitrate_label(bitrate_mbps))
+            else:
+                self.ui.label_vbitrate.setText("Video Bitrate: None (audio only)")
         if hasattr(self.ui, "label_abitrate"):
             self.ui.label_abitrate.setText(
-                f"Audio Bitrate: {audio_kbps} kbps" if self._current_clip_has_audio else "Audio: None"
+                f"Audio Bitrate: {audio_kbps} kbps" if has_audio else "Audio: None"
             )
         if hasattr(self.ui, "input_filename"):
-            self.ui.input_filename.setText(f"{os.path.splitext(os.path.basename(file_path))[0]}_rendered")
+            self.ui.input_filename.setText(
+                f"{os.path.splitext(os.path.basename(file_path))[0]}_rendered"
+            )
 
         self._rebuild_audio_bitrate_combo()
-        self._rebuild_quality_preset_combo(
-            max_height=self.current_orig_height,
-            preserve_text=current_quality,
-        )
-        if hasattr(self.ui, "combo_fps"):
-            combo = self.ui.combo_fps
-            combo.blockSignals(True)
-            try:
-                combo.clear()
-                combo.addItem(f"{fps} FPS (Original)")
-                for target in (60, 30, 15):
-                    if target == fps:
-                        continue
-                    combo.addItem(f"{target} FPS")
-                    if target > fps:
-                        set_combo_item_enabled(
-                            combo, combo.count() - 1, False,
-                            tooltip=f"Source is {fps} FPS — cannot upscale to {target} FPS.",
-                        )
-                combo.insertSeparator(combo.count())
-                combo.addItem("⚙️ Custom FPS...")
-                if preserve_ui_selection and current_fps:
-                    index = find_enabled_combo_text(combo, current_fps)
-                    if index >= 0:
-                        combo.setCurrentIndex(index)
-                else:
-                    combo.setCurrentIndex(0)
-            finally:
-                combo.blockSignals(False)
+        if has_video:
+            if hasattr(self.ui, "check_audio_only") and not preserve_ui_selection:
+                self.ui.check_audio_only.blockSignals(True)
+                self.ui.check_audio_only.setChecked(False)
+                self.ui.check_audio_only.blockSignals(False)
+            self._rebuild_quality_preset_combo(
+                max_height=self.current_orig_height,
+                preserve_text=current_quality,
+            )
+            if hasattr(self.ui, "combo_fps"):
+                combo = self.ui.combo_fps
+                combo.blockSignals(True)
+                try:
+                    combo.clear()
+                    combo.addItem(f"{fps} FPS (Original)")
+                    for target in (60, 30, 15):
+                        if target == fps:
+                            continue
+                        combo.addItem(f"{target} FPS")
+                        if target > fps:
+                            set_combo_item_enabled(
+                                combo, combo.count() - 1, False,
+                                tooltip=f"Source is {fps} FPS — cannot upscale to {target} FPS.",
+                            )
+                    combo.insertSeparator(combo.count())
+                    combo.addItem("⚙️ Custom FPS...")
+                    if preserve_ui_selection and current_fps:
+                        index = find_enabled_combo_text(combo, current_fps)
+                        if index >= 0:
+                            combo.setCurrentIndex(index)
+                    else:
+                        combo.setCurrentIndex(0)
+                finally:
+                    combo.blockSignals(False)
             self.update_bitrate_options()
-        if preserve_ui_selection and current_bitrate and hasattr(self.ui, "combo_bitrate"):
-            index = find_enabled_combo_text(self.ui.combo_bitrate, current_bitrate)
-            if index >= 0:
-                self.ui.combo_bitrate.setCurrentIndex(index)
+            if preserve_ui_selection and current_bitrate and hasattr(self.ui, "combo_bitrate"):
+                index = find_enabled_combo_text(self.ui.combo_bitrate, current_bitrate)
+                if index >= 0:
+                    self.ui.combo_bitrate.setCurrentIndex(index)
+            self._sync_custom_combo_overlays()
+            if hasattr(self.ui, "combo_quality"):
+                self.on_quality_mode_changed(self.ui.combo_quality.currentText())
+            if not preserve_ui_selection and hasattr(self.ui, "combo_codec"):
+                codec_idx = self.ui.combo_codec.findText(str(defaults.get("codec_text") or ""))
+                if codec_idx >= 0:
+                    self.ui.combo_codec.blockSignals(True)
+                    self.ui.combo_codec.setCurrentIndex(codec_idx)
+                    self.ui.combo_codec.blockSignals(False)
+            if not preserve_ui_selection and hasattr(self.ui, "combo_container"):
+                quality_now = (
+                    self.ui.combo_quality.currentText()
+                    if hasattr(self.ui, "combo_quality")
+                    else ""
+                )
+                is_copy_now = (
+                    is_direct_copy_text(quality_now) and "Target File" not in quality_now
+                )
+                if is_copy_now:
+                    best_container = preferred_stream_copy_container(
+                        os.path.splitext(file_path)[1].lower(),
+                        video_codec_raw,
+                        audio_codec_raw,
+                        mute_audio=(
+                            hasattr(self.ui, "check_mute_audio")
+                            and self.ui.check_mute_audio.isChecked()
+                        ),
+                    )
+                    c_idx = self.ui.combo_container.findText(best_container)
+                    if c_idx >= 0:
+                        self.ui.combo_container.blockSignals(True)
+                        self.ui.combo_container.setCurrentIndex(c_idx)
+                        self.ui.combo_container.blockSignals(False)
+        else:
+            if hasattr(self.ui, "check_audio_only"):
+                self.ui.check_audio_only.blockSignals(True)
+                self.ui.check_audio_only.setChecked(True)
+                self.ui.check_audio_only.blockSignals(False)
+            if hasattr(self.ui, "check_mute_audio"):
+                self.ui.check_mute_audio.blockSignals(True)
+                self.ui.check_mute_audio.setChecked(False)
+                self.ui.check_mute_audio.blockSignals(False)
+            if not preserve_ui_selection and hasattr(self.ui, "combo_audio_format"):
+                audio_map = {
+                    "mp3": "MP3",
+                    "opus": "Opus",
+                    "flac": "FLAC",
+                    "aac": "AAC",
+                }
+                preferred_fmt = (
+                    "WAV"
+                    if audio_codec_raw.startswith("pcm_")
+                    else audio_map.get(audio_codec_raw, "Copy")
+                )
+                af_idx = self.ui.combo_audio_format.findText(preferred_fmt)
+                if af_idx < 0:
+                    af_idx = self.ui.combo_audio_format.findText("Copy")
+                if af_idx >= 0:
+                    self.ui.combo_audio_format.blockSignals(True)
+                    self.ui.combo_audio_format.setCurrentIndex(af_idx)
+                    self.ui.combo_audio_format.blockSignals(False)
+
+        if not settings_only and hasattr(self.ui, "btn_start"):
+            self.ui.btn_start.setEnabled(True)
         self._sync_original_audio_controls()
         self.refresh_output_format_availability()
+        if not settings_only and not getattr(self, "_bulk_settings_apply", False):
+            self.update_final_setup()
+        if not settings_only and hasattr(self, "refresh_player_header_info"):
+            self.refresh_player_header_info(has_clip=True)
 
     def _save_desktop_queue_settings(self) -> bool:
         from dataclasses import fields, replace
@@ -3849,7 +4021,7 @@ class RenderMixin:
             if self._queue_drives_start_cta():
                 enabled = True
             elif combo_valid is not None:
-                enabled = combo_valid and not self._is_previewing_rendered_media()
+                enabled = bool(combo_valid) and bool(self._resolve_export_clip_path())
             else:
                 enabled = bool(self._resolve_export_clip_path())
             self.ui.btn_start.setEnabled(enabled)
@@ -4070,7 +4242,7 @@ class RenderMixin:
         if getattr(self, "_loading_queue_job", False) or getattr(self, "_restoring_workspace", False):
             return
         clip_path = getattr(self, "_preview_clip_path", None)
-        if not clip_path or getattr(self, "_rendered_media_path", None):
+        if not clip_path:
             return
         state = self._capture_clip_session_state()
         norm = os.path.normpath(clip_path)
@@ -4167,6 +4339,9 @@ class RenderMixin:
         self, clip_path: str, *, preserve_ui_selection: bool = False, settings_only: bool = False,
     ) -> None:
         """Fill render settings combos from clip metadata (no preview/header)."""
+        self._current_source_has_video = True
+        self._current_source_video_codec = ""
+        self._current_source_audio_codec = ""
         clip_path = os.path.normpath(clip_path)
         current_quality = ""
         current_fps = ""
@@ -4363,6 +4538,7 @@ class RenderMixin:
                     self.ui.combo_bitrate.setCurrentIndex(index)
                 finally:
                     self.ui.combo_bitrate.blockSignals(False)
+        self._sync_custom_combo_overlays()
 
         if not settings_only:
             self.ui.btn_start.setEnabled(True)
@@ -4673,16 +4849,12 @@ class RenderMixin:
         if state is not None:
             state.clear()
         if getattr(self, "_library_panel_mode", "clips") == "rendered":
-            previewing_rendered = (
-                hasattr(self, "_is_previewing_rendered_media")
-                and self._is_previewing_rendered_media()
-            )
-            if previewing_rendered:
-                # Header/chrome only — never re-open the export (resets position).
-                self._restore_header_from_library_selection()
-                self._sync_start_render_enabled()
-                return
             clip_path = self._resolve_export_clip_path()
+            if clip_path and self._is_rendered_export_path(clip_path):
+                self._populate_quality_options_for_file(clip_path)
+                self.update_final_setup()
+                self._update_start_button_label()
+                return
             if clip_path:
                 self._populate_quality_options_for_clip(clip_path)
                 self.update_final_setup()
@@ -4867,9 +5039,14 @@ class RenderMixin:
         prev_bulk = bool(getattr(self, "_bulk_settings_apply", False))
         self._bulk_settings_apply = True
         try:
-            self._populate_quality_options_for_clip(
-                clip_path, preserve_ui_selection=bool(preserve_ui_selection)
-            )
+            if clip_path and self._is_rendered_export_path(clip_path):
+                self._populate_quality_options_for_file(
+                    clip_path, preserve_ui_selection=bool(preserve_ui_selection)
+                )
+            else:
+                self._populate_quality_options_for_clip(
+                    clip_path, preserve_ui_selection=bool(preserve_ui_selection)
+                )
             if session is not None:
                 # Export/settings only — trim/markers restore after duration is known.
                 self._apply_export_session_state(session, silent=True)
@@ -4990,6 +5167,16 @@ class RenderMixin:
         clip_path = self._render_settings_clip_path()
         if not clip_path:
             return 0.0
+        if self._is_rendered_export_path(clip_path):
+            from steempeg.ui.render_job_builder import probe_media_file_render_defaults
+
+            defaults = probe_media_file_render_defaults(clip_path) or {}
+            v = float(defaults.get("bitrate_mbps") or 0.0)
+            if v > 0:
+                self.current_orig_bitrate = v
+                if hasattr(self.ui, "label_vbitrate"):
+                    self.ui.label_vbitrate.setText(_source_vbitrate_label(v))
+            return v
         peak = 0.0
         for mpd_path in self.get_all_mpd_paths(clip_path):
             v = mpd.get_video_bitrate_mbps(mpd_path)
@@ -5016,147 +5203,144 @@ class RenderMixin:
         selected_level = current_selection.split(" - ")[0] if " - " in current_selection else ""
 
         self.ui.combo_bitrate.blockSignals(True)
-        self.ui.combo_bitrate.clear()
-        quality_text = self.ui.combo_quality.currentText()
-        self._sync_original_audio_controls()
+        try:
+            self.ui.combo_bitrate.clear()
+            quality_text = self.ui.combo_quality.currentText()
+            self._sync_original_audio_controls()
 
-        if is_direct_copy_text(quality_text):
-            source_cap_mbps = self._refresh_source_video_bitrate()
-            if source_cap_mbps > 0:
-                self.ui.combo_bitrate.addItem(
-                    f"{bitrate.format_video_mbps(source_cap_mbps)} (Original)"
-                )
-            else:
-                self.ui.combo_bitrate.addItem("Unknown Mbps (Original)")
+            if is_direct_copy_text(quality_text):
+                source_cap_mbps = self._refresh_source_video_bitrate()
+                if source_cap_mbps > 0:
+                    self.ui.combo_bitrate.addItem(
+                        f"{bitrate.format_video_mbps(source_cap_mbps)} (Original)"
+                    )
+                else:
+                    self.ui.combo_bitrate.addItem("Unknown Mbps (Original)")
 
-            self.ui.combo_bitrate.setEnabled(False)
-            self.ui.combo_bitrate.setCurrentIndex(0)
-            if hasattr(self.ui, 'combo_fps'):
-                self.ui.combo_fps.setCurrentIndex(0) 
-                self.ui.combo_fps.setEnabled(False)
-            if hasattr(self.ui, 'combo_codec'): self.ui.combo_codec.setEnabled(False)
-            if hasattr(self.ui, 'combo_encoder'):
-                self._set_combo_encoder_direct_copy_mode(True)
-            if hasattr(self.ui, 'combo_encode_speed'):
-                self.ui.combo_encode_speed.setEnabled(False)
-            self.ui.combo_bitrate.blockSignals(False)
-            self.update_final_setup()
-            return
+                self.ui.combo_bitrate.setEnabled(False)
+                self.ui.combo_bitrate.setCurrentIndex(0)
+                if hasattr(self.ui, 'combo_fps'):
+                    self.ui.combo_fps.setCurrentIndex(0)
+                    self.ui.combo_fps.setEnabled(False)
+                if hasattr(self.ui, 'combo_codec'): self.ui.combo_codec.setEnabled(False)
+                if hasattr(self.ui, 'combo_encoder'):
+                    self._set_combo_encoder_direct_copy_mode(True)
+                if hasattr(self.ui, 'combo_encode_speed'):
+                    self.ui.combo_encode_speed.setEnabled(False)
+                return
 
-        if "Target File Size" in quality_text:
-            self.ui.combo_bitrate.addItem("Auto (target size slider)")
-            self.ui.combo_bitrate.setEnabled(False)
-            self.ui.combo_bitrate.setCurrentIndex(0)
-            if hasattr(self.ui, 'combo_fps'):
-                self.ui.combo_fps.setEnabled(True)
-            if hasattr(self.ui, 'combo_codec'):
-                self.ui.combo_codec.setEnabled(True)
+            if "Target File Size" in quality_text:
+                self.ui.combo_bitrate.addItem("Auto (target size slider)")
+                self.ui.combo_bitrate.setEnabled(False)
+                self.ui.combo_bitrate.setCurrentIndex(0)
+                if hasattr(self.ui, 'combo_fps'):
+                    self.ui.combo_fps.setEnabled(True)
+                if hasattr(self.ui, 'combo_codec'):
+                    self.ui.combo_codec.setEnabled(True)
+                if hasattr(self.ui, 'combo_encoder'):
+                    self._set_combo_encoder_direct_copy_mode(False)
+                if hasattr(self.ui, 'combo_encode_speed'):
+                    self.ui.combo_encode_speed.setEnabled(True)
+                sync_pro_bitrate_lock(self)
+                return
+
+            self.ui.combo_bitrate.setEnabled(True)
+            if hasattr(self.ui, 'combo_fps'): self.ui.combo_fps.setEnabled(True)
+            if hasattr(self.ui, 'combo_codec'): self.ui.combo_codec.setEnabled(True)
             if hasattr(self.ui, 'combo_encoder'):
                 self._set_combo_encoder_direct_copy_mode(False)
             if hasattr(self.ui, 'combo_encode_speed'):
                 self.ui.combo_encode_speed.setEnabled(True)
             sync_pro_bitrate_lock(self)
-            self.ui.combo_bitrate.blockSignals(False)
-            self.update_final_setup()
-            return
 
-        self.ui.combo_bitrate.setEnabled(True) 
-        if hasattr(self.ui, 'combo_fps'): self.ui.combo_fps.setEnabled(True)
-        if hasattr(self.ui, 'combo_codec'): self.ui.combo_codec.setEnabled(True)
-        if hasattr(self.ui, 'combo_encoder'):
-            self._set_combo_encoder_direct_copy_mode(False)
-        if hasattr(self.ui, 'combo_encode_speed'):
-            self.ui.combo_encode_speed.setEnabled(True)
-        sync_pro_bitrate_lock(self)
-        
-        reencode = is_original_reencode_text(quality_text)
-        match = re.search(r'^(\d+)p', quality_text)
-        if not match and not reencode:
-            self.ui.combo_bitrate.blockSignals(False)
-            return
-            
-        added_any = False
-        
-        # Calculating the FPS Multiplier for Visuals
-        fps_multiplier = 1.0
-        fps_text = self.ui.combo_fps.currentText() if hasattr(self.ui, 'combo_fps') else "60"
-        orig_fps = getattr(self, 'current_orig_fps', 60)
-        
-        if "Custom" in fps_text and hasattr(self, 'input_custom_fps'):
-            try: selected_fps = int(self.input_custom_fps.text())
-            except: selected_fps = orig_fps
-        else:
-            try: selected_fps = int(re.search(r'(\d+)', fps_text).group(1))
-            except: selected_fps = orig_fps
-            
-        if selected_fps < orig_fps and orig_fps > 0:
-            fps_multiplier = selected_fps / orig_fps
+            reencode = is_original_reencode_text(quality_text)
+            match = re.search(r'^(\d+)p', quality_text)
+            if not match and not reencode:
+                return
 
-        source_cap_mbps = self._refresh_source_video_bitrate()
-        cap_label = (
-            bitrate.format_video_mbps(source_cap_mbps)
-            if source_cap_mbps > 0
-            else "unknown"
-        )
-        from steempeg.render.quality_presets import bitrate_mbps_for
+            added_any = False
 
-        height_px = int(match.group(1)) if match else int(
-            getattr(self, "current_orig_height", 0) or 0
-        )
-        if reencode:
-            display_val = _fmt_mbps((source_cap_mbps or 10.0) * fps_multiplier)
-            self.ui.combo_bitrate.addItem(f"Source Max - {display_val} Mbps")
-            added_any = True
+            # Calculating the FPS Multiplier for Visuals
+            fps_multiplier = 1.0
+            fps_text = self.ui.combo_fps.currentText() if hasattr(self.ui, 'combo_fps') else "60"
+            orig_fps = getattr(self, 'current_orig_fps', 60)
 
-        for quality_level in ["Ultra", "High", "Medium", "Low"]:
-            preset_bitrate = bitrate_mbps_for(
-                self.steam_bitrate_presets, quality_level, height_px
-            )
-            if preset_bitrate is None:
-                continue
-
-            scaled_bitrate = preset_bitrate * fps_multiplier
-            display_val = _fmt_mbps(scaled_bitrate)
-
-            self.ui.combo_bitrate.addItem(f"{quality_level} - {display_val} Mbps")
-            idx = self.ui.combo_bitrate.count() - 1
-            if source_cap_mbps > 0 and preset_bitrate > source_cap_mbps + 0.25:
-                set_combo_item_enabled(
-                    self.ui.combo_bitrate,
-                    idx,
-                    False,
-                    tooltip=(
-                        f"Source video is {cap_label} — cannot exceed the original bitrate."
-                    ),
-                )
+            if "Custom" in fps_text and hasattr(self, 'input_custom_fps'):
+                try: selected_fps = int(self.input_custom_fps.text())
+                except: selected_fps = orig_fps
             else:
+                try: selected_fps = int(re.search(r'(\d+)', fps_text).group(1))
+                except: selected_fps = orig_fps
+
+            if selected_fps < orig_fps and orig_fps > 0:
+                fps_multiplier = selected_fps / orig_fps
+
+            source_cap_mbps = self._refresh_source_video_bitrate()
+            cap_label = (
+                bitrate.format_video_mbps(source_cap_mbps)
+                if source_cap_mbps > 0
+                else "unknown"
+            )
+            from steempeg.render.quality_presets import bitrate_mbps_for
+
+            height_px = int(match.group(1)) if match else int(
+                getattr(self, "current_orig_height", 0) or 0
+            )
+            if reencode:
+                display_val = _fmt_mbps((source_cap_mbps or 10.0) * fps_multiplier)
+                self.ui.combo_bitrate.addItem(f"Source Max - {display_val} Mbps")
                 added_any = True
-        
-        if not added_any and source_cap_mbps > 0:
-            display_val = _fmt_mbps(source_cap_mbps * fps_multiplier)
-            self.ui.combo_bitrate.addItem(f"Source Max - {display_val} Mbps")
-            added_any = True
 
-        self.ui.combo_bitrate.insertSeparator(self.ui.combo_bitrate.count())
-        self.ui.combo_bitrate.addItem("⚙️ Custom Bitrate...")
-        
-        # --- RESTORING SELECTION ---
-        restored = False
-        if selected_level and selected_level not in ("⚙️", "Original"):
-            for i in range(self.ui.combo_bitrate.count()):
-                if self.ui.combo_bitrate.itemText(i).startswith(f"{selected_level} -"):
+            for quality_level in ["Ultra", "High", "Medium", "Low"]:
+                preset_bitrate = bitrate_mbps_for(
+                    self.steam_bitrate_presets, quality_level, height_px
+                )
+                if preset_bitrate is None:
+                    continue
+
+                scaled_bitrate = preset_bitrate * fps_multiplier
+                display_val = _fmt_mbps(scaled_bitrate)
+
+                self.ui.combo_bitrate.addItem(f"{quality_level} - {display_val} Mbps")
+                idx = self.ui.combo_bitrate.count() - 1
+                if source_cap_mbps > 0 and preset_bitrate > source_cap_mbps + 0.25:
+                    set_combo_item_enabled(
+                        self.ui.combo_bitrate,
+                        idx,
+                        False,
+                        tooltip=(
+                            f"Source video is {cap_label} — cannot exceed the original bitrate."
+                        ),
+                    )
+                else:
+                    added_any = True
+
+            if not added_any and source_cap_mbps > 0:
+                display_val = _fmt_mbps(source_cap_mbps * fps_multiplier)
+                self.ui.combo_bitrate.addItem(f"Source Max - {display_val} Mbps")
+                added_any = True
+
+            self.ui.combo_bitrate.insertSeparator(self.ui.combo_bitrate.count())
+            self.ui.combo_bitrate.addItem("⚙️ Custom Bitrate...")
+
+            # --- RESTORING SELECTION ---
+            restored = False
+            if selected_level and selected_level not in ("⚙️", "Original"):
+                for i in range(self.ui.combo_bitrate.count()):
+                    if self.ui.combo_bitrate.itemText(i).startswith(f"{selected_level} -"):
+                        if set_combo_index_if_enabled(self.ui.combo_bitrate, i):
+                            restored = True
+                        break
+            if not restored:
+                for i in range(self.ui.combo_bitrate.count()):
+                    text = self.ui.combo_bitrate.itemText(i)
+                    if text.startswith("⚙️") or not text.strip():
+                        break
                     if set_combo_index_if_enabled(self.ui.combo_bitrate, i):
-                        restored = True
-                    break
-        if not restored:
-            for i in range(self.ui.combo_bitrate.count()):
-                text = self.ui.combo_bitrate.itemText(i)
-                if text.startswith("⚙️") or not text.strip():
-                    break
-                if set_combo_index_if_enabled(self.ui.combo_bitrate, i):
-                    break
-
-        self.ui.combo_bitrate.blockSignals(False)
+                        break
+        finally:
+            self.ui.combo_bitrate.blockSignals(False)
+            self._sync_custom_combo_overlays()
         self.update_final_setup()
     
     def _audio_kbps_from_ui(self):
@@ -5371,7 +5555,12 @@ class RenderMixin:
             full_path = getattr(self, "current_output_file", "") or ""
         else:
             # 2. Calculate the file extension
-            ext = output_extension(container, audio_only, audio_format)
+            ext = output_extension(
+                container,
+                audio_only,
+                audio_format,
+                source_audio_codec=str(getattr(self, "_current_source_audio_codec", "") or ""),
+            )
 
             # 3. OVERWRITE PROTECTION
             from steempeg.ui.settings_prefs import resolve_app_export_folder
@@ -5385,9 +5574,16 @@ class RenderMixin:
                     base_filename = base_filename[: -len(e)]
                     break
 
+            avoid_norm = (
+                os.path.normcase(os.path.abspath(clip_path))
+                if clip_path and os.path.isfile(clip_path)
+                else ""
+            )
             test_path = os.path.join(save_dir, f"{base_filename}{ext}")
             counter = 1
-            while os.path.exists(test_path):
+            while os.path.exists(test_path) or (
+                avoid_norm and os.path.normcase(os.path.abspath(test_path)) == avoid_norm
+            ):
                 test_path = os.path.join(save_dir, f"{base_filename}_{counter}{ext}")
                 counter += 1
 
@@ -5581,6 +5777,8 @@ class RenderMixin:
             stream_copy=(
                 is_direct_copy_text(quality) and "Target File Size" not in quality and not audio_only
             ),
+            source_video_codec=str(getattr(self, "_current_source_video_codec", "") or ""),
+            source_audio_codec=str(getattr(self, "_current_source_audio_codec", "") or ""),
         )
         if hasattr(self.ui, 'btn_start') and not getattr(self, '_is_rendering', False):
             self._sync_start_render_enabled(combo_valid=combo_valid)
@@ -5602,7 +5800,22 @@ class RenderMixin:
                 target_icon = resolved
         else:
             preview_path = self._current_preview_clip_path()
-            if preview_path and hasattr(self.ui, "table_clips"):
+            if (
+                preview_path
+                and self._is_rendered_export_path(preview_path)
+                and hasattr(self, "_resolved_rendered_meta")
+            ):
+                try:
+                    disp_title, resolved_icon, _t, _u, _g = self._resolved_rendered_meta(
+                        preview_path, os.path.basename(preview_path)
+                    )
+                    fallback_title = os.path.splitext(os.path.basename(preview_path))[0]
+                    game_name = str(disp_title or fallback_title)
+                    if resolved_icon:
+                        target_icon = resolved_icon
+                except Exception:
+                    game_name = os.path.splitext(os.path.basename(preview_path))[0]
+            elif preview_path and hasattr(self.ui, "table_clips"):
                 for row in range(self.ui.table_clips.rowCount()):
                     item = self.ui.table_clips.item(row, 0)
                     if not item:
@@ -6156,29 +6369,26 @@ class RenderMixin:
         does not freeze the sheet.
         """
         self._close_desktop_queue_settings()
-        if self._is_rendered_export_path(clip_path):
-            logging.warning("Refused to queue rendered export: %s", clip_path)
-            if sync_ui:
-                steempeg_warning(
-                    self.ui,
-                    "Cannot queue export",
-                    "Rendered exports cannot be added to the Render Queue. "
-                    "Select a Steam clip in Clips Manager instead.",
-                )
-            return None
-        if clip_path and not self._is_export_clip_path(clip_path):
+        is_rendered_file = self._is_rendered_export_path(clip_path)
+        if clip_path and not is_rendered_file and not self._is_export_clip_path(clip_path):
             logging.warning("Refused to queue non-clip path: %s", clip_path)
             if sync_ui:
                 steempeg_warning(
                     self.ui,
                     "Cannot queue clip",
-                    "Only Steam clip folders can be queued for render.",
+                    "Only Steam clip folders or playable media files can be queued for render.",
                 )
             return None
         was_duplicate = bool(
             clip_path and self.render_queue.contains_clip(clip_path)
         )
-        if hasattr(self, "get_clip_health_report"):
+        if is_rendered_file:
+            if hasattr(self, "get_rendered_health_report"):
+                report = self.get_rendered_health_report(clip_path)
+                if report.level == health.ClipHealth.DEAD:
+                    logging.warning("Skipped dead rendered file for queue: %s", clip_path)
+                    return None
+        elif hasattr(self, "get_clip_health_report"):
             report = self.get_clip_health_report(clip_path)
             if report.level == health.ClipHealth.DEAD:
                 verified = hasattr(self, "_is_clip_cured") and self._is_clip_cured(clip_path)
@@ -7219,16 +7429,25 @@ class RenderMixin:
             self._apply_header_from_job(job)
             if hasattr(self, "set_player_header_clip_controls_visible"):
                 self.set_player_header_clip_controls_visible(True)
-            # Select/reveal the library ClipCard *before* open-spinner bind so
-            # filtered/hidden cards exist for % sync with the queue card.
-            self._highlight_clip_in_library(job.clip_path)
-            # Always remount: shared duplicate paths must refresh their session.
-            self.generate_and_play_preview(
-                job.clip_path, trim_restore=session, remount=True
-            )
-            self._populate_quality_options_for_clip(
-                job.clip_path, preserve_ui_selection=False,
-            )
+            if self._is_rendered_export_path(job.clip_path):
+                self._rendered_media_path = job.clip_path
+                if hasattr(self, "play_media_file"):
+                    self.play_media_file(job.clip_path, trim_restore=session, remount=True)
+                self._populate_quality_options_for_file(
+                    job.clip_path, preserve_ui_selection=False,
+                )
+            else:
+                self._rendered_media_path = None
+                # Select/reveal the library ClipCard *before* open-spinner bind so
+                # filtered/hidden cards exist for % sync with the queue card.
+                self._highlight_clip_in_library(job.clip_path)
+                # Always remount: shared duplicate paths must refresh their session.
+                self.generate_and_play_preview(
+                    job.clip_path, trim_restore=session, remount=True
+                )
+                self._populate_quality_options_for_clip(
+                    job.clip_path, preserve_ui_selection=False,
+                )
             self._apply_export_session_state(session, silent=True)
             apply_job_settings_to_ui(self, job.settings)
             self.update_final_setup()
@@ -7779,7 +7998,7 @@ class RenderMixin:
     def _queue_job_for_preview_sync(self, clip_path: str | None = None):
         """Only a queue job explicitly bound to the live form can receive edits."""
         job_id = getattr(self, "_selected_queue_job_id", None)
-        if not job_id or not self._queue_is_active() or self._is_previewing_rendered_media():
+        if not job_id or not self._queue_is_active():
             return None
         preview = clip_path or self._current_preview_clip_path()
         job = self.render_queue.get(job_id)
@@ -8266,8 +8485,19 @@ class RenderMixin:
             self.remove_queue_jobs(ids)
 
     def _queue_source_unavailable_reason(self, clip_path: str) -> str | None:
-        """Why this clip cannot encode now — missing folder or uncured Dead."""
-        if not clip_path or not os.path.isdir(clip_path):
+        """Why this clip or media file cannot encode now."""
+        if not clip_path:
+            return "Source clip folder is missing."
+        if os.path.isfile(clip_path):
+            if hasattr(self, "get_rendered_health_report"):
+                try:
+                    report = self.get_rendered_health_report(clip_path)
+                except Exception:
+                    report = None
+                if report is not None and report.level == health.ClipHealth.DEAD:
+                    return "Source media file is Dead and cannot be rendered."
+            return None
+        if not os.path.isdir(clip_path):
             return "Source clip folder is missing."
         if hasattr(self, "get_clip_health_report"):
             try:
@@ -8503,31 +8733,36 @@ class RenderMixin:
             self.start_queue_batch_render()
             return
 
-        if hasattr(self, "_is_previewing_rendered_media") and self._is_previewing_rendered_media():
-            steempeg_warning(
-                self.ui,
-                "Cannot render export",
-                "Finished exports cannot be re-encoded. "
-                "Select a Steam clip in Clips Manager, or Resume Render Queue "
-                "and start pending jobs.",
-            )
-            return
-
         clip_path = self._resolve_export_clip_path()
         if not clip_path:
-            steempeg_warning(self.ui, "Error", "Please select a clip from the list first!")
+            if (
+                hasattr(self, "_is_previewing_rendered_media")
+                and self._is_previewing_rendered_media()
+            ):
+                steempeg_warning(
+                    self.ui,
+                    "Cannot render file",
+                    "This media file is damaged or unreadable and cannot be re-rendered.",
+                )
+            else:
+                steempeg_warning(self.ui, "Error", "Please select a clip from the list first!")
             return
-        if self._is_rendered_export_path(clip_path) or not self._is_export_clip_path(clip_path):
+        if not self._is_export_source_path(clip_path):
             steempeg_warning(
                 self.ui,
-                "Cannot render export",
-                "Only Steam clip folders can be rendered.",
+                "Cannot render source",
+                "Select a valid Steam clip folder or playable media file.",
             )
             return
 
         job = build_render_job_from_ui(self, clip_path)
         if job is None:
-            steempeg_warning(self.ui, "Error", "session.mpd files not found inside this clip!")
+            msg = (
+                "This file has no readable video or audio stream."
+                if os.path.isfile(clip_path)
+                else "session.mpd files not found inside this clip!"
+            )
+            steempeg_warning(self.ui, "Error", msg)
             return
         logging.debug("Render job preparation took %.3fs", time.monotonic() - requested)
         self._start_render_job(job)
@@ -8669,11 +8904,11 @@ class RenderMixin:
 
         preparing = time.monotonic()
         clip_path = getattr(job, "clip_path", None) or ""
-        if self._is_rendered_export_path(clip_path) or not self._is_export_clip_path(clip_path):
+        if not self._is_export_source_path(clip_path):
             steempeg_warning(
                 self.ui,
-                "Cannot render export",
-                "Only Steam clip folders can be rendered — finished exports are not encode sources.",
+                "Cannot render source",
+                "This source clip or media file is unavailable or unplayable.",
             )
             if batch_mode:
                 # Drop the bad job and continue the batch if anything remains.
