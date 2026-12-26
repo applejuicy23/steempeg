@@ -22,7 +22,11 @@ from steempeg.ui.render_pro_controls import (
     snapshot_pro_fields,
 )
 from steempeg.ui.widgets.combo_chrome import set_combo_index_if_enabled
-from steempeg.render.output_formats import is_original_video_export, resolve_video_encoder
+from steempeg.render.output_formats import (
+    is_original_video_export,
+    preferred_stream_copy_container,
+    resolve_video_encoder,
+)
 from steempeg.render.quality_presets import is_direct_copy_text, is_original_reencode_text
 from steempeg.render.queue import (
     RenderJob,
@@ -150,15 +154,23 @@ def apply_job_settings_to_ui(
         if hasattr(ui, "combo_codec") and settings.codec_text:
             _set_combo_text(ui.combo_codec, settings.codec_text)
 
+        quality_now = ui.combo_quality.currentText() if hasattr(ui, "combo_quality") else ""
+        direct_copy_active = bool(
+            hasattr(ui, "combo_quality")
+            and is_direct_copy_text(quality_now)
+            and "Target File Size" not in (quality_now or "")
+            and not settings.audio_only
+        )
         if hasattr(ui, "combo_encoder") and settings.encoder_codec:
             saved = str(settings.encoder_codec)
             # Legacy sessions defaulted to libx264 even on a GPU-equipped machine.
             hw_available = any(
-                not capabilities.is_software_encoder(
-                    str(ui.combo_encoder.itemData(i, Qt.UserRole) or "")
-                )
+                (data := str(ui.combo_encoder.itemData(i, Qt.UserRole) or ""))
+                and data != DIRECT_COPY_ENCODER_DATA
+                and not capabilities.is_software_encoder(data)
                 for i in range(ui.combo_encoder.count())
             )
+            matched_pair: tuple[str, str] | None = None
             if (
                 not (from_preset or restore_exact_encoder)
                 and capabilities.is_software_encoder(saved)
@@ -166,15 +178,30 @@ def apply_job_settings_to_ui(
             ):
                 pass  # keep the HW default from detect_gpu_and_set_encoder
             else:
-                matched = False
                 for i in range(ui.combo_encoder.count()):
-                    data = ui.combo_encoder.itemData(i, Qt.UserRole)
-                    if data and str(data) == saved:
-                        ui.combo_encoder.setCurrentIndex(i)
-                        matched = True
+                    data = str(ui.combo_encoder.itemData(i, Qt.UserRole) or "")
+                    if data and data != DIRECT_COPY_ENCODER_DATA and data == saved:
+                        matched_pair = (data, ui.combo_encoder.itemText(i))
+                        if not direct_copy_active:
+                            ui.combo_encoder.setCurrentIndex(i)
                         break
-                if not matched and settings.encoder_display:
-                    _set_combo_text(ui.combo_encoder, settings.encoder_display)
+                if matched_pair is None and settings.encoder_display:
+                    for i in range(ui.combo_encoder.count()):
+                        data = str(ui.combo_encoder.itemData(i, Qt.UserRole) or "")
+                        if (
+                            data != DIRECT_COPY_ENCODER_DATA
+                            and ui.combo_encoder.itemText(i) == settings.encoder_display
+                        ):
+                            matched_pair = (data, ui.combo_encoder.itemText(i))
+                            if not direct_copy_active:
+                                ui.combo_encoder.setCurrentIndex(i)
+                            break
+            if direct_copy_active and hasattr(app, "_set_combo_encoder_direct_copy_mode"):
+                if matched_pair is not None:
+                    app._saved_real_encoder = matched_pair
+                app._set_combo_encoder_direct_copy_mode(True)
+        elif direct_copy_active and hasattr(app, "_set_combo_encoder_direct_copy_mode"):
+            app._set_combo_encoder_direct_copy_mode(True)
 
         if hasattr(app, "refresh_encode_speed_options"):
             app.refresh_encode_speed_options(settings.encode_speed)
@@ -647,6 +674,20 @@ def snapshot_settings_from_ui(
 
 
 def _output_basename_for_clip(app: SteempegApp, clip_path: str, settings: RenderJobSettings) -> str:
+    if os.path.isfile(clip_path):
+        stem = os.path.splitext(os.path.basename(clip_path))[0]
+        default_name = f"{stem}_rendered"
+        preview = getattr(app, "_rendered_media_path", None) or getattr(
+            app, "_preview_clip_path", None
+        )
+        if (
+            preview
+            and os.path.normcase(os.path.abspath(preview))
+            == os.path.normcase(os.path.abspath(clip_path))
+        ):
+            return settings.output_basename or default_name
+        return default_name
+
     clip_folder = os.path.basename(clip_path)
     default_name = f"{clip_folder}_rendered"
 
@@ -682,26 +723,163 @@ class QueueAddPayload:
     save_dir: str
 
 
+def _format_duration_label_sec(seconds: float) -> str:
+    if seconds is None or seconds <= 0:
+        return ""
+    total = int(seconds)
+    minutes, secs = divmod(total, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _file_render_meta(app: SteempegApp, file_path: str) -> dict[str, str]:
+    stem = os.path.splitext(os.path.basename(file_path))[0]
+    game_name = stem
+    icon_path = ""
+    if hasattr(app, "_resolved_rendered_meta"):
+        try:
+            title, resolved_icon, _thumb, _unknown, _game = app._resolved_rendered_meta(
+                file_path, os.path.basename(file_path)
+            )
+            game_name = str(title or stem)
+            icon_path = str(resolved_icon or "")
+        except Exception:
+            pass
+    clip_date = ""
+    clip_time = ""
+    try:
+        from datetime import datetime
+        from steempeg.infra.locale_time import format_clip_date, format_clip_time
+
+        dt = datetime.fromtimestamp(os.path.getmtime(file_path))
+        clip_date = format_clip_date(dt)
+        clip_time = format_clip_time(dt)
+    except OSError:
+        pass
+    return {
+        "game_name": game_name,
+        "game_icon_path": icon_path,
+        "clip_date": clip_date,
+        "clip_time": clip_time,
+        "duration_label": "",
+    }
+
+
+def _seed_file_job_settings(
+    file_path: str,
+    defaults: dict[str, Any],
+    *,
+    save_dir: str,
+    encoder_codec: str,
+    encoder_display: str,
+    encode_speed: str,
+    output_basename: str = "",
+) -> RenderJobSettings:
+    from steempeg.render.quality_presets import original_quality_label
+
+    has_video = bool(defaults.get("has_video"))
+    source_height = int(defaults.get("height") or 0)
+    source_fps = int(defaults.get("fps") or (60 if has_video else 0))
+    source_bitrate = float(defaults.get("bitrate_mbps") or 0.0)
+    video_codec_raw = str(defaults.get("video_codec_raw") or "")
+    audio_codec_raw = str(defaults.get("audio_codec_raw") or "")
+    ext = os.path.splitext(file_path)[1].lower()
+    stem = os.path.splitext(os.path.basename(file_path))[0]
+
+    if has_video:
+        container = preferred_stream_copy_container(
+            ext, video_codec_raw, audio_codec_raw, mute_audio=False
+        )
+        return RenderJobSettings(
+            quality_text=original_quality_label(source_height or None),
+            fps_text=f"{source_fps} FPS (Original)",
+            bitrate_text=(
+                f"{format_video_mbps(source_bitrate)} (Original)"
+                if source_bitrate > 0
+                else "Unknown Mbps (Original)"
+            ),
+            codec_text=str(defaults.get("codec_text") or "H.264 (AVC)"),
+            encoder_codec=encoder_codec,
+            encoder_display=encoder_display,
+            encode_speed=encode_speed,
+            audio_only=False,
+            mute_audio=False,
+            audio_format="Copy",
+            audio_bitrate_text=f"{int(defaults.get('audio_bitrate_kbps') or 192)} kbps",
+            container_format=container,
+            orig_fps=source_fps,
+            orig_video_mbps=source_bitrate,
+            orig_audio_kbps=int(defaults.get("audio_bitrate_kbps") or 192),
+            save_dir=save_dir,
+            output_basename=output_basename or f"{stem}_rendered",
+            source_video_codec=video_codec_raw,
+            source_audio_codec=audio_codec_raw,
+        )
+
+    return RenderJobSettings(
+        quality_text="Direct Copy (Lossless)",
+        fps_text="",
+        bitrate_text="",
+        codec_text="",
+        encoder_codec=encoder_codec,
+        encoder_display=encoder_display,
+        encode_speed=encode_speed,
+        audio_only=True,
+        mute_audio=False,
+        audio_format="Copy",
+        audio_bitrate_text=f"{int(defaults.get('audio_bitrate_kbps') or 192)} kbps",
+        container_format="MP4",
+        orig_fps=0,
+        orig_video_mbps=0.0,
+        orig_audio_kbps=int(defaults.get("audio_bitrate_kbps") or 192),
+        save_dir=save_dir,
+        output_basename=output_basename or f"{stem}_rendered",
+        source_video_codec="",
+        source_audio_codec=audio_codec_raw,
+    )
+
+
 def collect_queue_add_payload(
     app: SteempegApp, clip_path: str
 ) -> Optional[QueueAddPayload]:
     """Read widgets / tables only. Safe to call from the UI thread."""
     clip_path = os.path.normpath(clip_path)
-    if not os.path.isdir(clip_path):
-        logging.warning("build_render_job_from_ui: not a clip folder: %s", clip_path)
+    is_file = os.path.isfile(clip_path)
+    if not is_file and not os.path.isdir(clip_path):
+        logging.warning("build_render_job_from_ui: not a clip folder or media file: %s", clip_path)
         return None
 
     is_cured = False
-    if hasattr(app, "_is_clip_cured"):
+    if not is_file and hasattr(app, "_is_clip_cured"):
         try:
             is_cured = bool(app._is_clip_cured(clip_path))
         except Exception:
             is_cured = False
 
-    salvage_mpds = list(getattr(app, "_salvaged_clips", {}).get(clip_path, []) or [])
-    meta = find_clip_metadata(app, clip_path) or {}
-    preview = getattr(app, "_preview_clip_path", None)
-    same_preview = bool(preview and os.path.normpath(preview) == clip_path)
+    salvage_mpds = (
+        [] if is_file else list(getattr(app, "_salvaged_clips", {}).get(clip_path, []) or [])
+    )
+    meta = (
+        _file_render_meta(app, clip_path)
+        if is_file
+        else (find_clip_metadata(app, clip_path) or {})
+    )
+    if is_file:
+        preview = getattr(app, "_rendered_media_path", None) or getattr(
+            app, "_preview_clip_path", None
+        )
+        same_preview = bool(
+            preview
+            and os.path.normcase(os.path.abspath(preview))
+            == os.path.normcase(os.path.abspath(clip_path))
+        )
+    else:
+        preview = getattr(app, "_preview_clip_path", None)
+        same_preview = bool(preview and os.path.normpath(preview) == clip_path)
     enc_codec, enc_display, enc_speed = _ui_encoder_snapshot(app)
 
     already_queued = False
@@ -713,7 +891,9 @@ def collect_queue_add_payload(
     # Live RS only for the open clip's first enqueue. Other clips and
     # duplicates start at Original — one preset for everyone is Presets in RS.
     settings = (
-        snapshot_settings_from_ui(app) if same_preview and not already_queued else None
+        snapshot_settings_from_ui(app, read_hidden_slider=True)
+        if same_preview and not already_queued
+        else None
     )
     save_dir = ""
     if settings is not None:
@@ -771,7 +951,9 @@ def collect_queue_add_payload(
         encode_speed=enc_speed,
         meta=dict(meta),
         cache_dir=str(getattr(app, "cache_dir", "") or ""),
-        current_game_icon=str(getattr(app, "current_game_icon", "") or ""),
+        current_game_icon=str(
+            meta.get("game_icon_path") if is_file else (getattr(app, "current_game_icon", "") or "")
+        ),
         is_cured=is_cured,
         salvage_mpds=salvage_mpds,
         trim=trim,
@@ -831,9 +1013,85 @@ def _duration_label_from_mpd(mpd_path: str) -> str:
         return ""
 
 
+def _build_file_render_job_from_payload(payload: QueueAddPayload) -> Optional[RenderJob]:
+    file_path = os.path.abspath(os.path.normpath(payload.clip_path))
+    defaults = probe_media_file_render_defaults(file_path)
+    if not defaults:
+        logging.warning("build_render_job_from_payload: unreadable media file %s", file_path)
+        return None
+    meta = payload.meta or {}
+    stem = os.path.splitext(os.path.basename(file_path))[0]
+    has_video = bool(defaults.get("has_video"))
+    if payload.same_preview and payload.settings is not None:
+        settings = payload.settings
+        settings.orig_fps = int(defaults.get("fps") or settings.orig_fps or 0)
+        settings.orig_video_mbps = float(
+            defaults.get("bitrate_mbps") or settings.orig_video_mbps or 0.0
+        )
+        settings.orig_audio_kbps = int(
+            defaults.get("audio_bitrate_kbps") or settings.orig_audio_kbps or 192
+        )
+        settings.source_video_codec = str(defaults.get("video_codec_raw") or "")
+        settings.source_audio_codec = str(defaults.get("audio_codec_raw") or "")
+        if not settings.save_dir:
+            settings.save_dir = payload.save_dir
+        if not has_video:
+            settings.audio_only = True
+            settings.mute_audio = False
+        if not settings.output_basename:
+            settings.output_basename = payload.output_basename or f"{stem}_rendered"
+    else:
+        settings = _seed_file_job_settings(
+            file_path,
+            defaults,
+            save_dir=payload.save_dir,
+            encoder_codec=payload.encoder_codec,
+            encoder_display=payload.encoder_display,
+            encode_speed=payload.encode_speed,
+            output_basename=payload.output_basename or f"{stem}_rendered",
+        )
+        settings.is_trim_mode = bool(payload.trim.get("is_trim_mode", False))
+        settings.trim_start_ms = int(payload.trim.get("trim_start_ms", 0))
+        settings.trim_end_ms = int(payload.trim.get("trim_end_ms", 0))
+        settings.trim_ranges = [
+            dict(r) for r in (payload.trim.get("trim_ranges") or []) if isinstance(r, dict)
+        ]
+        settings.trim_sequence = list(payload.trim.get("trim_sequence") or [])
+        settings.trim_export_mode = (
+            "separate"
+            if str(payload.trim.get("trim_export_mode") or "").strip().lower() == "separate"
+            else "joined"
+        )
+
+    if payload.same_preview and payload.settings is not None and not payload.settings.is_trim_mode:
+        settings.is_trim_mode = False
+        settings.trim_start_ms = 0
+        settings.trim_end_ms = 0
+        settings.trim_ranges = []
+        settings.trim_sequence = []
+        settings.trim_export_mode = "joined"
+
+    duration_label = str(meta.get("duration_label") or "") or _format_duration_label_sec(
+        float(defaults.get("duration") or 0.0)
+    )
+    job = RenderJob(
+        clip_path=file_path,
+        game_name=str(meta.get("game_name") or stem),
+        clip_date=str(meta.get("clip_date") or ""),
+        clip_time=str(meta.get("clip_time") or ""),
+        game_icon_path=str(meta.get("game_icon_path") or payload.current_game_icon or ""),
+        settings=settings,
+        duration_label=duration_label,
+    )
+    job.refresh_output_path()
+    return job
+
+
 def build_render_job_from_payload(payload: QueueAddPayload) -> Optional[RenderJob]:
     """MPD walk / probe / job assemble — no Qt widgets (worker-safe)."""
     clip_path = payload.clip_path
+    if os.path.isfile(clip_path):
+        return _build_file_render_job_from_payload(payload)
     real_mpds = discovery.find_mpd_paths(clip_path)
     salvage_mpds = list(payload.salvage_mpds)
     if payload.is_cured and not salvage_mpds:
@@ -943,7 +1201,8 @@ def probe_media_file_render_defaults(file_path: str) -> dict[str, Any] | None:
     except (OSError, RuntimeError, TypeError, ValueError):
         return None
     video = info.get("video") or {}
-    if not video:
+    audio = info.get("audio") or {}
+    if not video and not audio:
         return None
 
     def _rate(value: Any) -> int:
@@ -959,34 +1218,60 @@ def probe_media_file_render_defaults(file_path: str) -> dict[str, Any] | None:
         except (TypeError, ValueError):
             return 0.0
 
-    codec = str(video.get("codec_name") or "").lower()
+    has_video = bool(video)
+    has_audio = bool(audio)
+    video_codec_raw = str(video.get("codec_name") or "").lower()
+    audio_codec_raw = str(audio.get("codec_name") or "").lower()
     codec_text = (
-        "H.265 (HEVC)" if codec in {"hevc", "h265"}
-        else "H.264 (AVC)" if codec in {"h264", "avc"}
-        else "AV1" if codec == "av1"
+        "H.265 (HEVC)" if video_codec_raw in {"hevc", "h265"}
+        else "H.264 (AVC)" if video_codec_raw in {"h264", "avc"}
+        else "AV1" if video_codec_raw == "av1"
+        else "VP9" if video_codec_raw == "vp9"
         else "H.264 (AVC)"
     )
-    height = int(video.get("height") or 0)
-    fps = _rate(video.get("avg_frame_rate") or video.get("r_frame_rate"))
-    bitrate = _number(video.get("bit_rate")) / 1_000_000.0
-    if bitrate <= 0:
-        bitrate = _number((info.get("format") or {}).get("bit_rate")) / 1_000_000.0
-    audio = info.get("audio") or {}
-    audio_bitrate = int(_number(audio.get("bit_rate")) / 1000.0) if audio else 192
-    duration = _number(video.get("duration")) or _number((info.get("format") or {}).get("duration"))
+    width = int(video.get("width") or 0) if has_video else 0
+    height = int(video.get("height") or 0) if has_video else 0
+    fps = _rate(video.get("avg_frame_rate") or video.get("r_frame_rate")) if has_video else 0
+    fmt = info.get("format") or {}
+    bitrate = (_number(video.get("bit_rate")) / 1_000_000.0) if has_video else 0.0
+    if has_video and bitrate <= 0:
+        bitrate = _number(fmt.get("bit_rate")) / 1_000_000.0
+    raw_audio_rate = _number(audio.get("bit_rate")) if has_audio else 0.0
+    if not has_video and raw_audio_rate <= 0:
+        raw_audio_rate = _number(fmt.get("bit_rate"))
+    audio_bitrate = int(raw_audio_rate / 1000.0) if raw_audio_rate > 0 else 192
+    duration = (
+        _number(video.get("duration"))
+        or _number(audio.get("duration"))
+        or _number(fmt.get("duration"))
+    )
+    try:
+        file_size_bytes = int(os.path.getsize(file_path))
+    except OSError:
+        file_size_bytes = 0
     return {
-        "codec_text": codec_text,
+        "has_video": has_video,
+        "has_audio": has_audio,
+        "width": width,
         "height": height,
+        "video_codec_raw": video_codec_raw,
+        "audio_codec_raw": audio_codec_raw,
+        "codec_text": codec_text,
         "fps": fps,
         "bitrate_mbps": bitrate,
         "audio_bitrate_kbps": max(1, audio_bitrate),
         "duration": max(0.0, duration),
-        "has_audio": bool(audio),
+        "file_size_bytes": max(0, file_size_bytes),
     }
 
 
-def build_render_job_from_file(app: SteempegApp, file_path: str) -> Optional[RenderJob]:
-    """Build a queue job that re-encodes a finished rendered media file."""
+def build_render_job_from_file(
+    app: SteempegApp,
+    file_path: str,
+    *,
+    use_live_ui: bool | None = None,
+) -> Optional[RenderJob]:
+    """Build a queue job that re-encodes or stream-copies a finished media file."""
     file_path = os.path.abspath(os.path.normpath(file_path))
     if not os.path.isfile(file_path):
         return None
@@ -994,44 +1279,61 @@ def build_render_job_from_file(app: SteempegApp, file_path: str) -> Optional[Ren
     if not defaults:
         return None
 
-    settings = snapshot_settings_from_ui(app, read_hidden_slider=True)
-    from steempeg.render.quality_presets import original_quality_label
-
-    source_height = int(defaults["height"] or 0)
-    source_fps = int(defaults["fps"] or 60)
-    source_bitrate = float(defaults["bitrate_mbps"] or 0.0)
-    settings.quality_text = original_quality_label(source_height or None)
-    settings.fps_text = f"{source_fps} FPS (Original)"
-    settings.bitrate_text = (
-        f"{format_video_mbps(source_bitrate)} (Original)"
-        if source_bitrate > 0 else "Unknown Mbps (Original)"
+    preview = getattr(app, "_rendered_media_path", None) or getattr(
+        app, "_preview_clip_path", None
     )
-    settings.codec_text = str(defaults["codec_text"])
-    settings.orig_fps = source_fps
-    settings.orig_video_mbps = source_bitrate
-    settings.orig_audio_kbps = int(defaults["audio_bitrate_kbps"])
-    settings.save_dir = resolve_app_export_folder(app, notify=False)
-    settings.output_basename = f"{os.path.splitext(os.path.basename(file_path))[0]}_rendered"
+    same_preview = bool(
+        preview
+        and os.path.normcase(os.path.abspath(preview)) == os.path.normcase(file_path)
+    )
+    use_ui = same_preview if use_live_ui is None else bool(use_live_ui)
+    stem = os.path.splitext(os.path.basename(file_path))[0]
+    save_dir = resolve_app_export_folder(app, notify=False)
+    has_video = bool(defaults.get("has_video"))
 
-    game_name = os.path.splitext(os.path.basename(file_path))[0]
-    icon_path = ""
-    if hasattr(app, "_resolved_rendered_meta"):
-        try:
-            _title, icon_path, _type, _unknown, _game = app._resolved_rendered_meta(
-                file_path, os.path.basename(file_path)
-            )
-            game_name = str(_title or game_name)
-        except Exception:
-            pass
-    return RenderJob(
+    if use_ui:
+        settings = snapshot_settings_from_ui(app, read_hidden_slider=True)
+        settings.orig_fps = int(defaults.get("fps") or settings.orig_fps or 0)
+        settings.orig_video_mbps = float(
+            defaults.get("bitrate_mbps") or settings.orig_video_mbps or 0.0
+        )
+        settings.orig_audio_kbps = int(
+            defaults.get("audio_bitrate_kbps") or settings.orig_audio_kbps or 192
+        )
+        settings.source_video_codec = str(defaults.get("video_codec_raw") or "")
+        settings.source_audio_codec = str(defaults.get("audio_codec_raw") or "")
+        if not settings.save_dir:
+            settings.save_dir = save_dir
+        if not has_video:
+            settings.audio_only = True
+            settings.mute_audio = False
+        if not settings.output_basename:
+            settings.output_basename = f"{stem}_rendered"
+    else:
+        enc_codec, enc_display, enc_speed = _ui_encoder_snapshot(app)
+        settings = _seed_file_job_settings(
+            file_path,
+            defaults,
+            save_dir=save_dir,
+            encoder_codec=enc_codec,
+            encoder_display=enc_display,
+            encode_speed=enc_speed,
+            output_basename=f"{stem}_rendered",
+        )
+
+    meta = _file_render_meta(app, file_path)
+    duration_label = _format_duration_label_sec(float(defaults.get("duration") or 0.0))
+    job = RenderJob(
         clip_path=file_path,
-        game_name=game_name,
-        clip_date="",
-        clip_time="",
-        game_icon_path=icon_path,
+        game_name=meta["game_name"],
+        clip_date=meta["clip_date"],
+        clip_time=meta["clip_time"],
+        game_icon_path=meta["game_icon_path"],
         settings=settings,
-        duration_label="",
+        duration_label=duration_label,
     )
+    job.refresh_output_path()
+    return job
 
 
 def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedRenderParams]:
@@ -1047,6 +1349,16 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
         return None
 
     output_file = job.output_file or job.refresh_output_path()
+    if os.path.isfile(job.clip_path):
+        try:
+            same = (
+                os.path.normcase(os.path.abspath(output_file))
+                == os.path.normcase(os.path.abspath(job.clip_path))
+            )
+        except OSError:
+            same = False
+        if same:
+            output_file = job.refresh_output_path()
 
     quality_text = s.quality_text
     fps_text = s.fps_text
