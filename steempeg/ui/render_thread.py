@@ -578,6 +578,98 @@ class RenderThread(QThread):
             self.is_paused = paused
             return paused
 
+    def _assert_output_distinct_from_sources(self) -> None:
+        out_raw = str(self.output_file or "").strip()
+        if not out_raw:
+            return
+        out_abs = os.path.normcase(os.path.abspath(out_raw))
+        for src in self.mpd_paths:
+            if not src or not os.path.isfile(src):
+                continue
+            same = os.path.normcase(os.path.abspath(src)) == out_abs
+            if not same and os.path.exists(out_raw):
+                try:
+                    same = os.path.samefile(out_raw, src)
+                except OSError:
+                    same = False
+            if same:
+                raise RuntimeError(
+                    "Output path refers to the source file. "
+                    "Choose a different output name or folder."
+                )
+
+    def _can_use_mp4_original_edgecut(self) -> bool:
+        """True when Original trim export can use the H.264/HEVC MP4 edge-cutter."""
+        if not self.mpd_paths:
+            return False
+        if all(str(p).lower().endswith(".mpd") for p in self.mpd_paths):
+            return True
+        if os.path.splitext(self.output_file)[1].lower() != ".mp4":
+            return False
+        if not self.mute_audio and self.audio_format not in {"AAC", "Copy"}:
+            return False
+        ffprobe = ffprobe_beside(self.ffmpeg_exe)
+        for src in self.mpd_paths:
+            ext = os.path.splitext(src)[1].lower()
+            if ext == ".mpd":
+                continue
+            if ext == ".avi":
+                return False
+            try:
+                info = probe_media_streams(ffprobe, src, run=self._run_smart_command)
+            except Exception:
+                return False
+            video = info.get("video") or {}
+            codec = str(video.get("codec_name") or "").lower()
+            if codec not in {"h264", "hevc"}:
+                return False
+            audio = info.get("audio") or {}
+            if not self.mute_audio and audio:
+                a_codec = str(audio.get("codec_name") or "").lower()
+                if a_codec not in {"aac", "mp3"}:
+                    return False
+        return True
+
+    def _can_stream_copy_single_trim(self) -> bool:
+        """True when a flat file's codecs can be stream-copied into ``self.output_file``."""
+        if len(self.mpd_paths) != 1:
+            return False
+        src = self.mpd_paths[0]
+        if not os.path.isfile(src) or str(src).lower().endswith(".mpd"):
+            return False
+        ext = os.path.splitext(self.output_file)[1].lower()
+        container_map = {
+            ".mp4": "MP4",
+            ".m4v": "MP4",
+            ".mkv": "MKV",
+            ".mov": "MOV",
+            ".webm": "WebM",
+        }
+        container = container_map.get(ext, "")
+        if not container:
+            return False
+        try:
+            info = probe_media_streams(
+                ffprobe_beside(self.ffmpeg_exe), src, run=self._run_smart_command
+            )
+        except Exception:
+            return False
+        v_codec = str((info.get("video") or {}).get("codec_name") or "").lower()
+        a_codec = str((info.get("audio") or {}).get("codec_name") or "").lower()
+        if not v_codec:
+            return False
+        from steempeg.render.output_formats import is_valid_output_combo
+
+        return is_valid_output_combo(
+            container,
+            "",
+            self.audio_format,
+            mute_audio=bool(self.mute_audio),
+            stream_copy=True,
+            source_video_codec=v_codec,
+            source_audio_codec=a_codec,
+        )
+
     def run(self):
         """ Main thread loop """
         if os.environ.get("STEEMPEG_DEBUG_RENDER_FAIL"):
@@ -590,13 +682,29 @@ class RenderThread(QThread):
             return
 
         try:
+            self._assert_output_distinct_from_sources()
             if self.trim_export_mode == "separate" and self._effective_original_trim_ranges():
                 self._run_separate_clips_export(self._effective_original_trim_ranges())
                 return
 
             original_ranges = self._effective_original_trim_ranges()
             if original_ranges and self._is_original_video_export():
-                self._run_original_trimmed_export(original_ranges)
+                if self._can_use_mp4_original_edgecut():
+                    self._run_original_trimmed_export(original_ranges)
+                    return
+                if len(original_ranges) == 1 and self._can_stream_copy_single_trim():
+                    self._export_with_encoder_fallback(repair_fallback=False)
+                    return
+                if len(original_ranges) == 1:
+                    out_ext = os.path.splitext(self.output_file)[1]
+                    self._fail_original_export(
+                        "Original trimmed export requires a compatible container such as MP4 "
+                        f"(got '{out_ext}')."
+                    )
+                    return
+                self._fail_original_export(
+                    "Direct Copy Multi-Trim supports H.264/HEVC MP4 exports only."
+                )
                 return
 
             repair_jump = self._original_repair_jump()
@@ -821,6 +929,7 @@ class RenderThread(QThread):
         from steempeg.render.original_cut import OriginalExportError
         from steempeg.render.smart_renderer import export_original_trimmed
 
+        self._assert_output_distinct_from_sources()
         total = len(ranges)
         self.produced_output_files = []
         self.produced_output_durations = []
@@ -839,8 +948,11 @@ class RenderThread(QThread):
                 encoder = software_encoder
 
         is_original = self._is_original_video_export()
+        use_edgecut = is_original and self._can_use_mp4_original_edgecut()
         orig_ranges = self.trim_ranges
         orig_output = self.output_file
+        orig_trim_start = self.trim_start_sec
+        orig_trim_dur = self.trim_duration_sec
         try:
             for step_idx, (seg_start, seg_end) in enumerate(ranges, start=1):
                 self._check_cancelled()
@@ -848,7 +960,7 @@ class RenderThread(QThread):
                 step_dur = max(0.0, float(seg_end) - float(seg_start))
                 base_pct = (step_idx - 1) * 100.0 / total
                 self.progress_signal.emit(f"Clip {step_idx}/{total} ({base_pct:.1f}%)")
-                if is_original:
+                if use_edgecut:
                     def _step_progress(msg: str, idx: int = step_idx) -> None:
                         m = re.search(r"([\d.]+)%", str(msg or ""))
                         if m:
@@ -881,6 +993,43 @@ class RenderThread(QThread):
                             except OSError:
                                 pass
                         raise
+                elif is_original:
+                    temp_files: list[str] = []
+                    two_pass_logs: list[str] = []
+                    try:
+                        self.trim_ranges = [(seg_start, seg_end)]
+                        self.trim_start_sec = float(seg_start)
+                        self.trim_duration_sec = float(step_dur)
+                        self.output_file = step_out
+                        self._run_single_or_full_export(
+                            encoder=encoder,
+                            device_args=device_args,
+                            upload=upload,
+                            ext=ext,
+                            creation_flags=creation_flags,
+                            temp_files=temp_files,
+                            two_pass_logs=two_pass_logs,
+                            repair_fallback=False,
+                            watch_original_copy=False,
+                        )
+                        self._check_cancelled()
+                        if os.path.exists(step_out):
+                            os.remove(step_out)
+                        if len(temp_files) == 1:
+                            shutil.move(temp_files[0], step_out)
+                        else:
+                            raise RuntimeError(
+                                f"Unexpected part count for clip {step_idx}/{total}."
+                            )
+                    finally:
+                        for tmp in temp_files:
+                            if os.path.exists(tmp):
+                                try:
+                                    os.remove(tmp)
+                                except OSError:
+                                    pass
+                        for log_prefix in two_pass_logs:
+                            pro.remove_two_pass_logs(log_prefix)
                 else:
                     temp_files: list[str] = []
                     script_files: list[str] = []
@@ -954,6 +1103,8 @@ class RenderThread(QThread):
                 self.progress_signal.emit(f"Clip {step_idx}/{total} ({done_pct:.1f}%)")
         finally:
             self.trim_ranges = orig_ranges
+            self.trim_start_sec = orig_trim_start
+            self.trim_duration_sec = orig_trim_dur
             self.output_file = orig_output
 
         self.finished_signal.emit(True, "", self.produced_output_files[0])
@@ -1011,7 +1162,7 @@ class RenderThread(QThread):
                 build_multi_trim_input_args(
                     mpd_path,
                     part_ranges,
-                    input_fix="-fflags +igndts ",
+                    input_fix="-fflags +igndts " if mpd_path.lower().endswith(".mpd") else "",
                     preserve_order=True,
                 )
             )
@@ -1183,7 +1334,14 @@ class RenderThread(QThread):
                     f'-vn {base_audio} -y "{temp_mp4}"'
                 )
             elif is_direct_copy_text(self.quality_text) and "Target File" not in self.quality_text:
-                if is_trim or repair_fallback:
+                if is_trim and not is_mpd:
+                    audio_flag = "-c:v copy -an" if self.mute_audio else "-c copy"
+                    cmd = (
+                        f'"{self.ffmpeg_exe}" -ss {self.trim_start_sec:.3f} '
+                        f'-i "{safe_mpd}" -t {self.trim_duration_sec:.3f} '
+                        f'{fps_arg}{audio_flag} -avoid_negative_ts make_zero -y "{temp_mp4}"'
+                    )
+                elif is_trim or repair_fallback:
                     bitrate = self.video_bitrate or "12M"
                     cut_start = f"-ss {self.trim_start_sec:.3f} " if is_trim else ""
                     cut_length = f"-t {self.trim_duration_sec:.3f} " if is_trim else ""
@@ -1194,7 +1352,7 @@ class RenderThread(QThread):
                         f'-c:v {enc} -b:v {bitrate} {pix_args}{base_audio} -y "{temp_mp4}"'
                     )
                 else:
-                    needs_final_remux = True
+                    needs_final_remux = is_mpd
                     if check_mp4 and is_mpd:
                         # Do the final timestamp shift here. -shortest must wait
                         # until after DASH timestamp normalization, if needed.
@@ -1275,8 +1433,10 @@ class RenderThread(QThread):
                 try:
                     source_info = probe_media_streams(ffprobe_beside(self.ffmpeg_exe), mpd)
                     source_video = source_info.get("video") or {}
+                    source_audio = source_info.get("audio") or {}
                     expected_duration = float(
                         source_video.get("duration")
+                        or source_audio.get("duration")
                         or (source_info.get("format") or {}).get("duration")
                         or 0.0
                     )
@@ -1332,6 +1492,7 @@ class RenderThread(QThread):
         return True
 
     def _run_export(self, encoder: str, *, repair_fallback=False) -> None:
+        self._assert_output_distinct_from_sources()
         temp_files = []
         two_pass_logs: list[str] = []
         concat_file = None
