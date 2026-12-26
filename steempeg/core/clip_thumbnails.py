@@ -264,6 +264,15 @@ def resolve_clip_thumbnail(
     allow_generate: bool = False,
 ) -> str:
     """Folder thumbnail first, then cached/generated ffmpeg poster."""
+    if clip_path and os.path.isfile(clip_path) and cache_dir:
+        from steempeg.core.rendered_media import extract_poster_frame, poster_cache_path
+
+        cached = poster_cache_path(cache_dir, clip_path)
+        if os.path.isfile(cached) and os.path.getsize(cached) > 0:
+            return cached
+        if allow_generate:
+            return extract_poster_frame(clip_path, cache_dir)
+        return ""
     thumb = find_clip_thumbnail(clip_path)
     if thumb:
         return thumb
