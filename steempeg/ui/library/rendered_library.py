@@ -1091,9 +1091,7 @@ class RenderedLibraryMixin:
         self._update_library_count_label()
         self._sync_library_mode_chrome()
         self._sync_library_footer_for_mode()
-        if hasattr(self, "update_final_setup") and not (
-            hasattr(self, "_is_previewing_rendered_media") and self._is_previewing_rendered_media()
-        ):
+        if hasattr(self, "update_final_setup"):
             # Defer summary rebuild — sync update_final_setup on every tab flip
             # fights splitter glue and feels like UI-thread lag.
             if hasattr(self, "_schedule_update_final_setup"):
@@ -1394,14 +1392,16 @@ class RenderedLibraryMixin:
         # No library chrome tabs — nothing to export from an empty shelf.
         if self._library_chrome_is_empty() or getattr(self, "_library_panel_mode", "") == "":
             return False
-        # Loaded Clips Manager .mpd keeps dash + settings even on Screenshots tab.
+        # Loaded Clips Manager .mpd or playable rendered export keeps dash + settings.
         if self._has_active_raw_clip():
             return True
-        # Screenshots-only (no raw clip): nothing to export — hide the dock.
+        if self._is_previewing_rendered_media():
+            return True
+        # Screenshots-only (no raw clip or rendered export): nothing to export.
         if getattr(self, "_library_panel_mode", "clips") == "screenshots":
             return False
-        # Idle Rendered Videos / finished-export preview: hide settings + controls.
-        return not self._is_previewing_rendered_media()
+        # Idle Rendered Videos with nothing selected: hide settings + controls.
+        return False
 
     def _meta_from_render_job(self, job) -> dict:
         clip_name = os.path.basename(job.clip_path or "")
@@ -2020,10 +2020,7 @@ class RenderedLibraryMixin:
         self._update_library_count_label()
         self._sync_library_mode_chrome()
         self._sync_library_footer_for_mode()
-        if hasattr(self, "update_final_setup") and not (
-            hasattr(self, "_is_previewing_rendered_media")
-            and self._is_previewing_rendered_media()
-        ):
+        if hasattr(self, "update_final_setup"):
             self.update_final_setup()
             if hasattr(self, "_update_start_button_label"):
                 self._update_start_button_label()
@@ -5072,6 +5069,8 @@ class RenderedLibraryMixin:
         was_startup = bool(getattr(self, "_startup_library_scan_active", False))
         if was_startup:
             self._startup_library_scan_active = False
+        if hasattr(self, "_update_library_count_label"):
+            self._update_library_count_label()
         if not hasattr(self, "update_status_indicator"):
             return
         # After clips+rendered, warm history in RAM off the UI thread.
@@ -5872,26 +5871,20 @@ class RenderedLibraryMixin:
                 self.lbl_clip_count.setText(text)
 
         if mode == "rendered":
-            if getattr(self, "_rendered_scan_active", False):
-                if hasattr(self, "table_rendered"):
-                    n = self.table_rendered.rowCount()
-                    hidden = sum(1 for r in range(n) if self.table_rendered.isRowHidden(r))
-                    visible = n - hidden
-                    _set(visible if visible > 0 else "…", "Files")
-                else:
-                    _set("…", "Files")
-            elif getattr(self, "_clips_scan_active", False) or (
-                getattr(self, "_startup_library_scan_active", False)
-                and not getattr(self, "_rendered_scan_active", False)
-            ):
-                _set("…", "Files")
-            elif hasattr(self, "table_rendered"):
+            visible = 0
+            if hasattr(self, "table_rendered"):
                 n = self.table_rendered.rowCount()
                 hidden = sum(1 for r in range(n) if self.table_rendered.isRowHidden(r))
                 visible = n - hidden
-                _set(visible, "Files")
+            scan_pending = bool(
+                getattr(self, "_rendered_scan_active", False)
+                or getattr(self, "_clips_scan_active", False)
+                or getattr(self, "_startup_library_scan_active", False)
+            )
+            if scan_pending and visible <= 0:
+                _set("…", "Files")
             else:
-                _set(0, "Files")
+                _set(visible, "Files")
             return
 
         if mode == "screenshots":
@@ -6368,22 +6361,55 @@ class RenderedLibraryMixin:
             and self._rendered_export_is_current(file_path)
         )
 
+        is_dead = False
+        if file_path and hasattr(self, "get_rendered_health_report"):
+            try:
+                from steempeg.core.dash import health
+
+                report = self.get_rendered_health_report(file_path)
+                is_dead = report.level == health.ClipHealth.DEAD
+            except Exception:
+                is_dead = False
+
+        queue_active = hasattr(self, "_queue_is_active") and self._queue_is_active()
+        if queue_active and file_path and hasattr(self, "_resolve_queue_job_for_library_clip"):
+            queue_job = self._resolve_queue_job_for_library_clip(file_path)
+            if queue_job is not None and hasattr(self, "activate_queue_job"):
+                self.activate_queue_job(queue_job.id)
+                return
+
+        if hasattr(self, "_flush_current_trim_state"):
+            self._flush_current_trim_state()
+
+        prev_preview = getattr(self, "_preview_clip_path", None)
         self._preview_clip_path = file_path
         # Do not stamp the export as current before play. schedule_play_media_file
         # runs later, and play_media_file treats a matching _rendered_media_path
         # as "already open" and never calls MPV.
         if already_open:
             self._rendered_media_path = file_path
-        queue_active = hasattr(self, "_queue_is_active") and self._queue_is_active()
+        else:
+            self._rendered_media_path = None
         if hasattr(self, "_clear_queue_selection"):
             self._clear_queue_selection()
         else:
             self._selected_queue_job_id = None
-        # Render Queue active: keep the render control panel on the queue head /
-        # encode target. Finished exports are preview-only — do not divert dash
-        # identity chrome the way Clips Manager does for Steam clips.
+        # Render Queue active: divert to this file so Render Settings / Trim work
+        # until Leave, Resume, or a queue card is chosen.
         if queue_active:
-            self._queue_library_preview_diversion = False
+            self._queue_library_preview_diversion = True
+
+        session = (
+            self._session_state_for_clip(file_path)
+            if file_path and hasattr(self, "_session_state_for_clip")
+            else None
+        )
+        same_file = bool(
+            prev_preview
+            and file_path
+            and hasattr(self, "_norm_clip_path_key")
+            and self._norm_clip_path_key(prev_preview) == self._norm_clip_path_key(file_path)
+        )
 
         display_title, icon_path, _thumb, is_unknown, _game_key = self._resolved_rendered_meta(
             file_path, os.path.basename(file_path)
@@ -6472,12 +6498,23 @@ class RenderedLibraryMixin:
 
         if not already_open:
             if hasattr(self, "schedule_play_media_file"):
-                self.schedule_play_media_file(file_path)
+                self.schedule_play_media_file(file_path, trim_restore=session)
             elif hasattr(self, "play_media_file"):
-                self.play_media_file(file_path)
+                self.play_media_file(file_path, trim_restore=session)
             # Match Clips Manager: a newly selected item starts at zoom 1.0.
             if hasattr(self, "custom_timeline"):
                 self.custom_timeline.set_zoom_state(1.0, 0)
+        if is_dead:
+            self._pending_quality_populate = None
+            self._deferred_quality_populate = None
+        elif file_path and hasattr(self, "_schedule_quality_populate_after_open"):
+            self._schedule_quality_populate_after_open(
+                file_path, session, preserve_ui_selection=same_file
+            )
+        if hasattr(self.ui, "btn_start"):
+            self._sync_start_render_enabled()
+        if hasattr(self, "_update_start_button_label"):
+            self._update_start_button_label()
         self._sync_library_mode_chrome()
         self._persist_library_ui_state()
 
@@ -6541,6 +6578,38 @@ class RenderedLibraryMixin:
         action_files.triggered.connect(
             lambda _checked=False, paths=tuple(file_paths): self._open_selected_library_files(paths)
         )
+        queueable: list[str] = []
+        for path in file_paths:
+            is_dead = False
+            if hasattr(self, "get_rendered_health_report"):
+                try:
+                    from steempeg.core.dash import health
+
+                    is_dead = self.get_rendered_health_report(path).level == health.ClipHealth.DEAD
+                except Exception:
+                    is_dead = False
+            if not is_dead:
+                queueable.append(path)
+        if queueable and hasattr(self, "add_clip_to_render_queue"):
+            count_q = len(queueable)
+            queue_label = "📋 Add to queue" if count_q == 1 else f"📋 Add to queue ({count_q})"
+            action_queue = menu.addAction(queue_label)
+            action_queue.setData("add_to_queue")
+            if count_q < count:
+                action_queue.setToolTip(
+                    "Unplayable dead files in the selection will be skipped"
+                )
+            action_queue.triggered.connect(
+                lambda _checked=False, paths=tuple(queueable): self._enqueue_rendered_files(paths)
+            )
+            self._library_menu_queue_action = action_queue
+            self._library_menu_queue_paths = list(queueable)
+            if hasattr(self, "_on_library_context_hovered"):
+                menu.hovered.connect(self._on_library_context_hovered)
+            if hasattr(self, "_on_library_context_shown"):
+                menu.aboutToShow.connect(self._on_library_context_shown)
+            if hasattr(self, "_on_library_context_hidden"):
+                menu.aboutToHide.connect(self._on_library_context_hidden)
         action_open = menu.addAction("📂 Open in folder")
         if count == 1:
             path = file_paths[0]
@@ -6627,14 +6696,41 @@ class RenderedLibraryMixin:
                 if card is not None and hasattr(card, "set_context_target"):
                     card.set_context_target(True)
                     cards.append(card)
+        self._media_context_cards = list(cards)
         try:
             menu.exec(anchor)
         finally:
+            self._media_context_cards = []
             for card in cards:
                 try:
                     card.set_context_target(False)
                 except RuntimeError:
                     pass
+
+    def _enqueue_rendered_files(self, paths) -> None:
+        items = [str(p) for p in paths if p and os.path.isfile(str(p))]
+        if not items:
+            return
+        if hasattr(self, "add_clips_to_render_queue"):
+            self.add_clips_to_render_queue(items)
+            return
+        if not hasattr(self, "add_clip_to_render_queue"):
+            return
+        if len(items) == 1:
+            self.add_clip_to_render_queue(items[0], sync_ui=True)
+            return
+        for path in items:
+            self.add_clip_to_render_queue(path, sync_ui=False)
+        if hasattr(self, "_persist_render_queue"):
+            self._persist_render_queue()
+        if hasattr(self, "refresh_render_queue_panel"):
+            self.refresh_render_queue_panel()
+        if hasattr(self, "update_playback_badge"):
+            self.update_playback_badge()
+        if hasattr(self, "_update_start_button_label"):
+            self._update_start_button_label()
+        if hasattr(self, "set_status"):
+            self.set_status(f"Added {len(items)} files to Render Queue.")
 
     def _open_rendered_folders(self, paths) -> None:
         """Reveal all selected exports together in their containing folder."""
