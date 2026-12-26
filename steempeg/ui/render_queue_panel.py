@@ -788,7 +788,9 @@ class QueueJobCard(QFrame):
         add_export_preset_menu_actions(menu, self, self._job_id)
 
         act_open_clip = menu.addAction("📂  Open clip folder")
-        clip_exists = bool(job.clip_path) and os.path.isdir(job.clip_path)
+        clip_exists = bool(job.clip_path) and (
+            os.path.isdir(job.clip_path) or os.path.isfile(job.clip_path)
+        )
         act_open_clip.setEnabled(clip_exists)
         act_open_clip.triggered.connect(lambda: paths.reveal_in_file_manager(job.clip_path))
 
@@ -1324,7 +1326,20 @@ class RenderQueuePanel(QWidget):
         new.show()
 
     def _peek_title_for_clip(self, clip_path: str) -> str:
-        folder = os.path.basename(str(clip_path).rstrip("\\/")) or "Clip"
+        raw_path = str(clip_path or "")
+        if raw_path and os.path.isfile(raw_path):
+            app = getattr(self, "_app", None)
+            resolver = getattr(app, "_resolved_rendered_meta", None) if app is not None else None
+            if callable(resolver):
+                try:
+                    title, _icon, _thumb, _unknown, _game = resolver(
+                        raw_path, os.path.basename(raw_path)
+                    )
+                    if str(title or "").strip():
+                        return str(title).strip()
+                except Exception:
+                    pass
+        folder = os.path.basename(raw_path.rstrip("\\/")) or "Clip"
         try:
             from steempeg.core.rendered_media import parse_app_id_from_clip_folder
             from steempeg.core import games
