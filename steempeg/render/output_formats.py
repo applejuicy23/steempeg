@@ -46,11 +46,40 @@ OUTPUT_PRESETS = {
 
 # Strip these from user basename before appending the real extension.
 KNOWN_OUTPUT_EXTENSIONS = (
-    ".mp4", ".mkv", ".mov", ".webm",
+    ".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v",
     ".mp3", ".aac", ".m4a", ".wav", ".flac", ".opus", ".ogg",
 )
 
 _LOSSLESS_AUDIO = frozenset({"FLAC", "WAV", "Copy"})
+
+_COPY_VIDEO_BY_CONTAINER: dict[str, frozenset[str]] = {
+    "MP4": frozenset({"", "h264", "avc", "hevc", "h265", "av1", "mpeg4"}),
+    "MOV": frozenset({"", "h264", "avc", "hevc", "h265", "prores", "mpeg4"}),
+    "WebM": frozenset({"", "vp8", "vp9", "av1"}),
+}
+
+_COPY_AUDIO_BY_CONTAINER: dict[str, frozenset[str]] = {
+    "MP4": frozenset({"aac", "mp3", "ac3", "eac3", "alac", "opus"}),
+    "MOV": frozenset({"aac", "mp3", "alac", "ac3", "eac3"}),
+    "WebM": frozenset({"opus", "vorbis"}),
+}
+
+_COPY_AUDIO_EXT_MAP: dict[str, str] = {
+    "mp3": ".mp3",
+    "opus": ".opus",
+    "flac": ".flac",
+    "vorbis": ".ogg",
+    "aac": ".m4a",
+    "alac": ".m4a",
+}
+
+_EXT_TO_CONTAINER: dict[str, str] = {
+    ".mp4": "MP4",
+    ".m4v": "MP4",
+    ".mkv": "MKV",
+    ".mov": "MOV",
+    ".webm": "WebM",
+}
 
 
 def normalize_container(name: str) -> str:
@@ -62,17 +91,27 @@ def normalize_container(name: str) -> str:
     return "MP4"
 
 
-def output_extension(container: str, audio_only: bool, audio_format: str) -> str:
+def output_extension(
+    container: str,
+    audio_only: bool,
+    audio_format: str,
+    *,
+    source_audio_codec: str = "",
+) -> str:
     """File extension for the final render path."""
     fmt = (audio_format or "AAC").strip()
     if audio_only:
+        if fmt == "Copy":
+            codec = (source_audio_codec or "").strip().lower()
+            if codec.startswith("pcm_"):
+                return ".wav"
+            return _COPY_AUDIO_EXT_MAP.get(codec, ".m4a")
         return {
             "MP3": ".mp3",
             "AAC": ".aac",
             "Opus": ".opus",
             "FLAC": ".flac",
             "WAV": ".wav",
-            "Copy": ".m4a",
         }.get(fmt, ".aac")
     return {
         "MP4": ".mp4",
@@ -86,6 +125,16 @@ def audio_needs_bitrate(audio_format: str) -> bool:
     return (audio_format or "").strip() not in _LOSSLESS_AUDIO
 
 
+def _audio_codec_fits_container(container: str, audio_codec: str) -> bool:
+    codec = (audio_codec or "").strip().lower()
+    if not codec or container == "MKV":
+        return True
+    if container == "MOV" and codec.startswith("pcm_"):
+        return True
+    allowed = _COPY_AUDIO_BY_CONTAINER.get(container)
+    return True if allowed is None else codec in allowed
+
+
 def is_valid_output_combo(
     container: str,
     codec_text: str,
@@ -94,6 +143,8 @@ def is_valid_output_combo(
     audio_only: bool = False,
     mute_audio: bool = False,
     stream_copy: bool = False,
+    source_video_codec: str = "",
+    source_audio_codec: str = "",
 ) -> bool:
     """Return False for container/codec/audio pairs FFmpeg cannot mux sanely.
 
@@ -108,6 +159,17 @@ def is_valid_output_combo(
         return audio in AUDIO_FORMATS
 
     if stream_copy:
+        src_v = (source_video_codec or "").strip().lower()
+        src_a = (source_audio_codec or "").strip().lower()
+        if src_v or src_a:
+            if c == "MKV":
+                return True
+            allowed_v = _COPY_VIDEO_BY_CONTAINER.get(c)
+            if allowed_v is not None and src_v not in allowed_v:
+                return False
+            if not mute_audio and src_a and not _audio_codec_fits_container(c, src_a):
+                return False
+            return True
         # Original copies Steam DASH chunks (H.264 + AAC) — WebM cannot remux them.
         return c != "WebM"
 
@@ -128,6 +190,37 @@ def is_valid_output_combo(
 
     # MKV / MOV — permissive
     return True
+
+
+def preferred_stream_copy_container(
+    source_ext: str,
+    source_video_codec: str = "",
+    source_audio_codec: str = "",
+    *,
+    mute_audio: bool = False,
+) -> str:
+    """Pick a container compatible with stream-copying the given source codecs."""
+    ext = (source_ext or "").strip().lower()
+    if ext and not ext.startswith("."):
+        ext = f".{ext}"
+    preferred = _EXT_TO_CONTAINER.get(ext, "")
+    candidates = [c for c in (preferred, "MP4", "WebM", "MKV") if c]
+    seen: set[str] = set()
+    for container in candidates:
+        if container in seen:
+            continue
+        seen.add(container)
+        if is_valid_output_combo(
+            container,
+            "",
+            "Copy",
+            mute_audio=mute_audio,
+            stream_copy=True,
+            source_video_codec=source_video_codec,
+            source_audio_codec=source_audio_codec,
+        ):
+            return container
+    return "MKV"
 
 
 def is_original_video_export(quality: str, fps: str, audio_only: bool) -> bool:
