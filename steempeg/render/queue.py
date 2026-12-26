@@ -94,6 +94,8 @@ class RenderJobSettings:
     pro_keyint_sec: float = 0.0
     pro_deep_verify: bool = False
     smart_renderer: bool = True
+    source_video_codec: str = ""
+    source_audio_codec: str = ""
 
 
 @dataclass
@@ -116,8 +118,16 @@ class RenderJob:
     def refresh_output_path(self) -> str:
         """Recompute a collision-safe output path from current settings."""
         s = self.settings
-        ext = output_extension(s.container_format, s.audio_only, s.audio_format)
-        self.output_file = compute_unique_output_path(s.save_dir, s.output_basename, ext)
+        ext = output_extension(
+            s.container_format,
+            s.audio_only,
+            s.audio_format,
+            source_audio_codec=s.source_audio_codec,
+        )
+        avoid = self.clip_path if (self.clip_path and os.path.isfile(self.clip_path)) else ""
+        self.output_file = compute_unique_output_path(
+            s.save_dir, s.output_basename, ext, avoid_path=avoid
+        )
         return self.output_file
 
 
@@ -155,16 +165,27 @@ class ResolvedRenderParams:
     deep_verify: bool = False
 
 
-def compute_unique_output_path(save_dir: str, base_filename: str, ext: str) -> str:
+def compute_unique_output_path(
+    save_dir: str,
+    base_filename: str,
+    ext: str,
+    *,
+    avoid_path: str = "",
+) -> str:
     base = (base_filename or "rendered").strip()
     lower = base.lower()
     for suffix in KNOWN_OUTPUT_EXTENSIONS:
         if lower.endswith(suffix):
             base = base[: -len(suffix)]
             break
+    avoid_norm = (
+        os.path.normcase(os.path.abspath(avoid_path)) if avoid_path else ""
+    )
     candidate = os.path.join(save_dir, f"{base}{ext}")
     counter = 1
-    while os.path.exists(candidate):
+    while os.path.exists(candidate) or (
+        avoid_norm and os.path.normcase(os.path.abspath(candidate)) == avoid_norm
+    ):
         candidate = os.path.join(save_dir, f"{base}_{counter}{ext}")
         counter += 1
     return format_display_path(candidate)
