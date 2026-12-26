@@ -8,22 +8,35 @@ from unittest.mock import patch
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QImage, QPainter
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QStyleOptionViewItem
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFrame,
+    QLabel,
+    QStyleOptionViewItem,
+    QTableWidget,
+    QWidget,
+)
 
+from steempeg.render.queue import RenderJobSettings
 from steempeg.ui import ui_theme as ut
 from steempeg.ui.icon_assets import encoder_combo_icon
+from steempeg.ui.library.rendered_library import RenderedLibraryMixin
 from steempeg.ui.render_controller import RenderMixin
 from steempeg.ui.render_job_builder import (
     DIRECT_COPY_ENCODER_DATA,
     DIRECT_COPY_ENCODER_LABEL,
     _real_encoder_from_combo,
+    apply_job_settings_to_ui,
 )
 from steempeg.ui.render_panel import (
     PresetSectionHeader,
     SourcePathsBox,
     SummaryLabel,
+    _custom_field,
 )
 from steempeg.ui.widgets.combo_chrome import QualitySectionHeaderDelegate
+from steempeg.ui.widgets.elided_label import ElidedLabel
 from steempeg.ui.widgets.preset_apply_button import PresetApplyButton
 from steempeg.ui.widgets.quality_preset_dual_popup import QualityPresetDualPopup
 
@@ -34,6 +47,46 @@ class _FakeRenderHost(RenderMixin):
         if combo_quality is not None:
             self.ui.combo_quality = combo_quality
         self._saved_real_encoder = None
+        self.steam_bitrate_presets = {"1440p": {"High": 12.0, "Medium": 8.0}}
+        self.current_orig_bitrate = 16.5
+        self.current_orig_fps = 60
+        self.current_orig_height = 1440
+        self._current_clip_has_audio = True
+
+    def _refresh_source_video_bitrate(self) -> float:
+        return float(self.current_orig_bitrate)
+
+    def _sync_original_audio_controls(self) -> None:
+        pass
+
+    def update_final_setup(self) -> None:
+        pass
+
+    def refresh_output_format_availability(self) -> None:
+        pass
+
+    def select_source_quality(self, label: str) -> bool:
+        combo = getattr(self.ui, "combo_quality", None)
+        if combo is None:
+            return False
+        idx = combo.findText(label)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+            return True
+        return False
+
+
+class _FakeRenderedCountHost(RenderedLibraryMixin):
+    def __init__(self, row_count: int) -> None:
+        self.lbl_clip_count = QLabel()
+        self._library_panel_mode = "rendered"
+        self._rendered_scan_active = False
+        self._clips_scan_active = False
+        self._startup_library_scan_active = False
+        self.table_rendered = QTableWidget(row_count, 1)
+
+    def _library_chrome_is_empty(self) -> bool:
+        return False
 
 
 class RenderSettingsUiPolishTests(unittest.TestCase):
@@ -163,13 +216,107 @@ class RenderSettingsUiPolishTests(unittest.TestCase):
     def test_summary_label_renders_icon_and_steempeg_for_encoder(self) -> None:
         summary = SummaryLabel()
         summary.setText("Quality: Direct Copy\nEncoder: Steempeg\n")
-        labels = [lbl.text() for lbl in summary.findChildren(QLabel)]
-        self.assertIn("Steempeg", labels)
-        pix_labels = [
-            lbl for lbl in summary.findChildren(QLabel)
-            if lbl.pixmap() is not None and not lbl.pixmap().isNull()
-        ]
-        self.assertGreaterEqual(len(pix_labels), 1)
+        summary.resize(520, 120)
+        elided_labels = summary.findChildren(ElidedLabel)
+        steempeg_labels = [lbl for lbl in elided_labels if lbl.text() == "Steempeg"]
+        self.assertEqual(len(steempeg_labels), 1)
+        self.assertIsNotNone(steempeg_labels[0]._inline_icon)
+        self.assertFalse(steempeg_labels[0]._inline_icon.isNull())
+        img = QImage(520, 120, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        summary.render(img)
+
+    def test_rendered_count_label_shows_cached_rows_during_clips_or_startup_scan(self) -> None:
+        host = _FakeRenderedCountHost(row_count=7)
+        host._clips_scan_active = True
+        host._startup_library_scan_active = True
+        host._update_library_count_label()
+        self.assertEqual(host.lbl_clip_count.text(), "• 7 Files")
+
+        empty = _FakeRenderedCountHost(row_count=0)
+        empty._clips_scan_active = True
+        empty._update_library_count_label()
+        self.assertEqual(empty.lbl_clip_count.text(), "• … Files")
+
+        empty._clips_scan_active = False
+        empty._update_library_count_label()
+        self.assertEqual(empty.lbl_clip_count.text(), "• 0 Files")
+
+    def test_apply_job_settings_keeps_direct_copy_steempeg_encoder_placeholder(self) -> None:
+        combo_quality = QComboBox()
+        combo_quality.addItem("Direct Copy (Lossless, 1440p)")
+        combo_quality.addItem("1440p (Original)")
+        combo_bitrate = QComboBox()
+        combo_encoder = QComboBox()
+        combo_encoder.addItem(
+            encoder_combo_icon("nvidialogo", 16),
+            "NVENC (NVIDIA GPU)",
+            "h264_nvenc",
+        )
+        combo_encoder.addItem(encoder_combo_icon("amdlogo", 16), "AMF (AMD GPU)", "h264_amf")
+        combo_encoder.addItem(encoder_combo_icon("cpulogo", 16), "CPU (Software)", "libx264")
+        combo_encoder.setCurrentIndex(0)
+
+        host = _FakeRenderHost(combo_encoder, combo_quality)
+        host.ui.combo_bitrate = combo_bitrate
+        settings = RenderJobSettings(
+            quality_text="Direct Copy (Lossless, 1440p)",
+            bitrate_text="16.5 Mbps (Original)",
+            encoder_codec="h264_nvenc",
+            encoder_display="NVENC (NVIDIA GPU)",
+            audio_only=False,
+        )
+        apply_job_settings_to_ui(host, settings, refresh_summary=False, restore_exact_encoder=True)
+
+        self.assertFalse(combo_encoder.isEnabled())
+        self.assertEqual(combo_encoder.currentText(), DIRECT_COPY_ENCODER_LABEL)
+        self.assertEqual(combo_encoder.currentData(Qt.UserRole), DIRECT_COPY_ENCODER_DATA)
+        self.assertEqual(host._saved_real_encoder, ("h264_nvenc", "NVENC (NVIDIA GPU)"))
+
+        host._set_combo_encoder_direct_copy_mode(False)
+        self.assertTrue(combo_encoder.isEnabled())
+        self.assertEqual(combo_encoder.currentData(Qt.UserRole), "h264_nvenc")
+
+    def test_switching_custom_bitrate_to_direct_copy_hides_overlay_and_warning(self) -> None:
+        combo_quality = QComboBox()
+        combo_quality.addItem("Direct Copy (Lossless, 1440p)")
+        combo_quality.addItem("1440p (QHD)")
+        combo_quality.setCurrentIndex(1)
+        combo_bitrate = QComboBox()
+        combo_bitrate.addItem("High - 12.0 Mbps")
+        combo_bitrate.addItem("⚙️ Custom Bitrate...")
+        combo_encoder = QComboBox()
+        combo_encoder.addItem("NVENC (NVIDIA GPU)", "h264_nvenc")
+
+        host = _FakeRenderHost(combo_encoder, combo_quality)
+        host.ui.combo_bitrate = combo_bitrate
+        container = QWidget()
+        field_layout = _custom_field(
+            host.ui,
+            QLabel("Bitrate"),
+            combo_bitrate,
+            "input_custom_vbitrate",
+            "warn_vbitrate",
+            "Mbps",
+        )
+        container.setLayout(field_layout)
+        overlay = combo_bitrate.findChild(QFrame, "customOverlay")
+        self.assertIsNotNone(overlay)
+
+        combo_bitrate.setCurrentIndex(1)
+        host.ui.input_custom_vbitrate.setText("999999")
+        host.ui.warn_vbitrate.show()
+        self.assertFalse(overlay.isHidden())
+        self.assertFalse(host.ui.warn_vbitrate.isHidden())
+
+        combo_quality.setCurrentIndex(0)
+        host.update_bitrate_options()
+
+        self.assertEqual(combo_bitrate.currentText(), "16.5 Mbps (Original)")
+        self.assertTrue(overlay.isHidden())
+        self.assertTrue(host.ui.warn_vbitrate.isHidden())
+        self.assertFalse(combo_encoder.isEnabled())
+        self.assertEqual(combo_encoder.currentData(Qt.UserRole), DIRECT_COPY_ENCODER_DATA)
 
 
 if __name__ == "__main__":
