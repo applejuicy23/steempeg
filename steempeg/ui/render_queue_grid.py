@@ -440,7 +440,9 @@ class QueueGridJobCard(QWidget):
         add_export_preset_menu_actions(menu, self, self._job_id)
 
         act_open_clip = menu.addAction("📂  Open clip folder")
-        act_open_clip.setEnabled(bool(job.clip_path) and os.path.isdir(job.clip_path))
+        act_open_clip.setEnabled(
+            bool(job.clip_path) and (os.path.isdir(job.clip_path) or os.path.isfile(job.clip_path))
+        )
         act_open_clip.triggered.connect(lambda: paths.reveal_in_file_manager(job.clip_path))
 
         if is_done:
