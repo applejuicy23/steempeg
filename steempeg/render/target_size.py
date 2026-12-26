@@ -99,10 +99,12 @@ def clip_duration_and_height(job: RenderJob) -> tuple[float, int]:
 
             info = probe_media_streams(resolve_ffprobe_exe(), job.clip_path)
             video = info.get("video") or {}
+            audio = info.get("audio") or {}
             height = int(video.get("height") or 0)
             if not trimmed:
                 duration = float(
                     video.get("duration")
+                    or audio.get("duration")
                     or (info.get("format") or {}).get("duration")
                     or 0.0
                 )
