@@ -369,6 +369,7 @@ class SummaryLabel(QWidget):
         self._cols = 2
         self._key_qss = self._KEY_QSS
         self._val_qss = self._VAL_QSS
+        self._val_px = 15
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._grid = QGridLayout(self)
@@ -381,6 +382,7 @@ class SummaryLabel(QWidget):
         title = int(getattr(dense, "settings_title_font", 15) or 15)
         key_px = max(9, title - 2)
         val_px = max(10, title)
+        self._val_px = val_px
         self._key_qss = (
             f"color: #8a8a8a; background: transparent; font-size: {key_px}px; {_font_css()}"
         )
@@ -481,20 +483,12 @@ class SummaryLabel(QWidget):
                     if v.strip().lower() == "steempeg"
                     else encoder_vendor_logo_key("", v)
                 )
-                pix = encoder_vendor_pixmap(vendor_key, 15) if vendor_key else QPixmap()
+                icon_px = max(12, int(getattr(self, "_val_px", 15) or 15))
+                pix = encoder_vendor_pixmap(vendor_key, icon_px) if vendor_key else QPixmap()
                 if not pix.isNull():
-                    cell = QWidget()
-                    cell.setStyleSheet("background: transparent;")
-                    lay = QHBoxLayout(cell)
-                    lay.setContentsMargins(0, 0, 0, 0)
-                    lay.setSpacing(6)
-                    icon_lbl = QLabel()
-                    icon_lbl.setStyleSheet("background: transparent; border: none;")
-                    icon_lbl.setPixmap(pix)
-                    icon_lbl.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
-                    lay.addWidget(icon_lbl, 0, Qt.AlignVCenter)
-                    lay.addWidget(self._label(v, self._val_qss, elide=True), 1, Qt.AlignVCenter)
-                    self._grid.addWidget(cell, r, base + 1)
+                    lbl = self._label(v, self._val_qss, elide=True)
+                    lbl.set_rich_summary("", pix, v, full_text=v)
+                    self._grid.addWidget(lbl, r, base + 1)
                     continue
             self._grid.addWidget(self._label(v, self._val_qss, elide=True), r, base + 1)
 
