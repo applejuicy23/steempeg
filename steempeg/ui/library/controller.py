@@ -2555,6 +2555,13 @@ class LibraryMixin:
         """Breathe every card in the open menu, not only the one under the cursor."""
         for card in self._context_menu_cards():
             card.set_context_blink(bool(blinking))
+        for card in getattr(self, "_media_context_cards", None) or []:
+            if not hasattr(card, "set_context_blink"):
+                continue
+            try:
+                card.set_context_blink(bool(blinking))
+            except RuntimeError:
+                pass
 
     def _disarm_library_context_cards(self) -> None:
         keys = list(getattr(self, "_library_context_card_keys", None) or [])
@@ -6131,6 +6138,9 @@ class LibraryMixin:
             else:
                 self.update_status_indicator("Clips loaded — scanning rendered files…", "busy", scan_phase="search")
 
+        if hasattr(self, "_update_library_count_label"):
+            self._update_library_count_label()
+
         self._maybe_start_deferred_rendered_scan()
 
         if do_steam_meta:
@@ -6606,6 +6616,8 @@ class LibraryMixin:
             self, "preload_render_history"
         ):
             self._startup_library_scan_active = False
+            if hasattr(self, "_update_library_count_label"):
+                self._update_library_count_label()
             self.preload_render_history(announce=False)
         elif hasattr(self, "update_status_indicator"):
             self.update_status_indicator("Ready", "ready")
@@ -6668,6 +6680,8 @@ class LibraryMixin:
         logging.warning("Progressive Clips discover failed: %s", message)
         if getattr(self, "_startup_library_scan_active", False):
             self._startup_library_scan_active = False
+            if hasattr(self, "_update_library_count_label"):
+                self._update_library_count_label()
         if hasattr(self, "update_status_indicator"):
             self.update_status_indicator("Ready", "ready")
 
