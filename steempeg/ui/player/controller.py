@@ -3760,6 +3760,8 @@ class PlayerMixin(VideoSurfaceInput):
 
         if duration_sec >= 1.0:
             self._apply_playback_duration(duration_sec)
+            if getattr(self, "_pending_trim_restore", None):
+                QTimer.singleShot(0, self._deferred_apply_trim_restore)
             ext = os.path.splitext(file_path)[1].lower()
             if ext in RENDERED_AUDIO_EXTS:
                 if hasattr(self, "custom_timeline"):
@@ -3782,6 +3784,8 @@ class PlayerMixin(VideoSurfaceInput):
             resolved = self._resolved_rendered_duration_sec()
             if resolved is not None and resolved >= 1.0:
                 self._apply_playback_duration(resolved)
+                if getattr(self, "_pending_trim_restore", None):
+                    QTimer.singleShot(0, self._deferred_apply_trim_restore)
                 ext = os.path.splitext(file_path)[1].lower()
                 if ext not in RENDERED_AUDIO_EXTS:
                     abs_path = os.path.abspath(file_path).replace("\\", "/")
@@ -3922,7 +3926,14 @@ class PlayerMixin(VideoSurfaceInput):
             thumb_src = abs_path
         self._start_timeline_thumb_batch(thumb_src, clip_dur)
 
-    def schedule_play_media_file(self, file_path: str, delay_ms: int = 220):
+    def schedule_play_media_file(
+        self,
+        file_path: str,
+        delay_ms: int = 220,
+        *,
+        trim_restore=None,
+        remount: bool = False,
+    ):
         """Debounce rendered-file preview so rapid grid clicks don't wedge MPV."""
         if not file_path:
             return
@@ -3940,14 +3951,22 @@ class PlayerMixin(VideoSurfaceInput):
             self._rendered_play_timer.setSingleShot(True)
             self._rendered_play_timer.timeout.connect(self._flush_scheduled_media_play)
         self._pending_rendered_play_path = file_path
+        self._pending_rendered_play_options = (trim_restore, bool(remount))
         self._rendered_play_timer.start(delay_ms)
 
     def _flush_scheduled_media_play(self):
         path = getattr(self, "_pending_rendered_play_path", None)
+        trim_restore, remount = getattr(self, "_pending_rendered_play_options", (None, False))
         if path and os.path.isfile(path):
-            self.play_media_file(path)
+            self.play_media_file(path, trim_restore=trim_restore, remount=remount)
 
-    def play_media_file(self, file_path: str):
+    def play_media_file(
+        self,
+        file_path: str,
+        *,
+        trim_restore=None,
+        remount: bool = False,
+    ):
         """Play a plain exported media file (mp4, mp3, etc.) in the preview player."""
         if not file_path or not os.path.isfile(file_path):
             return
@@ -3955,7 +3974,7 @@ class PlayerMixin(VideoSurfaceInput):
         # Same export already on screen — keep position (tab restore / re-select).
         # A Steam clip in between clears the rendered path, so this must not
         # trust a leftover ``_active_play_media_path``.
-        if self._rendered_export_is_current(file_path):
+        if not remount and self._rendered_export_is_current(file_path):
             logging.debug(
                 "Rendered play skipped (already open): %s", file_path
             )
@@ -4020,7 +4039,7 @@ class PlayerMixin(VideoSurfaceInput):
         except Exception:
             pass
         self._rendered_duration_cache = None
-        self._pending_trim_restore = None
+        self._pending_trim_restore = trim_restore if isinstance(trim_restore, dict) else None
         if hasattr(self, "_sync_library_mode_chrome"):
             self._sync_library_mode_chrome()
         self._current_mpd_abs_path = None
@@ -4029,6 +4048,12 @@ class PlayerMixin(VideoSurfaceInput):
 
         if hasattr(self, "custom_timeline"):
             canvas = self.custom_timeline.canvas
+            if self._pending_trim_restore is None:
+                canvas.disable_trim_mode(record_undo=False, clear_history=True)
+                if hasattr(self, "_set_trim_button_active"):
+                    self._set_trim_button_active(False)
+                if hasattr(self, "_loading_queue_job"):
+                    self._loading_queue_job = False
             canvas.rendered_media_path = file_path
             if hasattr(self, "cache_dir"):
                 canvas._markers_cache_dir = self.cache_dir
@@ -4076,6 +4101,8 @@ class PlayerMixin(VideoSurfaceInput):
         if is_sane_media_duration(seed_dur):
             self._apply_playback_duration(float(seed_dur))
             self._rendered_duration_cache = (os.path.normpath(file_path), float(seed_dur))
+            if self._pending_trim_restore is not None:
+                QTimer.singleShot(0, self._deferred_apply_trim_restore)
             if hasattr(self, "_nudge_clip_open_loading"):
                 self._nudge_clip_open_loading(60)
 
