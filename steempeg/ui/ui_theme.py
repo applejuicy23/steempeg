@@ -5,6 +5,7 @@ returns chrome colors for the main window shell.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Final
 
@@ -252,6 +253,21 @@ def apply_palette(name: str) -> UiThemePalette:
     _active = palette
     tok.sync_from_ui_theme(palette)
     return palette
+
+
+@contextmanager
+def temporary_palette(name: str):
+    """Temporarily activate ``name`` for scoped stylesheet generation and always restore."""
+    global _active
+    previous = _active
+    palette = palette_for(name)
+    _active = palette
+    tok.sync_from_ui_theme(palette)
+    try:
+        yield palette
+    finally:
+        _active = previous
+        tok.sync_from_ui_theme(previous)
 
 
 def set_stylesheet_if_changed(widget, stylesheet: str) -> None:
