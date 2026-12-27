@@ -81,6 +81,9 @@ class _SettingHelpSplash(QWidget):
         self._show_player = False
         self._show_timeline = False
         self._show_control = False
+        self._show_custom = False
+        self._custom_diagram: QWidget | None = None
+        self._custom_kind = ""
         self._show_chosen = False
         self._startup_details = None
         self._show_startup = False
@@ -160,6 +163,46 @@ class _SettingHelpSplash(QWidget):
         self._fit(title, text)
         self._apply_mask()
 
+    @staticmethod
+    def _custom_diagram_spec(kind: str):
+        """Lazy factory for newer minimalist Settings preview diagrams."""
+        if kind == "new_clip_corner":
+            from steempeg.ui.widgets.new_clip_corner_guide import (
+                NewClipCornerDiagram,
+                new_clip_corner_copy,
+            )
+
+            return NewClipCornerDiagram, new_clip_corner_copy
+        if kind == "icon_shape":
+            from steempeg.ui.widgets.icon_shape_guide import (
+                IconShapeDiagram,
+                icon_shape_copy,
+            )
+
+            return IconShapeDiagram, icon_shape_copy
+        if kind == "queue_hover":
+            from steempeg.ui.widgets.visual_settings_guides import (
+                HoverQueueDiagram,
+                hover_queue_copy,
+            )
+
+            return HoverQueueDiagram, hover_queue_copy
+        if kind == "shell_tools_title":
+            from steempeg.ui.widgets.visual_settings_guides import (
+                ShellToolsDiagram,
+                shell_tools_copy,
+            )
+
+            return ShellToolsDiagram, shell_tools_copy
+        if kind == "ui_theme":
+            from steempeg.ui.widgets.visual_settings_guides import (
+                ThemePreviewDiagram,
+                theme_preview_copy,
+            )
+
+            return ThemePreviewDiagram, theme_preview_copy
+        return None
+
     def _sync_diagram(self) -> None:
         """Shows the ClipCard picture only for the setting that asked for one."""
         kind = getattr(self._button, "_diagram_kind", "")
@@ -169,6 +212,8 @@ class _SettingHelpSplash(QWidget):
         player = kind in ("player_layout", "player_outline") and callable(style_of)
         timeline = kind in ("timeline_strip", "markers_on_strip") and callable(style_of)
         control = kind == "player_ceiling" and callable(style_of)
+        custom_spec = self._custom_diagram_spec(kind) if callable(style_of) else None
+        custom = custom_spec is not None
         self._show_startup = kind == "startup_mode" and callable(style_of)
         if self._show_startup:
             if self._startup_details is None:
@@ -179,6 +224,17 @@ class _SettingHelpSplash(QWidget):
             self._startup_details.set_style(str(style_of() or "progressive"))
         if self._startup_details is not None:
             self._startup_details.setVisible(self._show_startup)
+        if custom:
+            factory, copy_of = custom_spec
+            if self._custom_diagram is None or self._custom_kind != kind:
+                if self._custom_diagram is not None:
+                    self._text_col.removeWidget(self._custom_diagram)
+                    self._custom_diagram.deleteLater()
+                self._custom_diagram = factory(self)
+                self._custom_kind = kind
+                self._text_col.addWidget(self._custom_diagram)
+        if self._custom_diagram is not None:
+            self._custom_diagram.setVisible(custom)
         # isVisible() is false until the card itself is on screen, so the
         # width has to follow these flags, not the widget's visible bit.
         self._show_diagram = card
@@ -186,15 +242,16 @@ class _SettingHelpSplash(QWidget):
         self._show_player = player
         self._show_timeline = timeline
         self._show_control = control
+        self._show_custom = custom
         self._diagram.setVisible(card)
         self._header.setVisible(header)
         self._player.setVisible(player)
         self._timeline.setVisible(timeline)
         self._control.setVisible(control)
-        self._header_gap.setVisible(header or player or timeline or control)
+        self._header_gap.setVisible(header or player or timeline or control or custom)
         self._text_col.removeWidget(self._chosen_row)
         self._text_col.insertWidget(2 if timeline or control else 1, self._chosen_row)
-        self._show_chosen = card or header or player or timeline or control
+        self._show_chosen = card or header or player or timeline or control or custom
         if self._show_chosen:
             style = str(style_of() or "")
             if card:
@@ -212,6 +269,9 @@ class _SettingHelpSplash(QWidget):
             elif control:
                 self._control.set_style(style)
                 name = player_ceiling_copy(style)[0]
+            elif custom and self._custom_diagram is not None:
+                self._custom_diagram.set_style(style)
+                name = custom_spec[1](style)[0]
             else:
                 self._player.set_style(style)
                 if kind == "player_outline":
@@ -324,6 +384,8 @@ class _SettingHelpSplash(QWidget):
             text_w_floor = self._timeline.width()
         elif self._show_control:
             text_w_floor = self._control.width()
+        elif self._show_custom and self._custom_diagram is not None:
+            text_w_floor = self._custom_diagram.width()
         else:
             text_w_floor = 0
         text_w = max(title_w, chosen_w, desc_w, text_w_floor, 1)
