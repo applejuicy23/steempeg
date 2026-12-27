@@ -277,9 +277,18 @@ def set_stylesheet_if_changed(widget, stylesheet: str) -> None:
     set_accent_stylesheet(widget, stylesheet)
 
 
+def window_border_color(palette: UiThemePalette | None = None) -> str:
+    """Subtle 1px outer border shared by windows, dialogs, and player chrome."""
+    return (palette or _active).border_card
+
+
 def chrome_colors_for_active() -> dict[str, str]:
     p = _active
-    return {"title_bar": p.chrome_title_bar, "app_bg": p.chrome_app_bg}
+    return {
+        "title_bar": p.chrome_title_bar,
+        "app_bg": p.chrome_app_bg,
+        "border": p.border_card,
+    }
 
 
 def splitter_handle_colors(*, vertical: bool = False) -> tuple[str, str]:
@@ -1485,6 +1494,11 @@ def menu_stylesheet(
         height: 1px;
         background-color: {mc.separator};
         margin: 4px 10px;
+    }}
+    QWidget#RefreshMenuHeader, QWidget#RefreshMenuHeader QLabel {{
+        background: transparent;
+        border: none;
+        color: {mc.fg};
     }}
     {extra}
     """

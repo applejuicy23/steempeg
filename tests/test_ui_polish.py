@@ -2374,6 +2374,179 @@ class UiPolishTests(unittest.TestCase):
                     (real_exe, "", app_dir),
                 )
 
+    def test_kofi_dialog_title_does_not_overlap_mark_badge(self) -> None:
+        from PySide6.QtWidgets import QLabel, QWidget
+
+        from steempeg.ui.kofi_dialog import prepare_kofi_dialog
+
+        host = QWidget()
+        host.resize(1600, 960)
+        dialog = prepare_kofi_dialog(host)
+        try:
+            dialog.show()
+            self._app.processEvents()
+            badge = dialog.findChild(QWidget, "KofiMarkBadge")
+            title = dialog.findChild(QLabel, "KofiTitle")
+            self.assertIsNotNone(badge)
+            self.assertIsNotNone(title)
+            self.assertFalse(badge.geometry().intersects(title.geometry()))
+            self.assertGreaterEqual(title.geometry().top(), badge.geometry().bottom())
+        finally:
+            dialog.close()
+            host.close()
+
+    def test_about_kofi_opens_direct_url_without_donate_dialog(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QDialog, QPushButton, QWidget
+
+        from steempeg.ui.lifecycle import LifecycleMixin
+
+        class _AboutHost(LifecycleMixin):
+            def __init__(self) -> None:
+                self.ui = QWidget()
+                self.ui.resize(1600, 960)
+                self.donate_dialog_called = False
+
+            def load_user_settings(self) -> dict:
+                return {"steempeg_pro": True}
+
+            def show_report_dialog(self) -> None:
+                pass
+
+            def show_kofi_dialog(self) -> None:
+                self.donate_dialog_called = True
+
+        host = _AboutHost()
+        captured_btn: list[QPushButton] = []
+
+        def _fake_exec(dlg: QDialog) -> int:
+            btn = dlg.findChild(QPushButton, "AboutKofiBtn")
+            if btn is not None:
+                captured_btn.append(btn)
+                btn.click()
+            return 0
+
+        try:
+            with (
+                patch(
+                    "steempeg.services.kofi_remote.resolve_kofi_url",
+                    return_value="https://ko-fi.com/applejuicy23",
+                ),
+                patch("webbrowser.open") as mock_open,
+                patch.object(QDialog, "exec", _fake_exec),
+            ):
+                host.show_about_dialog()
+            self.assertEqual(len(captured_btn), 1)
+            mock_open.assert_called_once_with("https://ko-fi.com/applejuicy23")
+            self.assertFalse(host.donate_dialog_called)
+        finally:
+            host.ui.close()
+
+    def test_filter_pill_repaints_margin_on_popup_hide_and_leave(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QHBoxLayout, QWidget
+
+        from steempeg.ui.widgets.filter_pill_button import FilterPillButton
+
+        host = QWidget()
+        layout = QHBoxLayout(host)
+        pill = FilterPillButton(host)
+        layout.addWidget(pill)
+        popup = QWidget(host)
+        host.show()
+        self._app.processEvents()
+
+        try:
+            with patch(
+                "steempeg.ui.widgets.filter_pill_button.repaint_widget_margin"
+            ) as mock_fp_repaint, patch(
+                "steempeg.ui.widgets.chrome_buttons.repaint_widget_margin"
+            ) as mock_cb_repaint:
+                pill.track_filter_popup(popup)
+                popup.show()
+                popup.hide()
+                self.assertTrue(
+                    any(call.args[0] is pill._btn for call in mock_fp_repaint.call_args_list)
+                )
+                mock_fp_repaint.reset_mock()
+                pill.leaveEvent(QEvent(QEvent.Type.Leave))
+                self.assertTrue(
+                    any(call.args[0] is pill._btn for call in mock_fp_repaint.call_args_list)
+                )
+                pill._btn.leaveEvent(QEvent(QEvent.Type.Leave))
+                self.assertTrue(
+                    any(call.args[0] is pill._btn for call in mock_cb_repaint.call_args_list)
+                )
+                mock_cb_repaint.reset_mock()
+                rel = QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    QPointF(4, 4),
+                    QPointF(4, 4),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                pill._btn.mouseReleaseEvent(rel)
+                self.assertTrue(
+                    any(call.args[0] is pill._btn for call in mock_cb_repaint.call_args_list)
+                )
+        finally:
+            host.close()
+
+    def test_window_border_tokens_dialogs_and_express_player(self) -> None:
+        from steempeg.ui import ui_theme as ut
+        from steempeg.ui.express_player import build_express_player_qss
+        from steempeg.ui.widgets.dialog_chrome import SteempegDialog
+        from steempeg.ui.window_chrome import _hex_to_colorref
+
+        original = ut.get_ui_theme()
+        try:
+            for theme, expected in (
+                (ut.UI_THEME_DEFAULT, "#383838"),
+                (ut.UI_THEME_TRUE_DARK, "#262626"),
+                (ut.UI_THEME_TRUE_DARK_OLED, "#2a2a2a"),
+            ):
+                ut.apply_palette(theme)
+                self.assertEqual(ut.window_border_color(), expected)
+                self.assertEqual(ut.chrome_colors_for_active()["border"], expected)
+                self.assertIn(
+                    f"border: 1px solid {expected};",
+                    build_express_player_qss(fullscreen=False),
+                )
+                self.assertIn(
+                    "border: none;",
+                    build_express_player_qss(fullscreen=True),
+                )
+
+            ut.apply_palette(ut.UI_THEME_DEFAULT)
+            dlg = SteempegDialog("Border Test")
+            try:
+                margins = dlg._card.layout().contentsMargins()
+                self.assertEqual(
+                    (margins.left(), margins.top(), margins.right(), margins.bottom()),
+                    (1, 1, 1, 1),
+                )
+                self.assertEqual(dlg._card._border_color.name(), "#383838")
+
+                ut.apply_palette(ut.UI_THEME_TRUE_DARK)
+                dlg.apply_ui_theme_chrome()
+                self.assertEqual(dlg._card._border_color.name(), "#262626")
+
+                ut.apply_palette(ut.UI_THEME_TRUE_DARK_OLED)
+                dlg.apply_ui_theme_chrome()
+                self.assertEqual(dlg._card._border_color.name(), "#2a2a2a")
+            finally:
+                dlg.close()
+
+            self.assertEqual(_hex_to_colorref("#262626"), 0x00262626)
+            self.assertEqual(_hex_to_colorref("#123456"), 0x00563412)
+        finally:
+            ut.apply_palette(original)
+
 
 if __name__ == "__main__":
     unittest.main()

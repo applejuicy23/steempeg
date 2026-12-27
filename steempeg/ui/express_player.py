@@ -60,19 +60,22 @@ def format_player_time(ms: float) -> str:
     return f"{minutes}:{secs:02d}"
 
 
-def build_express_player_qss(scale: InterfaceScale = InterfaceScale()) -> str:
+def build_express_player_qss(
+    scale: InterfaceScale = InterfaceScale(), *, fullscreen: bool = False
+) -> str:
     """Builds the window stylesheet from the active theme tokens."""
     from steempeg.ui.ui_density import COMFORT
 
     palette = ut.active_palette()
     c = ut._frameless_card_dialog_colors()
     px = scale.pixels
+    shell_border = "none" if fullscreen else f"1px solid {palette.border_card}"
     scaled_export_font = (
         f"font-size: {QApplication.font().pointSizeF() * scale.factor:.4f}pt;"
         if scale.factor != 1 and QApplication.font().pointSizeF() > 0 else ""
     )
     return f"""
-    QWidget#ExpressPlayer {{ background-color: {palette.bg_shell}; }}
+    QWidget#ExpressPlayer {{ background-color: {palette.bg_shell}; border: {shell_border}; }}
     QFrame#ExpressHeader {{
         background-color: {palette.bg_player_header};
         border: none;
@@ -329,7 +332,7 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         self.setStyleSheet(build_express_player_qss())
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(1, 1, 1, 1)
         root.setSpacing(0)
         self._top_strip = _TopStrip(self)
         # Edge-resize grips only show while the window has a visible ``title_bar``.
@@ -407,7 +410,7 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
             self._timeline.canvas.interface_scale
             if hasattr(self, "_footer_scale_layouts") else InterfaceScale()
         )
-        self.setStyleSheet(build_express_player_qss(scale))
+        self.setStyleSheet(build_express_player_qss(scale, fullscreen=self.isFullScreen()))
         from steempeg.ui.player_zoom_chrome import sync_preview_zoom_chrome
 
         sync_preview_zoom_chrome(self)
@@ -709,7 +712,7 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         from steempeg.ui.ui_density import COMFORT
 
         px = scale.pixels
-        self.setStyleSheet(build_express_player_qss(scale))
+        self.setStyleSheet(build_express_player_qss(scale, fullscreen=self.isFullScreen()))
         layout = self._footer.layout()
         layout.setContentsMargins(px(15), px(10), px(15), px(12))
         layout.setSpacing(px(6))
@@ -1175,6 +1178,13 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
             return
         self._top_strip.hide()
         self._header.hide()
+        scale = (
+            self._timeline.canvas.interface_scale
+            if hasattr(self, "_footer_scale_layouts") else InterfaceScale()
+        )
+        if self.layout() is not None:
+            self.layout().setContentsMargins(0, 0, 0, 0)
+        self.setStyleSheet(build_express_player_qss(scale, fullscreen=True))
         self.showFullScreen()
         self._btn_fullscreen.setIcon(QIcon(get_resource_path("btn_exit_fullscreen.png")))
 
@@ -1191,6 +1201,13 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         if not self.isFullScreen():
             return
         self.showNormal()
+        scale = (
+            self._timeline.canvas.interface_scale
+            if hasattr(self, "_footer_scale_layouts") else InterfaceScale()
+        )
+        if self.layout() is not None:
+            self.layout().setContentsMargins(1, 1, 1, 1)
+        self.setStyleSheet(build_express_player_qss(scale, fullscreen=False))
         self._top_strip.show()
         self._header.show()
         self._btn_fullscreen.setIcon(QIcon(get_resource_path("btn_fullscreen.png")))

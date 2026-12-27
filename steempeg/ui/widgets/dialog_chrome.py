@@ -10,7 +10,7 @@ import os
 import sys
 
 from PySide6.QtCore import Qt, QPoint, QRect, QRectF, QSize, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -309,16 +309,21 @@ class _DialogTitleBar(QWidget):
 class _DialogCard(QWidget):
     """Rounded shell painted with antialiasing — avoids jagged QRegion masks."""
 
-    def __init__(self, parent, *, bar_color: str, bg_color: str):
+    def __init__(self, parent, *, bar_color: str, bg_color: str, border_color: str | None = None):
         super().__init__(parent)
+        from steempeg.ui import ui_theme as ut
+
         self._bar_fill = QColor(bar_color)
         self._body_fill = QColor(bg_color)
+        self._border_color = QColor(border_color or ut.window_border_color())
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
-    def set_colors(self, bar_color: str, bg_color: str) -> None:
+    def set_colors(self, bar_color: str, bg_color: str, border_color: str | None = None) -> None:
         self._bar_fill = QColor(bar_color)
         self._body_fill = QColor(bg_color)
+        if border_color is not None:
+            self._border_color = QColor(border_color)
         self.update()
 
     def paintEvent(self, event):
@@ -329,11 +334,17 @@ class _DialogCard(QWidget):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         path = QPainterPath()
         path.addRoundedRect(rect, _CARD_RADIUS_PX, _CARD_RADIUS_PX)
-        title_height = tok.TITLE_BAR_HEIGHT
+        title_height = tok.TITLE_BAR_HEIGHT + 1
         painter.setClipRect(0, 0, self.width(), title_height)
         painter.fillPath(path, self._bar_fill)
         painter.setClipRect(0, title_height, self.width(), max(0, self.height() - title_height))
         painter.fillPath(path, self._body_fill)
+        painter.setClipping(False)
+        pen = QPen(self._border_color, 1.0)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(pen)
+        painter.drawPath(path)
 
 
 class SteempegDialog(QDialog):
@@ -383,8 +394,10 @@ class SteempegDialog(QDialog):
         theme = ut.chrome_colors_for_active()
         bar_color = bar_color or theme["title_bar"]
         bg_color = bg_color or theme["app_bg"]
+        border_color = theme["border"]
         self._bar_color = bar_color
         self._bg_color = bg_color
+        self._border_color = border_color
 
         self.setWindowTitle(title)
         icon = app_window_icon()
@@ -398,12 +411,17 @@ class SteempegDialog(QDialog):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        self._card = _DialogCard(self, bar_color=bar_color, bg_color=bg_color)
+        self._card = _DialogCard(
+            self,
+            bar_color=bar_color,
+            bg_color=bg_color,
+            border_color=border_color,
+        )
         self._card.setObjectName("SteempegDialogCard")
         outer.addWidget(self._card)
 
         card_layout = QVBoxLayout(self._card)
-        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setContentsMargins(1, 1, 1, 1)
         card_layout.setSpacing(0)
 
         self._title_bar = _DialogTitleBar(
@@ -424,7 +442,7 @@ class SteempegDialog(QDialog):
         self.content_layout.setSpacing(12)
         card_layout.addWidget(content, 1)
 
-        self._apply_card_chrome(bar_color, bg_color)
+        self._apply_card_chrome(bar_color, bg_color, border_color)
         self._comfort_size: tuple[int, int] | None = None
         # Never use QRegion masks for rounding — they are binary and look jagged.
         self.clearMask()
@@ -659,9 +677,11 @@ class SteempegDialog(QDialog):
         super().resizeEvent(event)
         self.clearMask()
 
-    def _apply_card_chrome(self, bar_color: str, bg_color: str) -> None:
+    def _apply_card_chrome(
+        self, bar_color: str, bg_color: str, border_color: str | None = None
+    ) -> None:
         """Paint the title and content on one continuous rounded surface."""
-        self._card.set_colors(bar_color, bg_color)
+        self._card.set_colors(bar_color, bg_color, border_color)
         self.setStyleSheet(
             f"""
             QDialog {{
@@ -697,6 +717,8 @@ class SteempegDialog(QDialog):
         colors = ut.chrome_colors_for_active()
         bar = colors["title_bar"]
         bg = colors["app_bg"]
+        border = colors["border"]
         self._bar_color = bar
         self._bg_color = bg
-        self._apply_card_chrome(bar, bg)
+        self._border_color = border
+        self._apply_card_chrome(bar, bg, border)

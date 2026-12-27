@@ -4147,6 +4147,11 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         if title_bar is not None and hasattr(title_bar, "set_bar_color"):
             title_bar.set_bar_color(bar_bg)
 
+        if sys.platform == "win32":
+            from steempeg.ui.window_chrome import refresh_dwm_chrome
+
+            refresh_dwm_chrome(self.ui)
+
         self._apply_dark_shell()
         self._refresh_ui_theme_surfaces(preview=preview)
         # App-level tip chrome (and palette ToolTipBase/Text) — also during live preview.

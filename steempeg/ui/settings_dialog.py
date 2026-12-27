@@ -3540,7 +3540,12 @@ class SettingsDialog(SteempegDialog):
             with ut.temporary_palette(target) as palette:
                 self._bar_color = palette.chrome_title_bar
                 self._bg_color = palette.chrome_app_bg
-                self._card.set_colors(palette.chrome_title_bar, palette.chrome_app_bg)
+                self._border_color = palette.border_card
+                self._card.set_colors(
+                    palette.chrome_title_bar,
+                    palette.chrome_app_bg,
+                    border_color=palette.border_card,
+                )
                 tabs = getattr(self, "_settings_tabs", None)
                 if isinstance(tabs, QTabWidget):
                     tabs.setStyleSheet(ut.settings_dialog_tabs_stylesheet())

@@ -2818,30 +2818,45 @@ def _want_rounded_shell_corners(window: QWidget) -> bool:
     return True
 
 
+def _hex_to_colorref(hex_color: str) -> int:
+    """Convert ``#RRGGBB`` to Win32 ``COLORREF`` (``0x00BBGGRR``)."""
+    text = str(hex_color or "").strip().lstrip("#")
+    if len(text) != 6:
+        return _DWMWA_COLOR_NONE
+    try:
+        r = int(text[0:2], 16)
+        g = int(text[2:4], 16)
+        b = int(text[4:6], 16)
+    except ValueError:
+        return _DWMWA_COLOR_NONE
+    return (b << 16) | (g << 8) | r
+
+
 def refresh_dwm_chrome(window: QWidget) -> None:
     """Dark immersive mode + matching border color (no glass, no frame extend)."""
     if os.name != "nt":
         return
     try:
+        from steempeg.ui import ui_theme as ut
+
         hwnd = int(window.winId())
         dwm = ctypes.windll.dwmapi
         dark = ctypes.c_int(1)
         dwm.DwmSetWindowAttribute(
             hwnd, _DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(dark), ctypes.sizeof(dark),
         )
-        # Remove the window border line entirely so no white/black 1px edge shows.
-        no_border = ctypes.c_uint(_DWMWA_COLOR_NONE)
+        # Restored / maximized desktop: round like VS Code / Explorer. Immersive
+        # fullscreen stays square so edge-to-edge fill has no dark gaps.
+        want_round = _want_rounded_shell_corners(window)
+        border_val = _hex_to_colorref(ut.window_border_color()) if want_round else _DWMWA_COLOR_NONE
+        border_c = ctypes.c_uint(border_val)
         try:
             dwm.DwmSetWindowAttribute(
-                hwnd, _DWMWA_BORDER_COLOR, ctypes.byref(no_border), ctypes.sizeof(no_border),
+                hwnd, _DWMWA_BORDER_COLOR, ctypes.byref(border_c), ctypes.sizeof(border_c),
             )
         except Exception:
             pass
-        # Restored / maximized desktop: round like VS Code / Explorer. Immersive
-        # fullscreen stays square so edge-to-edge fill has no dark gaps.
-        prefer = (
-            _DWMWCP_ROUND if _want_rounded_shell_corners(window) else _DWMWCP_DONOTROUND
-        )
+        prefer = _DWMWCP_ROUND if want_round else _DWMWCP_DONOTROUND
         corner = ctypes.c_int(prefer)
         try:
             dwm.DwmSetWindowAttribute(
