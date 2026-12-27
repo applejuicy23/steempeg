@@ -7,7 +7,7 @@ icon directly with ``QPainter`` keeps edges crisp across 100%–200% DPI.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -288,6 +288,22 @@ class CenteredIconChipButton(QPushButton):
 
 class CenteredToolbarIconButton(QPushButton):
     """QSS-styled square toolbar button with an exact dead-center HiDPI icon."""
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        repaint_widget_margin(self, pad=3)
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        super().mouseReleaseEvent(event)
+        self.update()
+        repaint_widget_margin(self, pad=3)
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            self.update()
+            repaint_widget_margin(self, pad=3)
 
     def draw_press_feedback_chip(self, painter: QPainter, option: QStyleOptionButton) -> None:
         self._paint_button(painter, option)

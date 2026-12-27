@@ -12,6 +12,7 @@ from steempeg.ui.design_tokens import ACCENT_PRIMARY
 from steempeg.ui.icon_assets import load_icon
 from steempeg.ui.ui_density import COMFORT, UiDensity
 from steempeg.ui.widgets.chrome_buttons import CenteredToolbarIconButton
+from steempeg.ui.widgets.press_feedback import repaint_widget_margin
 
 
 class _FilterBadgeSticker(QWidget):
@@ -194,6 +195,12 @@ class FilterPillButton(QWidget):
     def setEnabled(self, enabled: bool) -> None:  # noqa: N802 — Qt API
         super().setEnabled(enabled)
         self._btn.setEnabled(enabled)
+        repaint_widget_margin(self._btn, pad=3)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        super().leaveEvent(event)
+        self._btn.update()
+        repaint_widget_margin(self._btn, pad=3)
 
     def track_filter_popup(self, popup: QWidget) -> None:
         self._filter_popup = popup
@@ -221,6 +228,7 @@ class FilterPillButton(QWidget):
         if watched is self._filter_popup:
             if et == QEvent.Type.Show:
                 self._btn.setDown(True)
+                repaint_widget_margin(self._btn, pad=3)
             elif et == QEvent.Type.Hide:
                 self._filter_popup = None
                 watched.removeEventFilter(self)
@@ -231,6 +239,7 @@ class FilterPillButton(QWidget):
                 )
                 self._btn.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, over_button)
                 self._btn.update()
+                repaint_widget_margin(self._btn, pad=3)
             return False
         if et in (
             QEvent.Type.Move,

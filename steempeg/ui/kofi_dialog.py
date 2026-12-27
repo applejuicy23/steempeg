@@ -327,14 +327,16 @@ def prepare_kofi_dialog(parent=None) -> QDialog:
     if dialog is None:
         dialog = _build_kofi_dialog(parent)
     if not dialog.isVisible() and getattr(dialog, "_kofi_design_size", None) != size:
-        width, height = size
-        if sys.platform != "win32":
-            # Linux fonts need more vertical space than the Windows design size.
-            dialog.setFixedWidth(width)
+        width, min_height = size
+        dialog.setMinimumHeight(0)
+        dialog.setMaximumHeight(16777215)
+        dialog.setFixedWidth(width)
+        if dialog.layout() is not None:
             dialog.layout().activate()
-            height = dialog.sizeHint().height()
+        height = max(min_height, dialog.sizeHint().height())
         dialog.setFixedSize(width, height)
-        dialog.layout().activate()
+        if dialog.layout() is not None:
+            dialog.layout().activate()
         dialog._kofi_design_size = size
     return dialog
 

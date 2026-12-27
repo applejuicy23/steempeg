@@ -960,6 +960,17 @@ class LifecycleMixin:
             if tb is not None and hasattr(tb, "clear_shell_tool_hover"):
                 tb.clear_shell_tool_hover()
 
+    def open_kofi_link(self):
+        """Open the Ko-fi URL directly in the default browser (used by About)."""
+        import webbrowser
+
+        from steempeg.services.kofi_remote import resolve_kofi_url
+        from steempeg.ui.settings_prefs import load_hide_kofi
+
+        if load_hide_kofi(self.load_user_settings()):
+            return
+        webbrowser.open(resolve_kofi_url())
+
     def show_marker_settings(self):
         """Marker classes / CS2 pack / per-ID icon overrides."""
         from steempeg.ui.marker_settings_dialog import show_marker_settings_dialog
@@ -1323,7 +1334,7 @@ class LifecycleMixin:
             btn_kofi = KofiSupportButton("Support", 16)
             btn_kofi.setObjectName("AboutKofiBtn")
             btn_kofi.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_kofi.clicked.connect(self.show_kofi_dialog)
+            btn_kofi.clicked.connect(self.open_kofi_link)
             btn_row.addWidget(btn_kofi)
         btn_row.addWidget(btn_close)
         btn_row.addStretch(1)
