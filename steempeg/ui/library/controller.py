@@ -519,6 +519,15 @@ class LibraryMixin:
                 return
             menu = QMenu(self.ui)
             ut.set_stylesheet_if_changed(menu, ut.context_menu_stylesheet())
+
+            from steempeg.ui.widgets.refresh_button import RefreshMenuHeader
+
+            header = RefreshMenuHeader(menu)
+            header_action = QWidgetAction(menu)
+            header_action.setDefaultWidget(header)
+            menu.addAction(header_action)
+            menu.addSeparator()
+
             mode = getattr(self, "_library_panel_mode", "clips")
 
             if mode == "rendered":
@@ -7244,7 +7253,7 @@ class LibraryMixin:
             except RuntimeError:
                 win_h = 0
             if win_h >= 700:
-                column = win_h - 200
+                column = win_h - 180
                 if column > height:
                     height = column
             panel = getattr(ui, "left_panel", None)
@@ -7267,9 +7276,9 @@ class LibraryMixin:
         cell_w = max(1, _clips_card_cell_size(self).width())
         cols = max(1, (width + spacing) // (cell_w + spacing))
         cell_h = max(1, _clips_card_cell_size(self).height() + spacing)
-        # How many full rows the card area can hold. No extra peek row:
-        # that peek was the third row which made the fast shelf stop at six.
-        rows = max(1, height // cell_h)
+        # Include any partially visible bottom row so peeking cards at the fold
+        # are pre-materialized before ShowWindow instead of popping in live.
+        rows = max(1, (height + cell_h - 1) // cell_h)
         return cols * rows
 
     def _clips_fitted_slot_count(self) -> int:

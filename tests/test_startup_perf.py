@@ -867,6 +867,128 @@ class StartupPerfTests(unittest.TestCase):
             )
         grid.close()
 
+    def test_clips_shelf_capacity_and_preseed_include_partial_bottom_row(self) -> None:
+        import os
+        import tempfile
+
+        from PySide6.QtGui import QIcon
+        from PySide6.QtWidgets import QComboBox, QListWidget, QTableWidget, QWidget
+
+        from steempeg.library.clips_library_cache import save_clips_library_cache
+        from steempeg.library.scan import ScannedClip
+        from steempeg.ui.library.card_sizes import (
+            CARD_SIZE_BIG,
+            CARD_SIZE_MEDIUM,
+            CARD_SIZE_SMALL,
+        )
+        from steempeg.ui.library.controller import LibraryMixin
+        from steempeg.ui.library.grid_view import ClipCard
+
+        class _PreseedStub(LibraryMixin):
+            def __init__(self, cache_dir: str, clips_dir: str, card_size: str) -> None:
+                ui = QWidget()
+                ui.resize(1600, 650)
+                table = QTableWidget(0, 4, ui)
+                ui.table_clips = table
+                grid = QListWidget(ui)
+                grid.setViewMode(QListWidget.ViewMode.IconMode)
+                grid.setSpacing(15)
+                grid.setGeometry(0, 0, 560, 900)
+                combo = QComboBox(ui)
+                combo.addItem("Default")
+                self.ui = ui
+                self.grid_clips = grid
+                self.combo_sort = combo
+                self.cache_dir = cache_dir
+                self.clips_folders = [clips_dir]
+                self.saved_filter_state = None
+                self._clips_card_size = card_size
+                self._clips_progressive_active = True
+                self._clips_scan_active = False
+                self._scan_snapshot_restore = False
+                self._clips_eager_cards_pending = False
+                self._clip_health_cache = {}
+                self._library_clip_rows = []
+                self._clip_live_paths = set()
+                self._reset_clips_seen()
+
+            def get_game_icon(self, _app_id: str, *, allow_download: bool = False) -> QIcon:
+                return QIcon()
+
+            def _sync_cured_role_on_item(self, _item, _clip_path: str) -> None:
+                pass
+
+            def _is_clip_cured(self, _clip_path: str) -> bool:
+                return False
+
+            def _clip_live_visible(self) -> bool:
+                return True
+
+            def _update_library_count_label(self) -> None:
+                pass
+
+            def sync_clip_card_edge_roles(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clips_dir = os.path.join(tmp, "clips")
+            cache_dir = os.path.join(tmp, "cache")
+            os.makedirs(clips_dir, exist_ok=True)
+            os.makedirs(cache_dir, exist_ok=True)
+
+            rows = []
+            for idx in range(12):
+                p = os.path.join(clips_dir, f"clip_3513350_20261218_{idx:06d}")
+                os.makedirs(p, exist_ok=True)
+                rows.append(
+                    ScannedClip(
+                        full_path=p,
+                        game_name="Wuthering Waves",
+                        rec_type="🎬 Clip",
+                        date_display="18 December 2026\n01:30 AM",
+                        duration_str="11s",
+                        app_id="3513350",
+                        icon_disk_path="",
+                        use_unknown_icon=False,
+                        health_level="healthy",
+                        health_issues=[],
+                    )
+                )
+
+            save_clips_library_cache(cache_dir, library_roots=[clips_dir], clips=rows)
+
+            stub = _PreseedStub(cache_dir, clips_dir, CARD_SIZE_BIG)
+            try:
+                # Big (254x184, spacing=15 -> cell_h=199, cols=2): 900px = 4 full + 1 partial = 10.
+                self.assertEqual(stub._clips_shelf_capacity(), 10)
+
+                # Medium (168x136, spacing=10 -> cell_h=146): ceil(900/146) = 7 rows.
+                stub._clips_card_size = CARD_SIZE_MEDIUM
+                stub.grid_clips.setSpacing(10)
+                self.assertEqual(stub._clips_shelf_capacity(), 21)
+
+                # Small (128x108, spacing=8 -> cell_h=116): ceil(900/116) = 8 rows.
+                stub._clips_card_size = CARD_SIZE_SMALL
+                stub.grid_clips.setSpacing(8)
+                self.assertEqual(stub._clips_shelf_capacity(), 32)
+
+                # Reset to Big and verify pre-seed materializes rows 1..5 (indices 0..9) only.
+                stub._clips_card_size = CARD_SIZE_BIG
+                stub.grid_clips.setSpacing(15)
+                stub._seed_progressive_clips_from_cache([clips_dir])
+                self.assertEqual(stub.grid_clips.count(), 12)
+                for i in range(10):
+                    self.assertIsInstance(
+                        stub.grid_clips.itemWidget(stub.grid_clips.item(i)),
+                        ClipCard,
+                    )
+                for i in range(10, 12):
+                    self.assertIsNone(
+                        stub.grid_clips.itemWidget(stub.grid_clips.item(i))
+                    )
+            finally:
+                stub.ui.close()
+
     def test_settings_dialog_drops_library_shelf_combo_and_keeps_pref_compat(self) -> None:
         from steempeg.ui.settings_dialog import SettingsDialog
         from steempeg.ui.settings_prefs import (

@@ -1,8 +1,8 @@
 """Refresh libraries: main button runs light refresh; ▾ offers per-tab Light/Full + Full All."""
 from steempeg.ui import design_tokens as tok
 from PySide6.QtCore import Qt, QRectF, QSize, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen
-from PySide6.QtWidgets import QHBoxLayout, QPushButton, QSizePolicy, QWidget
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget
 
 from steempeg.ui.icon_assets import arrow_icon
 from steempeg.ui.pro_appearance import accent_qcolor
@@ -150,6 +150,22 @@ class _RefreshMenuButton(QPushButton):
         # Qt arcs: 16ths of a degree, 0 = 3 o'clock, counter-clockwise.
         painter.drawArc(rect, int((90 - self._angle) * 16), int(-110 * 16))
         painter.end()
+
+
+class RefreshMenuHeader(QWidget):
+    """Read-only heading at the top of the Refresh dropdown menu."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("RefreshMenuHeader")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(20, 6, 20, 6)
+        layout.setSpacing(6)
+        self.title = QLabel("🔄 Library Refresh")
+        self.title.setFont(tok.ui_qfont(13, weight=QFont.Weight.Bold))
+        layout.addWidget(self.title)
+        layout.addStretch(1)
 
 
 class RefreshButton(QWidget):

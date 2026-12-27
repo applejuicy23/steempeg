@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QWidget,
+    QWidgetAction,
 )
 
 from steempeg.library import rendered_scan, scan
@@ -36,7 +37,7 @@ from steempeg.ui.library.rendered_library import (
     _SHOT_SOURCE_ROLE,
 )
 from steempeg.ui.library.steam_screenshots_scan import SteamScreenshotsScanWorker
-from steempeg.ui.widgets.refresh_button import RefreshButton
+from steempeg.ui.widgets.refresh_button import RefreshButton, RefreshMenuHeader
 
 
 def _app() -> QApplication:
@@ -259,7 +260,12 @@ class TestRefreshMenuAndDispatch(unittest.TestCase):
                     host.btn_refresh.menu_btn.click()
 
                 self.assertEqual(len(captured), 1)
-                actions = [a for a in captured[0].actions() if not a.isSeparator()]
+                non_sep = [a for a in captured[0].actions() if not a.isSeparator()]
+                self.assertIsInstance(non_sep[0], QWidgetAction)
+                header_widget = non_sep[0].defaultWidget()
+                self.assertIsInstance(header_widget, RefreshMenuHeader)
+                self.assertIn("Library Refresh", header_widget.title.text())
+                actions = [a for a in non_sep if not isinstance(a, QWidgetAction)]
                 self.assertEqual(tuple(a.text() for a in actions[:3]), labels)
 
                 actions[0].trigger()
