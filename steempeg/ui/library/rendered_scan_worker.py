@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from typing import Dict, List
+from typing import Dict, List, Set
 
 from PySide6.QtCore import QThread, Signal
 
@@ -26,6 +26,7 @@ class RenderedScanWorker(QThread):
         game_names_cache: Dict[str, str],
         icons_cache: Dict[str, str] | None = None,
         friendly_repeats: bool = False,
+        known_paths: Set[str] | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -35,6 +36,7 @@ class RenderedScanWorker(QThread):
         self._game_names_cache = dict(game_names_cache)
         self._icons_cache = dict(icons_cache or {})
         self._friendly_repeats = bool(friendly_repeats)
+        self._known_paths = set(known_paths) if known_paths is not None else None
         self._stats: RenderedScanStats | None = None
 
     @property
@@ -56,6 +58,7 @@ class RenderedScanWorker(QThread):
                 self._game_names_cache,
                 icons_cache=self._icons_cache,
                 friendly_repeats=self._friendly_repeats,
+                known_paths=self._known_paths,
                 on_discovered=on_discovered,
                 on_file=on_file,
                 should_cancel=self.isInterruptionRequested,

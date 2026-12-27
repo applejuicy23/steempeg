@@ -674,7 +674,7 @@ def run_library_scan(
         candidates, duplicate_count = discover_clip_paths(library_roots)
 
     if known_paths is not None:
-        known = {os.path.normpath(p) for p in known_paths}
+        known = {os.path.normcase(os.path.normpath(p)) for p in known_paths if p}
         known_by_session: Dict[str, str] = {}
 
         def _remember_session(key: str, path: str) -> None:
@@ -687,7 +687,10 @@ def run_library_scan(
                 known_by_session[key] = os.path.normpath(best)
 
         nested_copies: Dict[str, str] = {}
-        for path in known:
+        for raw_path in known_paths:
+            if not raw_path:
+                continue
+            path = os.path.normpath(raw_path)
             key = steam_session_key(os.path.basename(path))
             if not key:
                 continue
@@ -699,7 +702,7 @@ def run_library_scan(
 
         filtered: List[str] = []
         for path in candidates:
-            norm = os.path.normpath(path)
+            norm = os.path.normcase(os.path.normpath(path))
             if norm in known:
                 continue
             key = steam_session_key(os.path.basename(path))
@@ -708,7 +711,7 @@ def run_library_scan(
                 continue
             if key and key in known_by_session:
                 best = pick_best_session_folder([known_by_session[key], path])
-                if not best or os.path.normpath(best) != norm:
+                if not best or os.path.normcase(os.path.normpath(best)) != norm:
                     # Known library entry already wins this session — skip.
                     continue
             filtered.append(path)

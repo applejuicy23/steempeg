@@ -5,7 +5,7 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Set
 
 from steempeg.core.rendered_media import (
     load_rendered_companion_meta,
@@ -205,11 +205,19 @@ def run_rendered_scan(
     *,
     icons_cache: Dict[str, str] | None = None,
     friendly_repeats: bool = False,
+    known_paths: Set[str] | None = None,
     on_discovered: Callable[[int], None] | None = None,
     on_file: Callable[[ScannedRenderedFile, int, int], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
 ) -> RenderedScanStats:
     files = discover_rendered_files(roots)
+    if known_paths is not None:
+        known = {os.path.normcase(os.path.normpath(p)) for p in known_paths if p}
+        files = [
+            entry
+            for entry in files
+            if os.path.normcase(os.path.normpath(entry[0])) not in known
+        ]
     total = len(files)
     if on_discovered is not None:
         on_discovered(total)

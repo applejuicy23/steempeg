@@ -1,6 +1,7 @@
 """Background Steam userdata screenshot walk for the unified Screenshots shelf."""
 from __future__ import annotations
 
+import os
 from typing import Dict
 
 from PySide6.QtCore import QThread, Signal
@@ -16,6 +17,7 @@ class SteamScreenshotsScanWorker(QThread):
     """
 
     batch_ready = Signal(list)  # list[dict] with path/mtime/steam_id/app_id/game_name
+    removed_paths_ready = Signal(list)  # list[str] removed since last known snapshot
     scan_failed = Signal(str)
     finished_ok = Signal(int)  # total rows emitted
 
@@ -23,12 +25,16 @@ class SteamScreenshotsScanWorker(QThread):
         self,
         *,
         game_names_cache: Dict[str, str] | None = None,
+        known_paths: set[str] | None = None,
         batch_size: int = 250,
         parent=None,
     ):
         super().__init__(parent)
         self._batch_size = max(50, int(batch_size) or 250)
         self._game_names_cache: Dict[str, str] = dict(game_names_cache or {})
+        self._known_paths: set[str] | None = (
+            set(known_paths) if known_paths is not None else None
+        )
         self._resolved_names: Dict[str, str] = {}
 
     @property
@@ -68,6 +74,29 @@ class SteamScreenshotsScanWorker(QThread):
         if self.isInterruptionRequested():
             self.finished_ok.emit(0)
             return
+
+        if self._known_paths is not None:
+            known_norm = {
+                os.path.normcase(os.path.normpath(str(p))): str(p)
+                for p in self._known_paths
+                if p
+            }
+            discovered_norm = {
+                os.path.normcase(os.path.normpath(str(e.get("path") or "")))
+                for e in entries
+                if e.get("path")
+            }
+            removed = [
+                orig for norm, orig in known_norm.items() if norm not in discovered_norm
+            ]
+            if removed and not self.isInterruptionRequested():
+                self.removed_paths_ready.emit(removed)
+            entries = [
+                e
+                for e in entries
+                if os.path.normcase(os.path.normpath(str(e.get("path") or "")))
+                not in known_norm
+            ]
 
         # Resolve unique app ids once before painting batches.
         seen_ids: set[str] = set()
