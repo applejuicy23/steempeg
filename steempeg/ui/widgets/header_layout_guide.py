@@ -93,7 +93,7 @@ class HeaderLayoutDiagram(QWidget):
         self._close = tinted_pixmap("cancel.png", "#e05555", 11)
         self._health = load_pixmap("success.png", 10)
         self._info = playinfo_pixmap("#c8c8c8", 11)
-        logo = app_logo_pixmap(14, dpr=1.0)
+        logo = app_logo_pixmap(14)
         self._logo = logo if logo is not None else self._loupe
         self._name_font = QFont(tok.FONT_FAMILIES[0])
         self._name_font.setPixelSize(10)
@@ -196,15 +196,33 @@ class HeaderLayoutDiagram(QWidget):
         painter.drawPath(path)
         return rect
 
-    def _icon(self, painter: QPainter, pix, rect: QRectF) -> None:
-        """Centers a glyph inside ``rect``."""
+    @staticmethod
+    def _logical_size(pix) -> tuple[float, float]:
+        """Returns a pixmap's logical width and height independent of DPR."""
+        if hasattr(pix, "deviceIndependentSize"):
+            sz = pix.deviceIndependentSize()
+            return float(sz.width()), float(sz.height())
+        dpr = max(1.0, float(pix.devicePixelRatio()))
+        return float(pix.width()) / dpr, float(pix.height()) / dpr
+
+    def _draw_pixmap(self, painter: QPainter, pix, target: QRectF) -> None:
+        """Draws ``pix`` cleanly into ``target`` logical coordinates."""
         if pix is None or pix.isNull():
             return
-        painter.drawPixmap(
-            int(rect.center().x() - pix.width() / 2),
-            int(rect.center().y() - pix.height() / 2),
-            pix,
+        painter.drawPixmap(target, pix, QRectF(pix.rect()))
+
+    def _icon(self, painter: QPainter, pix, rect: QRectF) -> None:
+        """Centers a glyph inside ``rect`` using its logical size."""
+        if pix is None or pix.isNull():
+            return
+        lw, lh = self._logical_size(pix)
+        target = QRectF(
+            rect.center().x() - lw / 2.0,
+            rect.center().y() - lh / 2.0,
+            lw,
+            lh,
         )
+        self._draw_pixmap(painter, pix, target)
 
     def _paint_piece(self, painter: QPainter, kind: str, x: float, cy: float, w: float) -> None:
         """Draws one sample chip."""
@@ -220,7 +238,9 @@ class HeaderLayoutDiagram(QWidget):
             return
         if kind == "logo":
             pix = self._logo
-            painter.drawPixmap(int(x), int(cy - pix.height() / 2), pix)
+            if pix is not None and not pix.isNull():
+                lw, lh = self._logical_size(pix)
+                self._draw_pixmap(painter, pix, QRectF(x, cy - lh / 2.0, lw, lh))
             return
         if kind == "name":
             painter.setFont(self._name_font)
@@ -233,7 +253,13 @@ class HeaderLayoutDiagram(QWidget):
             return
         if kind == "info":
             pix = self._info
-            painter.drawPixmap(int(x), int(cy - pix.height() / 2), pix)
+            if pix is not None and not pix.isNull():
+                lw, lh = self._logical_size(pix)
+                self._draw_pixmap(
+                    painter,
+                    pix,
+                    QRectF(x + (w - lw) / 2.0, cy - lh / 2.0, lw, lh),
+                )
             return
         if kind in ("dot", "date", "dur"):
             text = {"dot": "·", "date": "11 May 02:28", "dur": "2:23"}[kind]
@@ -248,7 +274,13 @@ class HeaderLayoutDiagram(QWidget):
         if kind == "healthy":
             rect = self._chip(painter, x, cy, w, "#4caf50", QColor(76, 175, 80, 56))
             pix = self._health
-            painter.drawPixmap(int(rect.left() + 4), int(cy - pix.height() / 2), pix)
+            if pix is not None and not pix.isNull():
+                lw, lh = self._logical_size(pix)
+                self._draw_pixmap(
+                    painter,
+                    pix,
+                    QRectF(rect.left() + 4.0, cy - lh / 2.0, lw, lh),
+                )
             painter.setFont(self._chip_font)
             painter.setPen(QColor("#4caf50"))
             painter.drawText(

@@ -376,7 +376,7 @@ class ClipCardStyleCombo(QComboBox):
         self._show_under_cursor()
 
     def hidePopup(self) -> None:  # noqa: N802 — Qt override
-        if self._guide is not None:
+        if self._guide is not None and self._guide.isVisible():
             self._guide.hide()
         super().hidePopup()
 
