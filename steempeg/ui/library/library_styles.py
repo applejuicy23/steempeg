@@ -204,10 +204,15 @@ def sync_screenshots_vertical_scrollbar(
 
 def sync_library_scrollbars(host, *, force_hide: bool = False) -> None:
     """Sync clips + rendered list/grid vertical scrollbars on ``host`` (SteempegApp)."""
-    scanning = bool(
+    clips_full_scan = bool(
         getattr(host, "_clips_scan_active", False)
-        or getattr(host, "_rendered_scan_active", False)
+        and not getattr(host, "_scan_append_new_only", False)
     )
+    rendered_full_scan = bool(
+        getattr(host, "_rendered_scan_active", False)
+        and not getattr(host, "_rendered_scan_append_new_only", False)
+    )
+    scanning = clips_full_scan or rendered_full_scan
     hide = force_hide or scanning
     for view in _library_scroll_views(host):
         sync_library_vertical_scrollbar(view, force_hide=hide)
