@@ -174,6 +174,17 @@ def stroke_svg_icon(filename: str, color: str, size: int = _RAIL_ICON_PX) -> QIc
     return icon
 
 
+def warm_rail_glyph_cache() -> None:
+    """Pre-rasterize Settings rail SVGs so the first paint hits ``_STROKE_ICON_CACHE``."""
+    idle = ut.active_palette().neo_nav_idle
+    for title, filename in _RAIL_GLYPHS.items():
+        color = _PRO_STAR if title == "PRO" else idle
+        stroke_svg_icon(filename, color, _RAIL_ICON_PX)
+    general = _RAIL_GLYPHS.get("General")
+    if general:
+        stroke_svg_icon(general, "#ffffff", _RAIL_ICON_PX)
+
+
 class SettingsRailButton(QPushButton):
     """One settings-page pill: glyph, then the page name.
 
@@ -187,6 +198,7 @@ class SettingsRailButton(QPushButton):
         super().__init__(title, parent)
         self._pro_rail = title == "PRO"
         self._glyph_file = _RAIL_GLYPHS.get(title, "")
+        self._preview_palette = None
         self.setObjectName(RAIL_BUTTON_OBJECT_NAME)
         self.setCheckable(True)
         self.setAutoExclusive(True)
@@ -203,13 +215,18 @@ class SettingsRailButton(QPushButton):
             self.setStyleSheet(settings_rail_button_stylesheet())
         self.refresh_glyph()
 
+    def set_preview_palette(self, palette) -> None:
+        """Overrides the idle glyph color while previewing a theme in Settings."""
+        self._preview_palette = palette
+
     def _label_color(self) -> str:
         """Text color for idle, hover, and the open page."""
         if self.isChecked():
             return "#ffffff"
         if self.underMouse():
             return "#e0e0e0"
-        return ut.active_palette().neo_nav_idle
+        palette = self._preview_palette or ut.active_palette()
+        return palette.neo_nav_idle
 
     def refresh_glyph(self, *_args) -> None:
         """Repaint so the glyph picks up the current label color."""
@@ -416,10 +433,11 @@ class SettingsRailFrame(QWidget):
         self.buttons[index].setVisible(visible)
         self.stack.widget(index).setEnabled(visible)
 
-    def apply_ui_theme_chrome(self) -> None:
+    def apply_ui_theme_chrome(self, *, preview_palette=None) -> None:
         """Re-tints the rail pills after a theme change."""
         for btn in self.buttons:
             if isinstance(btn, SettingsRailButton):
+                btn.set_preview_palette(preview_palette)
                 btn.apply_chrome()
 
 
@@ -501,10 +519,11 @@ class SettingsScrollFrame(QWidget):
         if not visible and was_selected:
             self.scroll_to_page(fallback)
 
-    def apply_ui_theme_chrome(self) -> None:
+    def apply_ui_theme_chrome(self, *, preview_palette=None) -> None:
         """Re-tints the rail pills and page titles after a theme change."""
         for btn in self.buttons:
             if isinstance(btn, SettingsRailButton):
+                btn.set_preview_palette(preview_palette)
                 btn.apply_chrome()
         title_qss = settings_page_title_stylesheet()
         for title_label in self._titles:

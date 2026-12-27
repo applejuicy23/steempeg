@@ -411,22 +411,43 @@ class _SettingsTabScroll(QScrollArea):
         return QSize(200, 120)
 
 
-def _settings_page_inner_stylesheet(bg: str) -> str:
-    """Shell fill for the scroll body only; children keep their own faces (section cards)."""
-    return f"QWidget#settingsPageInner {{ background-color: {bg}; }}"
+def _apply_scroll_surface_palette(widget: QWidget | None, bg: str) -> None:
+    """Paint scroll surface/viewport via QPalette so theme swaps skip QSS repolish."""
+    if widget is None:
+        return
+    from PySide6.QtGui import QPalette
+
+    widget.setAutoFillBackground(True)
+    pal = widget.palette()
+    qc = QColor(bg)
+    for group in (
+        QPalette.ColorGroup.Active,
+        QPalette.ColorGroup.Inactive,
+        QPalette.ColorGroup.Disabled,
+    ):
+        pal.setColor(group, QPalette.ColorRole.Window, qc)
+        pal.setColor(group, QPalette.ColorRole.Base, qc)
+    widget.setPalette(pal)
+
+
+def _settings_scroll_stylesheet(bg: str) -> str:
+    """Single scroll QSS covering viewport, inner page body, and suppressed scrollbar."""
+    from steempeg.ui.library.library_styles import LIBRARY_SCROLLBAR_VERTICAL
+
+    return (
+        tok.dialog_scroll_stylesheet(bg)
+        + f"\nQWidget#settingsPageInner {{ background-color: {bg}; }}\n"
+        + LIBRARY_SCROLLBAR_VERTICAL
+    )
 
 
 def _scroll_settings_tab(inner: QWidget, bg: str | None = None, *, parent=None) -> QScrollArea:
     """Wrap a settings tab page; lavender pill scrollbar matches the library."""
-    from steempeg.ui.library.library_styles import (
-        LIBRARY_SCROLLBAR_VERTICAL,
-        install_library_vertical_scrollbar,
-    )
+    from steempeg.ui.library.library_styles import install_library_vertical_scrollbar
 
     bg = bg or tok.BG_SHELL
     inner.setObjectName("settingsPageInner")
     inner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-    inner.setStyleSheet(_settings_page_inner_stylesheet(bg))
 
     scroll = _SettingsTabScroll(parent)
     scroll.setWidgetResizable(True)
@@ -435,8 +456,8 @@ def _scroll_settings_tab(inner: QWidget, bg: str | None = None, *, parent=None) 
     scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
     scroll.setMinimumHeight(0)
-    tok.apply_dialog_scroll_bg(scroll, bg)
-    scroll.setStyleSheet(tok.dialog_scroll_stylesheet(bg) + LIBRARY_SCROLLBAR_VERTICAL)
+    _apply_scroll_surface_palette(scroll.viewport(), bg)
+    scroll.setStyleSheet(_settings_scroll_stylesheet(bg))
     install_library_vertical_scrollbar(scroll)
     scroll.setWidget(inner)
     return scroll
@@ -565,6 +586,12 @@ class SettingsDialog(SteempegDialog):
         self._owner_focus_timer.timeout.connect(self._restore_modal_focus)
         self._app = app
         self._combo_popups_mapped = False
+        self._settings_preview_theme: str | None = None
+        self._settings_preview_styled_pages: set[int] = set()
+        self._settings_preview_combo_stale = False
+        self._last_tab_index = 0
+        self._last_finish_prep_ms = 0.0
+        self._last_refresh_ms = 0.0
         self._settings_layout = settings_layouts.normalize_settings_layout(settings_layout)
         if self._settings_layout == settings_layouts.SETTINGS_LAYOUT_TABS:
             self._design_w = _SETTINGS_DESIGN_W
@@ -655,6 +682,12 @@ class SettingsDialog(SteempegDialog):
         self._load_pane_spins(settings)
         self._refit_pane_percent_spins(seed_hover_queue=True, remember_baseline=True)
         self._refresh_ui_font_status()
+        if getattr(self, "_settings_preview_theme", None) is not None:
+            self._preview_settings_window_theme(
+                normalize_ui_theme(get_ui_theme()), skip_open_theme_combo=False
+            )
+        elif getattr(self, "_settings_preview_combo_stale", False):
+            self._refresh_preview_theme_combo_only(normalize_ui_theme(get_ui_theme()))
         self._reset_apply_baseline()
 
     def _build_form(self, settings):
@@ -975,13 +1008,26 @@ class SettingsDialog(SteempegDialog):
         yield
 
         # ----- Visual -----
+        from steempeg.ui.widgets.setting_help import SettingHelpButton
+        from steempeg.ui.widgets.visual_settings_guides import (
+            ThemePreviewCombo,
+            theme_preview_help,
+        )
+
         visual, v = _tab_page(self)
         v.addWidget(self._section("Theme"))
         theme_row = QHBoxLayout()
         theme_row.setSpacing(8)
         theme_lbl = QLabel("Theme")
         theme_lbl.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
-        self._combo_ui_theme = QComboBox()
+        self._combo_ui_theme = ThemePreviewCombo(
+            on_hover_theme=lambda t: self._preview_settings_window_theme(
+                t, skip_open_theme_combo=True
+            ),
+            on_popup_closed=lambda t: self._preview_settings_window_theme(
+                t, skip_open_theme_combo=False
+            ),
+        )
         for value, label in UI_THEME_LABELS:
             self._combo_ui_theme.addItem(label, value)
         cur_theme = normalize_ui_theme(settings.get(KEY_UI_THEME, DEFAULT_UI_THEME))
@@ -991,12 +1037,18 @@ class SettingsDialog(SteempegDialog):
         theme_row.addWidget(theme_lbl)
         theme_row.addWidget(self._combo_ui_theme, 1)
         v.addLayout(theme_row)
-        v.addWidget(
-            self._hint(
-                "TrueDark is the stock look. Default keeps the classic chrome. "
-                "TrueDark OLED is pure black with hairline borders."
+        theme_hint = self._hint(theme_preview_help(cur_theme))
+        v.addWidget(theme_hint)
+        if isinstance(theme_hint, SettingHelpButton):
+            theme_hint.set_help_diagram(
+                "ui_theme",
+                lambda: normalize_ui_theme(self._combo_ui_theme.currentData()),
+                text_of=lambda: theme_preview_help(
+                    normalize_ui_theme(self._combo_ui_theme.currentData())
+                ),
             )
-        )
+            self._ui_theme_hint = theme_hint
+        self._combo_ui_theme.currentIndexChanged.connect(self._on_ui_theme_selection_changed)
 
         # Linux-only: Windows stays classic Segoe with no UI font setting.
         self._combo_ui_font = None
@@ -1085,13 +1137,21 @@ class SettingsDialog(SteempegDialog):
                 )
             )
         else:
-            v.addWidget(
-                self._hint(
-                    "Hover the window edge on the Render Queue side to slide a "
-                    "rounded copy out. Drag the inner edge to resize. "
-                    "Off keeps the docked splitter pane."
-                )
+            hover_hint = self._hint(
+                "Hover the window edge on the Render Queue side to slide a "
+                "rounded copy out. Drag the inner edge to resize. "
+                "Off keeps the docked splitter pane."
             )
+            v.addWidget(hover_hint)
+            if isinstance(hover_hint, SettingHelpButton):
+                hover_hint.set_help_diagram(
+                    "queue_hover",
+                    lambda: (
+                        f"{'on' if self._chk_queue_hover.isChecked() else 'off'}"
+                        f"|{normalize_shell_side_layout(self._combo_shell_sides.currentData())}"
+                    ),
+                )
+                self._queue_hover_hint = hover_hint
             self._chk_queue_hover.toggled.connect(self._preview_queue_hover)
         self._sync_queue_hover_lock_for_splitters()
         self._load_pane_spins(settings)
@@ -1112,12 +1172,17 @@ class SettingsDialog(SteempegDialog):
                 )
             )
         else:
-            v.addWidget(
-                self._hint(
-                    "Off: those tools stay in the library footer. "
-                    "Folder and Refresh always stay in the footer."
-                )
+            shell_tools_hint = self._hint(
+                "Off: those tools stay in the library footer. "
+                "Folder and Refresh always stay in the footer."
             )
+            v.addWidget(shell_tools_hint)
+            if isinstance(shell_tools_hint, SettingHelpButton):
+                shell_tools_hint.set_help_diagram(
+                    "shell_tools_title",
+                    lambda: "on" if self._chk_shell_tools_title.isChecked() else "off",
+                )
+                self._shell_tools_hint = shell_tools_hint
             self._chk_shell_tools_title.toggled.connect(self._preview_shell_tools_title)
 
         self._shell_sides_preview_timer = QTimer(self)
@@ -1134,7 +1199,12 @@ class SettingsDialog(SteempegDialog):
         shape_row.setSpacing(8)
         shape_lbl = QLabel("Corner shape")
         shape_lbl.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
-        self._combo_icon_shape = QComboBox()
+        from steempeg.ui.widgets.icon_shape_guide import (
+            IconShapeCombo,
+            icon_shape_help,
+        )
+
+        self._combo_icon_shape = IconShapeCombo()
         for value, label in ICON_SHAPE_LABELS:
             self._combo_icon_shape.addItem(label, value)
         cur_shape = normalize_icon_shape(
@@ -1146,6 +1216,17 @@ class SettingsDialog(SteempegDialog):
         shape_row.addWidget(shape_lbl)
         shape_row.addWidget(self._combo_icon_shape, 1)
         v.addLayout(shape_row)
+        shape_hint = self._hint(icon_shape_help(cur_shape))
+        v.addWidget(shape_hint)
+        if isinstance(shape_hint, SettingHelpButton):
+            shape_hint.set_help_diagram(
+                "icon_shape",
+                lambda: normalize_icon_shape(self._combo_icon_shape.currentData()),
+                text_of=lambda: icon_shape_help(
+                    normalize_icon_shape(self._combo_icon_shape.currentData())
+                ),
+            )
+            self._icon_shape_hint = shape_hint
         self._icon_shape_preview_timer = QTimer(self)
         self._icon_shape_preview_timer.setSingleShot(True)
         self._icon_shape_preview_timer.setInterval(200)
@@ -1198,7 +1279,6 @@ class SettingsDialog(SteempegDialog):
         v.addLayout(card_row)
         card_hint = self._hint(clip_card_style_help(cur_card))
         v.addWidget(card_hint)
-        from steempeg.ui.widgets.setting_help import SettingHelpButton
 
         if isinstance(card_hint, SettingHelpButton):
             card_hint.set_help_diagram(
@@ -1640,19 +1720,41 @@ class SettingsDialog(SteempegDialog):
             )
         )
         from steempeg.ui.settings_prefs import NEW_CLIP_POPUP_CORNERS, load_new_clip_popup_corner
+        from steempeg.ui.settings_prefs import normalize_new_clip_popup_corner
+        from steempeg.ui.widgets.new_clip_corner_guide import (
+            NewClipCornerCombo,
+            new_clip_corner_help,
+        )
 
         corner_row = QHBoxLayout()
+        corner_row.setSpacing(8)
         corner_label = QLabel("New clip card corner")
-        self._combo_new_clip_corner = QComboBox()
+        corner_label.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
+        self._combo_new_clip_corner = NewClipCornerCombo()
         corner_label.setBuddy(self._combo_new_clip_corner)
         for value, label in NEW_CLIP_POPUP_CORNERS:
             self._combo_new_clip_corner.addItem(label, value)
+        cur_corner = load_new_clip_popup_corner(settings)
         self._combo_new_clip_corner.setCurrentIndex(
-            self._combo_new_clip_corner.findData(load_new_clip_popup_corner(settings))
+            self._combo_new_clip_corner.findData(cur_corner)
         )
         corner_row.addWidget(corner_label)
         corner_row.addWidget(self._combo_new_clip_corner, 1)
         n.addLayout(corner_row)
+        corner_hint = self._hint(new_clip_corner_help(cur_corner))
+        n.addWidget(corner_hint)
+        if isinstance(corner_hint, SettingHelpButton):
+            corner_hint.set_help_diagram(
+                "new_clip_corner",
+                lambda: normalize_new_clip_popup_corner(
+                    self._combo_new_clip_corner.currentData()
+                ),
+                text_of=lambda: new_clip_corner_help(
+                    normalize_new_clip_popup_corner(self._combo_new_clip_corner.currentData())
+                ),
+            )
+            self._new_clip_corner_hint = corner_hint
+            self._combo_new_clip_corner.currentIndexChanged.connect(corner_hint.refresh_diagram)
         n.addStretch(1)
         self._settings_pages.append(("Notifications", notify, n))
 
@@ -2115,6 +2217,7 @@ class SettingsDialog(SteempegDialog):
                     tabs.addTab(tab, title)
             self._settings_tabs = tabs
             self._settings_search.setMaximumWidth(settings_layouts.SETTINGS_RAIL_WIDTH)
+            tabs.currentChanged.connect(self._on_settings_page_changed)
             root.addWidget(self._settings_search)
             body = QHBoxLayout()
             body.addWidget(tabs, 1)
@@ -2139,10 +2242,51 @@ class SettingsDialog(SteempegDialog):
                 yield
         self._settings_frame = frame
         self._settings_tabs = frame.stack
+        self._settings_tabs.currentChanged.connect(self._on_settings_page_changed)
         frame.rail.layout().insertWidget(0, self._settings_search)
         frame.layout().addWidget(self._settings_search_scroll, 1)
         for button in frame.buttons:
             button.pressed.connect(self._settings_search.clear)
+
+    def _page_title_at(self, index: int) -> str:
+        pages = getattr(self, "_settings_pages", ())
+        if 0 <= index < len(pages):
+            return str(pages[index][0])
+        return str(index)
+
+    def _on_settings_page_changed(self, index: int) -> None:
+        started = time.perf_counter()
+        prev_idx = getattr(self, "_last_tab_index", 0)
+        self._last_tab_index = index
+        preview = getattr(self, "_settings_preview_theme", None)
+        if preview is not None and index not in self._settings_preview_styled_pages:
+            tabs = getattr(self, "_settings_tabs", None)
+            widget = tabs.widget(index) if tabs is not None else None
+            if isinstance(widget, QScrollArea):
+                from steempeg.ui import ui_theme as ut
+
+                with ut.temporary_palette(preview) as palette:
+                    self._apply_preview_theme_to_scroll(widget, palette)
+                self._settings_preview_styled_pages.add(index)
+        switch_ms = (time.perf_counter() - started) * 1000
+        if not self.isVisible():
+            return
+        tel = SettingsDialog._settings_telemetry_enabled(self._app)
+        from_name = self._page_title_at(prev_idx)
+        to_name = self._page_title_at(index)
+
+        def _log_tab_turn() -> None:
+            turn_ms = (time.perf_counter() - started) * 1000
+            if tel or switch_ms >= 50.0 or turn_ms >= 100.0:
+                logging.info(
+                    "[settings-tel] tab_switch from=%s to=%s switch=%.1fms turn=%.1fms",
+                    from_name,
+                    to_name,
+                    switch_ms,
+                    turn_ms,
+                )
+
+        QTimer.singleShot(0, _log_tab_turn)
 
     def _show_settings_search_results(self, active: bool) -> None:
         self._settings_tabs.setVisible(not active)
@@ -2859,6 +3003,9 @@ class SettingsDialog(SteempegDialog):
         else:
             chk_hover.setEnabled(True)
             chk_hover.setToolTip("")
+        hint = getattr(self, "_queue_hover_hint", None)
+        if hint is not None:
+            hint.refresh_diagram()
 
     def _edit_pane_layout(self) -> None:
         from steempeg.ui.pane_layout_editor import edit_pane_layout
@@ -3250,36 +3397,236 @@ class SettingsDialog(SteempegDialog):
     def apply_ui_theme_chrome(self) -> None:
         """Re-tint dialog shell + tab scroll areas after a Visual theme change."""
         from steempeg.ui import ui_theme as ut
-        from steempeg.ui.library.library_styles import (
-            LIBRARY_SCROLLBAR_VERTICAL,
-            install_library_vertical_scrollbar,
-        )
+        from steempeg.ui.library.library_styles import install_library_vertical_scrollbar
 
-        super().apply_ui_theme_chrome()
-        tabs = getattr(self, "_settings_tabs", None)
-        if isinstance(tabs, QTabWidget):
-            tabs.setStyleSheet(ut.settings_dialog_tabs_stylesheet())
-        frame = getattr(self, "_settings_frame", None)
-        if frame is not None:
-            frame.apply_ui_theme_chrome()
-        card_qss = settings_layouts.settings_card_stylesheet()
-        for card in self.findChildren(QFrame, settings_layouts.CARD_OBJECT_NAME):
-            card.setStyleSheet(card_qss)
+        self._settings_preview_theme = None
+        self._settings_preview_styled_pages.clear()
+        self._settings_preview_combo_stale = False
+        self.setUpdatesEnabled(False)
+        try:
+            super().apply_ui_theme_chrome()
+            tabs = getattr(self, "_settings_tabs", None)
+            if isinstance(tabs, QTabWidget):
+                tabs.setStyleSheet(ut.settings_dialog_tabs_stylesheet())
+            elif tabs is not None:
+                tabs.setStyleSheet("")
+            frame = getattr(self, "_settings_frame", None)
+            if frame is not None:
+                frame.apply_ui_theme_chrome(preview_palette=None)
+            card_qss = settings_layouts.settings_card_stylesheet()
+            for card in self.findChildren(QFrame, settings_layouts.CARD_OBJECT_NAME):
+                card.setStyleSheet(card_qss)
+            bg = self._settings_body_bg()
+            scroll_qss = _settings_scroll_stylesheet(bg)
+            for scroll in self.findChildren(QScrollArea):
+                if scroll.objectName() == settings_layouts.RAIL_SCROLL_OBJECT_NAME:
+                    continue
+                inner = scroll.widget()
+                if inner is None:
+                    continue
+                inner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+                _apply_scroll_surface_palette(scroll.viewport(), bg)
+                scroll.setStyleSheet(scroll_qss)
+                install_library_vertical_scrollbar(scroll)
+            self._apply_settings_form_chrome()
+        finally:
+            self.setUpdatesEnabled(True)
+
+    def _on_ui_theme_selection_changed(self, *_args) -> None:
+        hint = getattr(self, "_ui_theme_hint", None)
+        if hint is not None:
+            hint.refresh_diagram()
+        theme = normalize_ui_theme(self._combo_ui_theme.currentData())
+        self._preview_settings_window_theme(theme, skip_open_theme_combo=False)
+
+    def _refresh_preview_theme_combo_only(self, target: str) -> None:
+        """Restyles only the theme dropdown once its popup closes."""
+        from steempeg.ui import ui_theme as ut
+
+        theme_combo = getattr(self, "_combo_ui_theme", None)
+        if theme_combo is None:
+            self._settings_preview_combo_stale = False
+            return
+        with ut.temporary_palette(target):
+            theme_combo.setStyleSheet(ut.settings_dialog_combo_stylesheet())
+        self._settings_preview_combo_stale = False
+
+    def _apply_preview_theme_to_scroll(
+        self,
+        scroll: QScrollArea,
+        palette,
+        *,
+        skip_combo: QComboBox | None = None,
+    ) -> None:
+        """Re-styles only the controls living inside a single settings scroll page."""
+        from steempeg.ui import ui_theme as ut
+
         bg = self._settings_body_bg()
-        for scroll in self.findChildren(QScrollArea):
-            if scroll.objectName() == settings_layouts.RAIL_SCROLL_OBJECT_NAME:
+        inner = scroll.widget()
+        if inner is not None:
+            inner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        _apply_scroll_surface_palette(scroll.viewport(), bg)
+        scroll.setStyleSheet(_settings_scroll_stylesheet(bg))
+        card_qss = settings_layouts.settings_card_stylesheet()
+        for card in scroll.findChildren(QFrame, settings_layouts.CARD_OBJECT_NAME):
+            card.setStyleSheet(card_qss)
+        pane_controls = getattr(self, "_pane_controls", None)
+        if pane_controls is not None and scroll.isAncestorOf(pane_controls):
+            pane_controls.setStyleSheet(
+                f"QFrame#paneWidthControls {{background: {palette.bg_settings_panel}; "
+                f"border: 1px solid {palette.border_card}; border-radius: 10px;}}"
+            )
+        combo_qss = ut.settings_dialog_combo_stylesheet()
+        for combo in scroll.findChildren(QComboBox):
+            if skip_combo is not None and combo is skip_combo:
                 continue
-            inner = scroll.widget()
-            if inner is None:
+            combo.setStyleSheet(combo_qss)
+        edit_qss = ut.settings_dialog_line_edit_stylesheet()
+        for edit in scroll.findChildren(QLineEdit):
+            if (
+                isinstance(edit.parentWidget(), QSpinBox)
+                or edit.objectName() == "settingsSearchInput"
+            ):
                 continue
-            if inner.objectName() == "settingsPageInner":
-                inner.setStyleSheet(_settings_page_inner_stylesheet(bg))
-            else:
-                inner.setStyleSheet(f"background-color: {bg};")
-            tok.apply_dialog_scroll_bg(scroll, bg)
-            scroll.setStyleSheet(tok.dialog_scroll_stylesheet(bg) + LIBRARY_SCROLLBAR_VERTICAL)
-            install_library_vertical_scrollbar(scroll)
-        self._apply_settings_form_chrome()
+            edit.setStyleSheet(edit_qss)
+        pane_spins = getattr(self, "_pane_spins", {})
+        if pane_spins:
+            from steempeg.ui.smart_deletor_panel import _field_style
+
+            pane_qss = _field_style()
+            for spin in pane_spins.values():
+                if not scroll.isAncestorOf(spin):
+                    continue
+                inner_edit = spin.lineEdit()
+                if inner_edit is not None:
+                    inner_edit.setStyleSheet("")
+                spin.setStyleSheet(pane_qss)
+        sec_qss = ut.settings_dialog_secondary_button_stylesheet()
+        for btn in scroll.findChildren(QPushButton):
+            if btn.objectName() in ("ProPromoGetBtn", "ProPromoOffBtn"):
+                btn.setStyleSheet(_pro_action_button_stylesheet())
+                continue
+            if btn.objectName() == "ProPromoSupportBtn":
+                btn.setStyleSheet(_pro_kofi_support_stylesheet())
+                continue
+            if btn.objectName() == "KofiCopyLink":
+                continue
+            if btn.objectName() == "KofiHideButton":
+                btn.setStyleSheet(sec_qss + "QPushButton { padding: 0px; }")
+                continue
+            btn.setStyleSheet(sec_qss)
+
+    def _apply_preview_theme_chrome(
+        self,
+        target: str,
+        *,
+        skip_open_theme_combo: bool = True,
+        pages_to_style: set[int] | None = None,
+    ) -> bool:
+        """Applies ``target`` palette to shell chrome and only the requested scroll page(s)."""
+        from steempeg.ui import ui_theme as ut
+        from steempeg.ui.window_chrome import _TrafficLight
+
+        theme_combo = getattr(self, "_combo_ui_theme", None)
+        popup_open = bool(
+            theme_combo is not None
+            and hasattr(theme_combo, "_popup_is_open")
+            and theme_combo._popup_is_open()
+        )
+        skip_combo = theme_combo if (skip_open_theme_combo and popup_open) else None
+        live = normalize_ui_theme(get_ui_theme())
+        self.setUpdatesEnabled(False)
+        try:
+            with ut.temporary_palette(target) as palette:
+                self._bar_color = palette.chrome_title_bar
+                self._bg_color = palette.chrome_app_bg
+                self._card.set_colors(palette.chrome_title_bar, palette.chrome_app_bg)
+                tabs = getattr(self, "_settings_tabs", None)
+                if isinstance(tabs, QTabWidget):
+                    tabs.setStyleSheet(ut.settings_dialog_tabs_stylesheet())
+                elif tabs is not None:
+                    # Skip QStackedWidget.setStyleSheet: it repolishes every hidden page.
+                    _apply_scroll_surface_palette(tabs, palette.chrome_app_bg)
+                frame = getattr(self, "_settings_frame", None)
+                if frame is not None:
+                    frame.apply_ui_theme_chrome(
+                        preview_palette=None if target == live else palette
+                    )
+                if tabs is not None and pages_to_style:
+                    for idx in pages_to_style:
+                        if 0 <= idx < tabs.count():
+                            scroll = tabs.widget(idx)
+                            if isinstance(scroll, QScrollArea):
+                                self._apply_preview_theme_to_scroll(
+                                    scroll, palette, skip_combo=skip_combo
+                                )
+                search_scroll = getattr(self, "_settings_search_scroll", None)
+                if isinstance(search_scroll, QScrollArea) and search_scroll.isVisible():
+                    self._apply_preview_theme_to_scroll(
+                        search_scroll, palette, skip_combo=skip_combo
+                    )
+                self._settings_search.apply_chrome()
+                about_sec = ut.about_secondary_button_stylesheet()
+                about_accent = ut.about_accent_button_stylesheet()
+                btn_save = getattr(self, "_btn_save", None)
+                if btn_save is not None:
+                    btn_save.setStyleSheet(about_accent)
+                btn_apply = getattr(self, "_btn_apply", None)
+                if btn_apply is not None:
+                    btn_apply.setStyleSheet(
+                        about_sec + "QPushButton#settingsApplyBtn { padding: 6px 14px; }"
+                    )
+                for btn in (
+                    getattr(self, "_btn_cancel", None),
+                    getattr(self, "_btn_restart", None),
+                ):
+                    if btn is not None:
+                        btn.setStyleSheet(about_sec)
+                for btn in self._title_bar.findChildren(_TrafficLight):
+                    btn.update()
+        finally:
+            self.setUpdatesEnabled(True)
+        return skip_combo is not None
+
+    def _preview_settings_window_theme(
+        self, theme: str, *, skip_open_theme_combo: bool = True
+    ) -> None:
+        """Preview ``theme`` on this Settings dialog only without changing global app theme."""
+        target = normalize_ui_theme(theme)
+        live = normalize_ui_theme(get_ui_theme())
+        displayed = self._settings_preview_theme or live
+        theme_combo = getattr(self, "_combo_ui_theme", None)
+        popup_open = bool(
+            theme_combo is not None
+            and hasattr(theme_combo, "_popup_is_open")
+            and theme_combo._popup_is_open()
+        )
+        if target == displayed:
+            if self._settings_preview_combo_stale and not skip_open_theme_combo and not popup_open:
+                self._refresh_preview_theme_combo_only(target)
+            return
+
+        tabs = getattr(self, "_settings_tabs", None)
+        cur_idx = tabs.currentIndex() if tabs is not None else -1
+        if target == live:
+            pages = set(self._settings_preview_styled_pages)
+            if cur_idx >= 0:
+                pages.add(cur_idx)
+            combo_skipped = self._apply_preview_theme_chrome(
+                live, skip_open_theme_combo=skip_open_theme_combo, pages_to_style=pages
+            )
+            self._settings_preview_theme = None
+            self._settings_preview_styled_pages.clear()
+            self._settings_preview_combo_stale = combo_skipped
+            return
+
+        pages = {cur_idx} if cur_idx >= 0 else set()
+        combo_skipped = self._apply_preview_theme_chrome(
+            target, skip_open_theme_combo=skip_open_theme_combo, pages_to_style=pages
+        )
+        self._settings_preview_theme = target
+        self._settings_preview_styled_pages = pages
+        self._settings_preview_combo_stale = combo_skipped
 
     def _refresh_ui_theme(self, theme: str, *, preview: bool = False) -> None:
         if hasattr(self._app, "apply_ui_theme"):
@@ -3294,17 +3641,23 @@ class SettingsDialog(SteempegDialog):
             self.apply_ui_theme_chrome()
 
     def _restore_ui_theme_on_cancel(self) -> None:
-        """No live theme preview — only restore if runtime drifted from saved."""
+        """No live app-wide theme preview — restore Settings chrome and any drift."""
         import logging
 
         committed = normalize_ui_theme(
             getattr(self, "_committed_ui_theme", DEFAULT_UI_THEME)
         )
-        live = get_ui_theme()
+        live = normalize_ui_theme(get_ui_theme())
         if live == committed:
+            if getattr(self, "_settings_preview_theme", None) is not None:
+                self._preview_settings_window_theme(live, skip_open_theme_combo=False)
+                self._settings_preview_theme = None
+            elif getattr(self, "_settings_preview_combo_stale", False):
+                self._refresh_preview_theme_combo_only(live)
             return
         logging.info("UI theme cancelled → restored %s", committed)
         self._refresh_ui_theme(committed)
+        self.apply_ui_theme_chrome()
 
     def _refresh_ui_font_status(self) -> None:
         if self._ui_font_status is not None:
@@ -3327,6 +3680,9 @@ class SettingsDialog(SteempegDialog):
 
     def _preview_icon_shape(self, *_args) -> None:
         """Debounced live preview (not persisted until Save)."""
+        hint = getattr(self, "_icon_shape_hint", None)
+        if hint is not None:
+            hint.refresh_diagram()
         self._icon_shape_preview_timer.start()
 
     def _apply_icon_shape_preview(self) -> None:
@@ -3335,6 +3691,9 @@ class SettingsDialog(SteempegDialog):
         shape = normalize_icon_shape(self._combo_icon_shape.currentData())
         set_icon_shape(shape)
         logging.info("Icon shape preview → %s", shape)
+        hint = getattr(self, "_icon_shape_hint", None)
+        if hint is not None:
+            hint.refresh_diagram()
         if hasattr(self._app, "refresh_game_icon_shapes"):
             try:
                 self._app.refresh_game_icon_shapes(shape)
@@ -3376,6 +3735,9 @@ class SettingsDialog(SteempegDialog):
                 logging.exception("ClipCard style refresh failed for %s", style)
 
     def _preview_shell_sides(self, *_args) -> None:
+        hint = getattr(self, "_queue_hover_hint", None)
+        if hint is not None:
+            hint.refresh_diagram()
         self._shell_sides_preview_timer.start()
 
     def _apply_shell_sides_preview(self) -> None:
@@ -3401,6 +3763,9 @@ class SettingsDialog(SteempegDialog):
         enabled = normalize_queue_hover(self._chk_queue_hover.isChecked())
         set_queue_hover(enabled)
         logging.info("Queue hover preview → %s", enabled)
+        hint = getattr(self, "_queue_hover_hint", None)
+        if hint is not None:
+            hint.refresh_diagram()
         self._refresh_queue_hover(enabled)
         self._refit_pane_percent_spins()
 
@@ -3423,6 +3788,9 @@ class SettingsDialog(SteempegDialog):
         )
         set_desktop_shell_tools_in_title_bar(enabled)
         logging.info("Desktop shell tools title-bar preview → %s", enabled)
+        hint = getattr(self, "_shell_tools_hint", None)
+        if hint is not None:
+            hint.refresh_diagram()
         self._refresh_shell_tools_title(enabled)
 
     def _refresh_shell_tools_title(self, enabled: bool) -> None:
@@ -3943,9 +4311,18 @@ class SettingsDialog(SteempegDialog):
                 index = widget.findText(text)
                 if index == -1 or widget.itemData(index) != data:
                     index = widget.findData(data)
-                widget.setCurrentIndex(index)
-                if index == -1 and widget.isEditable():
-                    widget.setEditText(text)
+                if widget is getattr(self, "_combo_ui_theme", None):
+                    with QSignalBlocker(widget):
+                        widget.setCurrentIndex(index)
+                        if index == -1 and widget.isEditable():
+                            widget.setEditText(text)
+                    hint = getattr(self, "_ui_theme_hint", None)
+                    if hint is not None:
+                        hint.refresh_diagram()
+                else:
+                    widget.setCurrentIndex(index)
+                    if index == -1 and widget.isEditable():
+                        widget.setEditText(text)
             elif widget is self._chk_autostart:
                 # The saved tray field is independent of autostart on Cancel.
                 with QSignalBlocker(widget):
@@ -4486,11 +4863,12 @@ class SettingsDialog(SteempegDialog):
             return
         if close:
             self.accept()
-        if SettingsDialog._settings_telemetry_enabled(self._app):
+        total_ms = (time.perf_counter() - commit_at) * 1000
+        if SettingsDialog._settings_telemetry_enabled(self._app) or total_ms >= 100.0:
             logging.info(
                 "[settings-tel] %s total=%.1fms deferred=%d",
                 "save" if close else "apply",
-                (time.perf_counter() - commit_at) * 1000,
+                total_ms,
                 len(deferred),
             )
         if not deferred:
@@ -4572,8 +4950,20 @@ class _SettingsSnapshot(dict):
 class _SettingsWarmup(QObject):
     """Prepare and retain one stock Settings form when it still matches saved preferences."""
 
-    _INPUT_EVENTS = frozenset((QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress,
+    # Passive MouseMove must not delay warmup while the pointer heads to Settings.
+    _INPUT_EVENTS = frozenset((QEvent.Type.MouseButtonPress,
                                QEvent.Type.KeyPress, QEvent.Type.Wheel, QEvent.Type.TouchUpdate))
+    _STEP_BUDGET_S = 0.012
+    _STEP_INTERVAL_MS = 8
+    _INPUT_COOLDOWN_S = 0.15
+    _INPUT_RETRY_MS = 80
+    _UI_BUSY = (
+        "_startup_settle_active",
+        "_scan_flush_scheduled",
+        "_rendered_restore_chunk_scheduled",
+    )
+    _UI_BUSY_RETRY_MS = 50
+    _BUSY_RETRY_MS = 150
 
     def __init__(self, app):
         super().__init__(app.ui)
@@ -4619,23 +5009,24 @@ class _SettingsWarmup(QObject):
         self.dialog = self.snapshot = self.context = None
 
     def _step(self) -> None:
-        from steempeg.ui.startup_metrics import _BUSY
-
         if not self.app.ui.isVisible():
             self.timer.start(750)
             return
-        startup = getattr(self.app, "_startup_measurement", None)
         if (QApplication.activeModalWidget() is not None
                 or getattr(self.app, "_app_settings_open", False)
                 or QApplication.mouseButtons() != Qt.MouseButton.NoButton
-                or time.monotonic() - self.last_input < .20
-                or (startup is not None and startup.result is None)
-                or any(getattr(self.app, key, False) for key in _BUSY)
                 or getattr(self.app, "_is_switching", False)
                 or getattr(self.app, "_awaiting_first_frame", False)):
-            self.timer.start(200)
+            self.timer.start(self._BUSY_RETRY_MS)
+            return
+        if any(getattr(self.app, key, False) for key in self._UI_BUSY):
+            self.timer.start(self._UI_BUSY_RETRY_MS)
+            return
+        if time.monotonic() - self.last_input < self._INPUT_COOLDOWN_S:
+            self.timer.start(self._INPUT_RETRY_MS)
             return
         t0 = time.perf_counter()
+        deadline = t0 + self._STEP_BUDGET_S
         try:
             context = self._context()
             if self.dialog is not None and context != self.context:
@@ -4647,14 +5038,20 @@ class _SettingsWarmup(QObject):
                 self.dialog = SettingsDialog(self.app, prepared_settings=self.snapshot)
                 ready = False
             else:
+                ready = False
+            while not ready:
                 ready = self.dialog.prepare_next_step()
+                if ready or time.perf_counter() >= deadline:
+                    break
+            if ready:
+                settings_layouts.warm_rail_glyph_cache()
             self.slowest_step = max(self.slowest_step, time.perf_counter() - t0)
             if ready:
                 logging.info("Settings warmup: all pages ready, longest slice %.1f ms",
                              self.slowest_step * 1000)
                 self._stop()
             else:
-                self.timer.start(16)
+                self.timer.start(self._STEP_INTERVAL_MS)
         except Exception:
             self._stop()
             self._discard()
@@ -4666,14 +5063,31 @@ class _SettingsWarmup(QObject):
             return None
         try:
             current = _load_settings(self.app)
-            if self.context == self._context() and self.snapshot.matches(current):
+            ctx_match = self.context == self._context()
+            snap_match = self.snapshot.matches(current)
+            if ctx_match and snap_match:
+                prep_at = time.perf_counter()
                 self.dialog.finish_preparation()
+                finish_prep_ms = (time.perf_counter() - prep_at) * 1000
                 # A partial build may discover additional preference dependencies.
                 if self.snapshot.matches(current):
                     dialog = self.dialog
+                    refresh_at = time.perf_counter()
                     dialog.refresh_before_opening(current)
+                    refresh_ms = (time.perf_counter() - refresh_at) * 1000
+                    dialog._last_finish_prep_ms = finish_prep_ms
+                    dialog._last_refresh_ms = refresh_ms
                     self.dialog = None
                     return dialog
+                logging.debug(
+                    "Settings warmup invalidated after finish_preparation (snapshot_match=False)"
+                )
+            else:
+                logging.debug(
+                    "Settings warmup invalidated before open (context_match=%s snapshot_match=%s)",
+                    ctx_match,
+                    snap_match,
+                )
         except Exception:
             logging.exception("Could not open prepared Settings; rebuilding")
         self._discard()
@@ -4742,11 +5156,15 @@ def show_settings_dialog(app, *, settings_layout: str | None = None) -> None:
             dlg = warmup.build_for_opening()
         else:
             dlg = SettingsDialog(app, parent=getattr(app, "ui", None), settings_layout=settings_layout)
+        dlg._last_finish_prep_ms = 0.0
+        dlg._last_refresh_ms = 0.0
     built_ms = (time.perf_counter() - opened_at) * 1000
 
     def _log_open_timing() -> None:
         first_turn_ms = (time.perf_counter() - opened_at) * 1000
         map_ms = getattr(dlg, "_map_ms", 0.0)
+        finish_prep_ms = getattr(dlg, "_last_finish_prep_ms", 0.0)
+        refresh_ms = getattr(dlg, "_last_refresh_ms", 0.0)
         logging.info(
             "Settings opening: prepared=%s build_ms=%.1f map_ms=%.1f first_ui_turn_ms=%.1f",
             prepared,
@@ -4760,9 +5178,12 @@ def show_settings_dialog(app, *, settings_layout: str | None = None) -> None:
             except Exception:
                 dpr = 1.0
             logging.info(
-                "[settings-tel] open prepared=%s build=%.1fms map=%.1fms first_ui_turn=%.1fms dpr=%.2f layout=%s",
+                "[settings-tel] open prepared=%s build=%.1fms finish_prep=%.1fms "
+                "refresh=%.1fms map=%.1fms first_ui_turn=%.1fms dpr=%.2f layout=%s",
                 prepared,
                 built_ms,
+                finish_prep_ms,
+                refresh_ms,
                 map_ms,
                 first_turn_ms,
                 dpr,

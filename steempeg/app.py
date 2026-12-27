@@ -7499,7 +7499,7 @@ def main():
             try:
                 from steempeg.ui.settings_dialog import schedule_settings_warmup
 
-                schedule_settings_warmup(window, initial_delay_ms=250)
+                schedule_settings_warmup(window, initial_delay_ms=100)
             except Exception:
                 logging.exception("Settings startup warmup schedule failed")
 
