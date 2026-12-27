@@ -167,6 +167,9 @@ class ProgressivePosters(QObject):
         for path in self._running.keys() - paths:
             self._running[path].set()
 
+    def clear_failed(self) -> None:
+        self._failed.clear()
+
     def reset(self) -> None:
         self._generation += 1
         self._images.clear()
