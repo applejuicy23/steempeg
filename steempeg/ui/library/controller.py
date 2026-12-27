@@ -505,7 +505,7 @@ class LibraryMixin:
         return ids
 
     def setup_refresh_menu(self):
-        """Attach the Refresh ▾ dropdown (this section + Clips-only Steam extras)."""
+        """Attach the Refresh ▾ dropdown (Light/Full per tab, Full All, Steam/health extras)."""
         btn = getattr(self, "btn_refresh", None)
         if btn is None or not hasattr(btn, "menu_btn"):
             return
@@ -515,23 +515,47 @@ class LibraryMixin:
         safe_disconnect(btn.menu_btn.clicked)
 
         def _show_menu():
+            if hasattr(btn, "is_busy") and btn.is_busy():
+                return
             menu = QMenu(self.ui)
             ut.set_stylesheet_if_changed(menu, ut.context_menu_stylesheet())
             mode = getattr(self, "_library_panel_mode", "clips")
 
             if mode == "rendered":
-                section_label = "🔄  Refresh Rendered videos"
-                section_tip = "Rescan the Records / export folder only."
+                section_name = "Rendered videos"
+                light_tip = (
+                    "Quickly sync new or removed rendered files and missing previews "
+                    "without clearing the list or filters."
+                )
+                full_tip = "Rescan the Records / export folder from scratch."
             elif mode == "screenshots":
-                section_label = "🔄  Refresh Screenshots"
-                section_tip = "Rescan the Screenshots folder only."
+                section_name = "Screenshots"
+                light_tip = (
+                    "Quickly sync new or removed screenshots and missing thumbnails "
+                    "without clearing the list or filters."
+                )
+                full_tip = "Rescan the Screenshots folder and Steam userdata from scratch."
             else:
-                section_label = "🔄  Refresh Clips Manager"
-                section_tip = "Rescan Clips Manager folders only."
+                section_name = "Clips Manager"
+                light_tip = (
+                    "Quickly pick up new or removed clips, missing previews, and durations "
+                    "without closing your clip or clearing filters."
+                )
+                full_tip = "Rescan Clips Manager folders from scratch."
 
-            action_section = menu.addAction(section_label)
-            action_section.setToolTip(section_tip)
-            action_section.triggered.connect(self.refresh_active_library_section)
+            action_light = menu.addAction(f"⚡  Light Refresh {section_name}")
+            action_light.setToolTip(light_tip)
+            action_light.triggered.connect(self.light_refresh_active_library_section)
+
+            action_full = menu.addAction(f"🔄  Full Refresh {section_name}")
+            action_full.setToolTip(full_tip)
+            action_full.triggered.connect(self.full_refresh_active_library_section)
+
+            action_full_all = menu.addAction("🔄  Full Refresh All")
+            action_full_all.setToolTip(
+                "Full rescan of Clips Manager, Rendered videos, and Screenshots from scratch."
+            )
+            action_full_all.triggered.connect(self.full_refresh_all_libraries)
 
             if mode == "clips":
                 menu.addSeparator()
@@ -574,8 +598,158 @@ class LibraryMixin:
 
         btn.menu_btn.clicked.connect(_show_menu)
 
-    def refresh_active_library_section(self) -> None:
+    _REFRESH_PULSE_MIN_MS = 320
+
+    def _any_user_refresh_running(self) -> bool:
+        if getattr(self, "_clips_scan_active", False):
+            return True
+        if getattr(self, "_rendered_scan_active", False):
+            return True
+        shots_worker = getattr(self, "_steam_screenshots_worker", None)
+        if shots_worker is not None and shots_worker.isRunning():
+            return True
+        return False
+
+    def _apply_refresh_visual_lock(self, *, busy: bool) -> None:
+        """Spin Refresh ▾ and freeze library shelves/controls without hiding scrollbars."""
+        btn = getattr(self, "btn_refresh", None)
+        ui = getattr(self, "ui", None)
+        wait_tip = "Wait until library finishes refreshing…"
+        view_names = (
+            "grid_clips",
+            "table_clips",
+            "grid_rendered",
+            "table_rendered",
+            "grid_screenshots",
+            "table_screenshots",
+        )
+        if busy:
+            if btn is not None and hasattr(btn, "set_busy"):
+                try:
+                    btn.set_busy(True)
+                except RuntimeError:
+                    pass
+            for name in view_names:
+                w = getattr(self, name, None) or (
+                    getattr(ui, name, None) if ui is not None else None
+                )
+                if w is not None:
+                    try:
+                        w.setEnabled(False)
+                    except RuntimeError:
+                        pass
+            combo = getattr(self, "combo_sort", None)
+            if combo is not None:
+                try:
+                    combo.setEnabled(False)
+                    combo.setToolTip(wait_tip)
+                except RuntimeError:
+                    pass
+            pill = getattr(self, "btn_filter_pill", None)
+            if pill is not None:
+                try:
+                    pill.setEnabled(False)
+                    pill.setToolTip(wait_tip)
+                except RuntimeError:
+                    pass
+            return
+
+        if getattr(self, "_clips_scan_active", False) and not getattr(
+            self, "_scan_append_new_only", False
+        ):
+            self._sync_library_scan_interaction_lock(busy=True)
+            if btn is not None and hasattr(btn, "set_busy"):
+                try:
+                    btn.set_busy(True)
+                except RuntimeError:
+                    pass
+            return
+
+        for name in view_names:
+            w = getattr(self, name, None) or (
+                getattr(ui, name, None) if ui is not None else None
+            )
+            if w is not None:
+                try:
+                    w.setEnabled(True)
+                except RuntimeError:
+                    pass
+        combo = getattr(self, "combo_sort", None)
+        if combo is not None:
+            try:
+                combo.setEnabled(True)
+                combo.setToolTip("")
+            except RuntimeError:
+                pass
+        pill = getattr(self, "btn_filter_pill", None)
+        if pill is not None:
+            try:
+                pill.setEnabled(True)
+                pill.setToolTip("Filters")
+            except RuntimeError:
+                pass
+        if btn is not None and hasattr(btn, "set_busy"):
+            try:
+                btn.set_busy(False)
+            except RuntimeError:
+                pass
+
+    def _begin_refresh_visual_feedback(self, *, light: bool) -> None:
+        self._refresh_visual_active = True
+        self._refresh_visual_is_light = bool(light)
+        self._refresh_pulse_done = False
+        self._apply_refresh_visual_lock(busy=True)
+        timer = getattr(self, "_refresh_pulse_timer", None)
+        if timer is None:
+            timer = QTimer(getattr(self, "ui", None))
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._on_refresh_pulse_done)
+            self._refresh_pulse_timer = timer
+        timer.start(self._REFRESH_PULSE_MIN_MS)
+
+    def _on_refresh_pulse_done(self) -> None:
+        self._refresh_pulse_done = True
+        self._maybe_finish_refresh_visual_feedback()
+
+    def _maybe_finish_refresh_visual_feedback(self) -> None:
+        if not getattr(self, "_refresh_visual_active", False):
+            return
+        if self._any_user_refresh_running() or not getattr(
+            self, "_refresh_pulse_done", True
+        ):
+            return
+        self._refresh_visual_active = False
+        self._refresh_visual_is_light = False
+        self._apply_refresh_visual_lock(busy=False)
+        if hasattr(self, "_sync_library_scrollbars"):
+            QTimer.singleShot(0, self._sync_library_scrollbars)
+
+    def light_refresh_active_library_section(self) -> None:
+        """Light refresh only the active library tab (Clips / Rendered / Screenshots)."""
+        self._begin_refresh_visual_feedback(light=True)
+        mode = getattr(self, "_library_panel_mode", "clips")
+        if mode == "rendered":
+            if hasattr(self, "light_refresh_rendered_library"):
+                self.light_refresh_rendered_library()
+            return
+        if mode == "screenshots":
+            if hasattr(self, "light_refresh_screenshots_library"):
+                self.light_refresh_screenshots_library(only_if_loaded=False)
+            return
+        self.light_refresh_clips_library()
+
+    def light_refresh_all_libraries(self) -> None:
+        """Light refresh all libraries without forcing an unopened 8k Steam screenshot scan."""
+        self._begin_refresh_visual_feedback(light=True)
+        self.light_refresh_clips_library()
+        if hasattr(self, "light_refresh_rendered_library"):
+            self.light_refresh_rendered_library()
+        if hasattr(self, "light_refresh_screenshots_library"):
+            self.light_refresh_screenshots_library(only_if_loaded=True)
+
+    def full_refresh_active_library_section(self) -> None:
         """Rescan only the active library tab (Clips / Rendered / Screenshots)."""
+        self._begin_refresh_visual_feedback(light=False)
         mode = getattr(self, "_library_panel_mode", "clips")
         if mode == "rendered":
             if hasattr(self, "set_status"):
@@ -591,8 +765,9 @@ class LibraryMixin:
             self.set_status("Refreshing Clips Manager…")
         LibraryMixin.refresh_library(self)
 
-    def refresh_all_libraries(self) -> None:
-        """Rescan every library panel (Clips + Rendered + Screenshots)."""
+    def full_refresh_all_libraries(self) -> None:
+        """Rescan every library panel from scratch (Clips + Rendered + Screenshots)."""
+        self._begin_refresh_visual_feedback(light=False)
         if hasattr(self, "set_status"):
             self.set_status("Refreshing all libraries…")
         # Clips — always (even if another tab is active).
@@ -601,6 +776,91 @@ class LibraryMixin:
             self.refresh_rendered_library()
         if hasattr(self, "refresh_screenshots_library"):
             self.refresh_screenshots_library(force=True)
+
+    def refresh_active_library_section(self) -> None:
+        """Backward-compatible alias for full per-tab refresh."""
+        self.full_refresh_active_library_section()
+
+    def refresh_all_libraries(self) -> None:
+        """Backward-compatible alias for full refresh of all library tabs."""
+        self.full_refresh_all_libraries()
+
+    def _refresh_clips_missing_media(self) -> None:
+        """Retry missing posters, durations, and cached Steam artwork without full rescan."""
+        posters = getattr(self, "_progressive_clip_posters", None)
+        if posters is not None and hasattr(posters, "clear_failed"):
+            posters.clear_failed()
+        if getattr(self, "_clips_progressive_active", False):
+            if hasattr(self, "_schedule_clips_viewport_refresh"):
+                self._schedule_clips_viewport_refresh(0)
+        elif hasattr(self, "_schedule_clip_poster_backfill"):
+            self._schedule_clip_poster_backfill(include_hidden=False)
+        if hasattr(self, "_schedule_clip_duration_backfill"):
+            self._schedule_clip_duration_backfill(live_only=False)
+        QTimer.singleShot(0, lambda: self._start_startup_steam_meta_refresh(icons_only=True))
+
+    def light_refresh_clips_library(self) -> None:
+        """Quickly sync new/removed clips and missing media without resetting filters or player."""
+        if not hasattr(self, "ui") or not hasattr(self.ui, "table_clips"):
+            return
+        if getattr(self, "_clips_scan_active", False):
+            return
+        worker = getattr(self, "_library_scan_worker", None)
+        if worker is not None and worker.isRunning():
+            return
+        prog_worker = getattr(self, "_progressive_clips_worker", None)
+        if prog_worker is not None and prog_worker.isRunning():
+            return
+
+        if not getattr(self, "_refresh_visual_active", False):
+            self._begin_refresh_visual_feedback(light=True)
+
+        if not getattr(self, "clips_folders", None):
+            self._load_clips_folders_from_settings()
+
+        rows = list(getattr(self, "_library_clip_rows", None) or [])
+        missing_paths = [
+            r.full_path
+            for r in rows
+            if getattr(r, "full_path", "") and not os.path.isdir(r.full_path)
+        ]
+        pruned = 0
+        if missing_paths:
+            if (
+                hasattr(self, "_media_path_is_in_use")
+                and any(self._media_path_is_in_use(p) for p in missing_paths)
+                and hasattr(self, "close_current_clip")
+            ):
+                self.close_current_clip()
+            pruned = self._remove_library_clip_paths_from_ui(missing_paths)
+            if pruned:
+                if hasattr(self, "reapply_saved_library_filters"):
+                    self.reapply_saved_library_filters()
+                elif hasattr(self, "sync_library_filter_view"):
+                    self.sync_library_filter_view()
+                if hasattr(self, "_persist_clips_library_snapshot"):
+                    self._persist_clips_library_snapshot()
+
+        self._light_refresh_clips_pruned = bool(pruned)
+        self._refresh_clips_missing_media()
+
+        library_roots = [
+            f for f in (getattr(self, "clips_folders", None) or []) if f and os.path.exists(f)
+        ]
+        if not library_roots:
+            self._light_refresh_clips_requested = False
+            self._light_refresh_clips_pruned = False
+            if hasattr(self, "_update_library_count_label"):
+                self._update_library_count_label()
+            if (
+                getattr(self, "_library_panel_mode", "clips") == "clips"
+                and hasattr(self, "update_status_indicator")
+            ):
+                self.update_status_indicator("Ready", "ready")
+            return
+
+        self._light_refresh_clips_requested = True
+        self._append_new_clips_only()
 
     def _refresh_menu_busy(self) -> bool:
         for attr in (
@@ -1288,12 +1548,15 @@ class LibraryMixin:
     def _stop_library_scan(self):
         self._clips_eager_cards_pending = False
         self._scan_eager_card_cursor = None
+        self._light_refresh_clips_requested = False
+        self._light_refresh_clips_pruned = False
         worker = getattr(self, "_library_scan_worker", None)
         if worker is not None:
             if worker.isRunning():
                 worker.requestInterruption()
                 worker.wait(5000)
             self._library_scan_worker = None
+        self._maybe_finish_refresh_visual_feedback()
 
     def _stop_clip_poster_backfill(self):
         posters = getattr(self, "_progressive_clip_posters", None)
@@ -5717,28 +5980,37 @@ class LibraryMixin:
                     pass
         # Choose a Clip stays clickable during scan so the user can open the sheet
         # and see the grayed library; grid/table remain locked below.
-        for name in ("grid_clips", "table_clips"):
-            w = getattr(self, name, None) or getattr(getattr(self, "ui", None), name, None)
-            if w is not None:
+        hold_visual_lock = not busy and getattr(self, "_refresh_visual_active", False)
+        if not hold_visual_lock:
+            for name in ("grid_clips", "table_clips"):
+                w = getattr(self, name, None) or getattr(getattr(self, "ui", None), name, None)
+                if w is not None:
+                    try:
+                        w.setEnabled(enabled)
+                    except RuntimeError:
+                        pass
+            # Sorting + Filters are unsafe while the clips table is rebuilding.
+            combo = getattr(self, "combo_sort", None)
+            if combo is not None:
                 try:
-                    w.setEnabled(enabled)
+                    combo.setEnabled(enabled)
+                    combo.setToolTip("" if enabled else wait_tip)
                 except RuntimeError:
                     pass
-        # Sorting + Filters are unsafe while the clips table is rebuilding.
-        combo = getattr(self, "combo_sort", None)
-        if combo is not None:
-            try:
-                combo.setEnabled(enabled)
-                combo.setToolTip("" if enabled else wait_tip)
-            except RuntimeError:
-                pass
-        pill = getattr(self, "btn_filter_pill", None)
-        if pill is not None:
-            try:
-                pill.setEnabled(enabled)
-                pill.setToolTip("Filters" if enabled else wait_tip)
-            except RuntimeError:
-                pass
+            pill = getattr(self, "btn_filter_pill", None)
+            if pill is not None:
+                try:
+                    pill.setEnabled(enabled)
+                    pill.setToolTip("Filters" if enabled else wait_tip)
+                except RuntimeError:
+                    pass
+        if busy:
+            btn_refresh = getattr(self, "btn_refresh", None)
+            if btn_refresh is not None and hasattr(btn_refresh, "set_busy"):
+                try:
+                    btn_refresh.set_busy(True)
+                except RuntimeError:
+                    pass
         if not busy:
             self._schedule_filter_menu_prepare()
             self._notify_update_center_library_ready()
@@ -6076,19 +6348,12 @@ class LibraryMixin:
                 self.save_json_cache()
         self._library_scan_worker = None
 
-        # Custom apply_sorting owns order — Qt auto-sort must stay off (see apply_sorting).
-        self.ui.table_clips.setSortingEnabled(False)
-        self.ui.table_clips.horizontalHeader().setSectionsClickable(False)
-        # Snapshot order is already the last-session order — never re-apply
-        # Default sort on Skip restore (that alone made Skip feel like a rescan).
-        snapshot_restore = bool(getattr(self, "_scan_snapshot_restore", False))
-        if not snapshot_restore:
-            LibraryMixin.apply_sorting(self)
-        else:
-            if hasattr(self, "fast_sync_grid"):
-                self.fast_sync_grid()
-
         quiet_append = bool(getattr(self, "_scan_append_new_only", False))
+        light_req = bool(getattr(self, "_light_refresh_clips_requested", False))
+        light_pruned = bool(getattr(self, "_light_refresh_clips_pruned", False))
+        self._light_refresh_clips_requested = False
+        self._light_refresh_clips_pruned = False
+        added_count = int(getattr(stats, "clip_count", 0) or 0)
         do_steam_meta = bool(getattr(self, "_startup_refresh_steam_meta", False))
         # Lazy Refresh borrows Progressive's viewport cards but is still a full scan
         # (real durations, poster/icon backfill) — only launch Progressive skips those.
@@ -6097,7 +6362,21 @@ class LibraryMixin:
         progressive_launch = (
             bool(getattr(self, "_clips_progressive_active", False)) and not lazy_refresh
         )
-        if quiet_append:
+        # Custom apply_sorting owns order — Qt auto-sort must stay off (see apply_sorting).
+        self.ui.table_clips.setSortingEnabled(False)
+        self.ui.table_clips.horizontalHeader().setSectionsClickable(False)
+        # Snapshot order is already the last-session order — never re-apply
+        # Default sort on Skip restore (that alone made Skip feel like a rescan).
+        snapshot_restore = bool(getattr(self, "_scan_snapshot_restore", False))
+        if quiet_append and added_count == 0:
+            pass
+        elif not snapshot_restore:
+            LibraryMixin.apply_sorting(self)
+        else:
+            if hasattr(self, "fast_sync_grid"):
+                self.fast_sync_grid()
+
+        if quiet_append and added_count > 0:
             # CLIP often appears after FG for the same Steam session — drop the loser.
             self._purge_inferior_session_siblings()
         if (
@@ -6110,8 +6389,15 @@ class LibraryMixin:
             if not do_steam_meta:
                 self._backfill_missing_game_icons()
             self._schedule_clip_poster_backfill()
+        elif quiet_append and added_count > 0:
+            if getattr(self, "_clips_progressive_active", False):
+                if hasattr(self, "_schedule_clips_viewport_refresh"):
+                    self._schedule_clips_viewport_refresh(0)
+            elif hasattr(self, "_schedule_clip_poster_backfill"):
+                self._schedule_clip_poster_backfill()
 
-        self._persist_clips_library_snapshot()
+        if not (quiet_append and added_count == 0):
+            self._persist_clips_library_snapshot()
         self._scan_append_new_only = False
         self._scan_snapshot_restore = False
         want_append = bool(getattr(self, "_snapshot_append_new_after", False))
@@ -6128,6 +6414,7 @@ class LibraryMixin:
         will_scan_rendered = getattr(self, "_defer_rendered_scan_until_clips_done", False)
         self._clips_scan_active = False
         self._sync_library_scan_interaction_lock(busy=False)
+        self._maybe_finish_refresh_visual_feedback()
         if hasattr(self, "update_status_indicator"):
             if not will_scan_rendered:
                 if getattr(self, "_startup_library_scan_active", False) and hasattr(self, "preload_render_history"):
@@ -6147,7 +6434,10 @@ class LibraryMixin:
             self._startup_refresh_steam_meta = False
             # List is up; icons then names follow on background workers.
             QTimer.singleShot(0, self._start_startup_steam_meta_refresh)
-        elif not quiet_append or snapshot_restore:
+        elif (
+            (not quiet_append or snapshot_restore)
+            or (quiet_append and added_count > 0 and not light_req)
+        ):
             QTimer.singleShot(0, lambda: self._start_startup_steam_meta_refresh(icons_only=True))
 
         QTimer.singleShot(0, self._sync_library_scrollbars)
@@ -6163,10 +6453,11 @@ class LibraryMixin:
             # Quiet top-up long after paint — must not compete with first frame.
             QTimer.singleShot(2500, self._append_new_clips_only)
         if quiet_append:
-            # New folders often land before MPD duration is written — backfill
-            # after a short settle, then once more for still-recording clips.
-            QTimer.singleShot(800, lambda: self._schedule_clip_duration_backfill(live_only=False))
-            QTimer.singleShot(5000, lambda: self._schedule_clip_duration_backfill(live_only=False))
+            if added_count > 0:
+                # New folders often land before MPD duration is written — backfill
+                # after a short settle, then once more for still-recording clips.
+                QTimer.singleShot(800, lambda: self._schedule_clip_duration_backfill(live_only=False))
+                QTimer.singleShot(5000, lambda: self._schedule_clip_duration_backfill(live_only=False))
         elif progressive_launch:
             # Progressive discover paints ``--:--`` placeholders; durations are
             # filled from MPD after discover finishes (see progressive finished).
@@ -6190,7 +6481,9 @@ class LibraryMixin:
                 stats.duplicate_count,
             )
 
-        if hasattr(self, "sync_library_filter_view"):
+        if hasattr(self, "sync_library_filter_view") and (
+            not quiet_append or added_count > 0 or light_pruned
+        ):
             self.sync_library_filter_view()
 
         logging.info(
@@ -6214,6 +6507,8 @@ class LibraryMixin:
             self._startup_metrics_failed = True
         self._clips_eager_cards_pending = False
         self._scan_eager_card_cursor = None
+        self._light_refresh_clips_requested = False
+        self._light_refresh_clips_pruned = False
         self._library_scan_worker = None
         self._startup_refresh_steam_meta = False
         logging.error("Library scan failed: %s", message)
@@ -6222,6 +6517,7 @@ class LibraryMixin:
         self._release_clips_grid_updates()
         self._clips_scan_active = False
         self._sync_library_scan_interaction_lock(busy=False)
+        self._maybe_finish_refresh_visual_feedback()
         if hasattr(self, "update_status_indicator"):
             self.update_status_indicator("Scan error", "error")
         QTimer.singleShot(0, self._sync_library_scrollbars)

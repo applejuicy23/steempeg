@@ -4182,23 +4182,185 @@ class RenderedLibraryMixin:
             self._rebuild_screenshot_path_index()
 
     def _stop_steam_screenshots_scan(self) -> None:
+        self._steam_screenshots_light_mode = False
+        self._steam_screenshots_light_changed = False
         worker = getattr(self, "_steam_screenshots_worker", None)
         if worker is None:
+            if hasattr(self, "_maybe_finish_refresh_visual_feedback"):
+                self._maybe_finish_refresh_visual_feedback()
             return
         if worker.isRunning():
             worker.requestInterruption()
             worker.wait(2000)
         self._steam_screenshots_worker = None
+        if hasattr(self, "_maybe_finish_refresh_visual_feedback"):
+            self._maybe_finish_refresh_visual_feedback()
 
-    def _start_steam_screenshots_scan(self) -> None:
+    def _remove_screenshot_paths_from_ui(self, paths) -> int:
+        """Drop deleted screenshot tiles from grid/table without rebuilding surviving ones."""
+        norm_keys = {self._screenshot_path_key(p) for p in (paths or []) if p}
+        if not norm_keys:
+            return 0
+        grid = getattr(self, "grid_screenshots", None)
+        removed = 0
+        if grid is not None:
+            seen = getattr(self, "_screenshot_seen_paths", None)
+            index = getattr(self, "_screenshot_items_by_path", None)
+            live = getattr(self, "_screenshot_live_paths", None)
+            grid.setUpdatesEnabled(False)
+            was_blocked = grid.blockSignals(True)
+            try:
+                for i in range(grid.count() - 1, -1, -1):
+                    item = grid.item(i)
+                    if item is None:
+                        continue
+                    path = str(item.data(Qt.ItemDataRole.UserRole) or "")
+                    key = self._screenshot_path_key(path)
+                    if key not in norm_keys:
+                        continue
+                    if grid.itemWidget(item) is not None:
+                        self._dematerialize_screenshot_item(item)
+                    grid.takeItem(i)
+                    if isinstance(seen, set):
+                        seen.discard(key)
+                    if isinstance(index, dict):
+                        index.pop(key, None)
+                    if isinstance(live, set):
+                        live.discard(key)
+                    removed += 1
+            finally:
+                grid.blockSignals(was_blocked)
+                grid.setUpdatesEnabled(True)
+        table = getattr(self, "table_screenshots", None)
+        if table is not None and table.rowCount() > 0:
+            table.setUpdatesEnabled(False)
+            try:
+                for row in range(table.rowCount() - 1, -1, -1):
+                    item = table.item(row, 0)
+                    if item is None:
+                        continue
+                    path = str(item.data(Qt.ItemDataRole.UserRole) or "")
+                    if self._screenshot_path_key(path) in norm_keys:
+                        table.removeRow(row)
+            finally:
+                table.setUpdatesEnabled(True)
+        if removed:
+            self._screenshots_unhidden_indices = None
+            if hasattr(self, "_update_library_count_label"):
+                self._update_library_count_label()
+        return removed
+
+    def _on_steam_screenshots_removed(self, paths: list) -> None:
+        if not paths:
+            return
+        removed = self._remove_screenshot_paths_from_ui(paths)
+        if removed:
+            self._steam_screenshots_light_changed = True
+
+    def light_refresh_screenshots_library(self, *, only_if_loaded: bool = False) -> None:
+        """Diff local and Steam screenshots without clearing existing tiles or filters."""
+        if (
+            only_if_loaded
+            and getattr(self, "_library_panel_mode", "") != "screenshots"
+        ):
+            grid = getattr(self, "grid_screenshots", None)
+            if grid is None or (
+                grid.count() == 0
+                and not getattr(self, "_screenshots_session_painted", False)
+            ):
+                return
+
+        self._ensure_screenshots_widgets()
+        grid = getattr(self, "grid_screenshots", None)
+        if grid is None:
+            return
+        if not getattr(self, "_refresh_visual_active", False) and hasattr(
+            self, "_begin_refresh_visual_feedback"
+        ):
+            self._begin_refresh_visual_feedback(light=True)
+        worker = getattr(self, "_steam_screenshots_worker", None)
+        if worker is not None and worker.isRunning():
+            self._schedule_screenshots_viewport_refresh(0)
+            return
+
+        folder = self._screenshots_folder_path()
+        scanned_folder = getattr(self, "_screenshots_scanned_folder", None)
+        if (
+            (
+                grid.count() == 0
+                and not getattr(self, "_screenshots_session_painted", False)
+            )
+            or (scanned_folder and scanned_folder != folder)
+        ):
+            self.refresh_screenshots_library(force=True)
+            return
+
+        local_rows = self._collect_steempeg_screenshot_rows(folder)
+        local_keys = {
+            self._screenshot_path_key(str(r.get("full_path") or ""))
+            for r in local_rows
+            if r.get("full_path")
+        }
+        seen = getattr(self, "_screenshot_seen_paths", None)
+        if not isinstance(seen, set):
+            seen = set()
+            self._screenshot_seen_paths = seen
+        removed_local_paths: list[str] = []
+        known_steam: set[str] = set()
+        for i in range(grid.count()):
+            item = grid.item(i)
+            if item is None:
+                continue
+            path = str(item.data(Qt.ItemDataRole.UserRole) or "")
+            if not path:
+                continue
+            source = str(item.data(_SHOT_SOURCE_ROLE) or "steempeg").strip().lower()
+            if source == "steam":
+                known_steam.add(path)
+            elif self._screenshot_path_key(path) not in local_keys:
+                removed_local_paths.append(path)
+
+        removed_local = (
+            self._remove_screenshot_paths_from_ui(removed_local_paths)
+            if removed_local_paths
+            else 0
+        )
+        new_local = [
+            row
+            for row in local_rows
+            if row.get("full_path")
+            and self._screenshot_path_key(str(row["full_path"])) not in seen
+        ]
+        if new_local:
+            self._paint_screenshot_rows(new_local, rebuild_index=False)
+
+        self._screenshots_scanned_folder = folder
+        self._start_steam_screenshots_scan(
+            known_paths=known_steam,
+            light_mode=True,
+            light_changed=bool(removed_local or new_local),
+        )
+        self._schedule_screenshots_viewport_refresh(0)
+
+    def _start_steam_screenshots_scan(
+        self,
+        *,
+        known_paths: set[str] | None = None,
+        light_mode: bool = False,
+        light_changed: bool = False,
+    ) -> None:
         self._stop_steam_screenshots_scan()
+        self._steam_screenshots_light_mode = bool(light_mode)
+        self._steam_screenshots_light_changed = bool(light_changed)
         from steempeg.ui.library.steam_screenshots_scan import SteamScreenshotsScanWorker
 
         worker = SteamScreenshotsScanWorker(
             game_names_cache=getattr(self, "game_names_cache", None) or {},
+            known_paths=known_paths,
             parent=getattr(self, "ui", None),
         )
         self._steam_screenshots_worker = worker
+        worker.removed_paths_ready.connect(self._on_steam_screenshots_removed)
         worker.batch_ready.connect(self._on_steam_screenshots_batch)
         worker.scan_failed.connect(self._on_steam_screenshots_scan_failed)
         worker.finished_ok.connect(self._on_steam_screenshots_scan_finished)
@@ -4239,6 +4401,8 @@ class RenderedLibraryMixin:
         if not isinstance(entries, list) or not entries:
             return
         rows = self._steam_entries_to_rows(entries)
+        if getattr(self, "_steam_screenshots_light_mode", False) and rows:
+            self._steam_screenshots_light_changed = True
         self._paint_screenshot_rows(rows, rebuild_index=False)
         self._screenshots_session_painted = True
         if hasattr(self, "_update_library_count_label"):
@@ -4251,8 +4415,11 @@ class RenderedLibraryMixin:
 
     def _on_steam_screenshots_scan_failed(self, message: str) -> None:
         logging.warning("Steam screenshots scan failed: %s", message)
+        self._steam_screenshots_worker = None
         if hasattr(self, "_update_library_count_label"):
             self._update_library_count_label()
+        if hasattr(self, "_maybe_finish_refresh_visual_feedback"):
+            self._maybe_finish_refresh_visual_feedback()
 
     def _on_steam_screenshots_scan_finished(self, total: int) -> None:
         worker = getattr(self, "_steam_screenshots_worker", None)
@@ -4288,9 +4455,21 @@ class RenderedLibraryMixin:
         if getattr(self, "_steam_screenshots_finish_busy", False):
             return
         self._steam_screenshots_finish_busy = True
+        light_mode = bool(getattr(self, "_steam_screenshots_light_mode", False))
+        light_changed = bool(getattr(self, "_steam_screenshots_light_changed", False))
+        self._steam_screenshots_light_mode = False
+        self._steam_screenshots_light_changed = False
         try:
+            if light_mode and not light_changed:
+                if hasattr(self, "_update_library_count_label"):
+                    self._update_library_count_label()
+                self._schedule_screenshots_viewport_refresh(0)
+                return
+
             self._rebuild_screenshot_path_index()
             self._backfill_steempeg_screenshot_identities()
+            if light_mode:
+                self.apply_screenshots_sorting()
             self._apply_screenshots_filters(refresh_viewport=False)
             folder = self._screenshots_folder_path()
             self._screenshots_scanned_folder = folder
@@ -4314,19 +4493,23 @@ class RenderedLibraryMixin:
             if hasattr(self, "_update_library_count_label"):
                 self._update_library_count_label()
             logging.info(
-                "Screenshots refresh done: total=%d steempeg=%d steam=%d steam_emitted=%d",
+                "Screenshots refresh done: total=%d steempeg=%d steam=%d "
+                "steam_emitted=%d light=%s",
                 len(snapshot),
                 steem_n,
                 steam_n,
                 steam_total,
+                light_mode,
             )
             self._schedule_screenshots_viewport_refresh(0)
             self._schedule_screenshots_grid_reflow(0)
             self._schedule_screenshot_game_name_backfill()
-            if self._screenshots_global_sort_index() != 0:
+            if not light_mode and self._screenshots_global_sort_index() != 0:
                 self.apply_screenshots_sorting()
         finally:
             self._steam_screenshots_finish_busy = False
+            if hasattr(self, "_maybe_finish_refresh_visual_feedback"):
+                self._maybe_finish_refresh_visual_feedback()
 
     def _collect_screenshot_grid_snapshot(self) -> list[dict]:
         grid = getattr(self, "grid_screenshots", None)
@@ -5066,6 +5249,8 @@ class RenderedLibraryMixin:
     def _finish_startup_library_scan_status(self, *, text: str = "Ready", state: str = "ready") -> None:
         """Drop startup scan flags; preload render history before the final Ready."""
         self._rendered_scan_active = False
+        if hasattr(self, "_maybe_finish_refresh_visual_feedback"):
+            self._maybe_finish_refresh_visual_feedback()
         was_startup = bool(getattr(self, "_startup_library_scan_active", False))
         if was_startup:
             self._startup_library_scan_active = False
@@ -5080,6 +5265,170 @@ class RenderedLibraryMixin:
         if was_startup or self._library_scan_status_active("rendered"):
             self.update_status_indicator(text, state)
 
+    def _remove_rendered_paths_from_ui(self, paths) -> int:
+        """Drop deleted rendered files from rows/table/grid without rebuilding surviving cards."""
+        norm_keys = {
+            os.path.normcase(os.path.normpath(p)) for p in (paths or []) if p
+        }
+        if not norm_keys or not hasattr(self, "table_rendered"):
+            return 0
+
+        if (
+            hasattr(self, "_media_path_is_in_use")
+            and any(self._media_path_is_in_use(p) for p in paths if p)
+            and hasattr(self, "close_current_clip")
+        ):
+            self.close_current_clip()
+
+        table = self.table_rendered
+        rows_to_remove: list[int] = []
+        for row in range(table.rowCount()):
+            item = table.item(row, 0)
+            if item is None:
+                continue
+            path = item.data(Qt.ItemDataRole.UserRole)
+            if path and os.path.normcase(os.path.normpath(str(path))) in norm_keys:
+                rows_to_remove.append(row)
+        if not rows_to_remove:
+            return 0
+
+        rows = getattr(self, "_library_rendered_rows", None)
+        if rows is not None:
+            self._library_rendered_rows = [
+                r
+                for r in rows
+                if os.path.normcase(os.path.normpath(r.full_path)) not in norm_keys
+            ]
+
+        saved_sel = getattr(self, "_saved_rendered_selection_path", "") or ""
+        if saved_sel and os.path.normcase(os.path.normpath(saved_sel)) in norm_keys:
+            self._saved_rendered_selection_path = ""
+
+        table.setUpdatesEnabled(False)
+        try:
+            for row in reversed(rows_to_remove):
+                table.removeRow(row)
+        finally:
+            table.setUpdatesEnabled(True)
+
+        self._rendered_grid_anchor_index = -1
+
+        grid = getattr(self, "grid_rendered", None)
+        if grid is not None:
+            row_by_key: dict[str, int] = {}
+            for row in range(table.rowCount()):
+                item = table.item(row, 0)
+                if item is None:
+                    continue
+                path = item.data(Qt.ItemDataRole.UserRole)
+                if path:
+                    row_by_key[os.path.normcase(os.path.normpath(str(path)))] = row
+
+            grid.setUpdatesEnabled(False)
+            was_blocked = grid.blockSignals(True)
+            try:
+                for i in range(grid.count() - 1, -1, -1):
+                    gitem = grid.item(i)
+                    if gitem is None:
+                        continue
+                    gpath = gitem.data(Qt.ItemDataRole.UserRole + 1)
+                    gkey = (
+                        os.path.normcase(os.path.normpath(str(gpath)))
+                        if gpath
+                        else ""
+                    )
+                    card = grid.itemWidget(gitem)
+                    if gkey in norm_keys:
+                        if card is not None:
+                            grid.removeItemWidget(gitem)
+                            card.deleteLater()
+                        grid.takeItem(i)
+                    elif gkey in row_by_key:
+                        new_row = row_by_key[gkey]
+                        gitem.setData(Qt.ItemDataRole.UserRole, new_row)
+                        if card is not None and hasattr(card, "row_idx"):
+                            card.row_idx = new_row
+            finally:
+                grid.blockSignals(was_blocked)
+                grid.setUpdatesEnabled(True)
+
+            if hasattr(self, "sync_clip_card_edge_roles"):
+                QTimer.singleShot(0, self.sync_clip_card_edge_roles)
+
+        if hasattr(self, "_update_library_count_label"):
+            self._update_library_count_label()
+        return len(rows_to_remove)
+
+    def light_refresh_rendered_library(self) -> None:
+        """Quickly sync new/removed rendered files and missing posters without clearing filters."""
+        self._ensure_rendered_widgets()
+        if not hasattr(self, "table_rendered"):
+            return
+        if getattr(self, "_rendered_scan_active", False):
+            return
+        worker = getattr(self, "_rendered_scan_worker", None)
+        if worker is not None and worker.isRunning():
+            return
+        if not getattr(self, "_refresh_visual_active", False) and hasattr(
+            self, "_begin_refresh_visual_feedback"
+        ):
+            self._begin_refresh_visual_feedback(light=True)
+
+        rows = list(getattr(self, "_library_rendered_rows", None) or [])
+        missing = [
+            r.full_path
+            for r in rows
+            if getattr(r, "full_path", "") and not os.path.isfile(r.full_path)
+        ]
+        pruned = self._remove_rendered_paths_from_ui(missing) if missing else 0
+
+        roots = self._collect_rendered_scan_roots()
+        if not roots:
+            if pruned:
+                if hasattr(self, "_apply_rendered_filters"):
+                    self._apply_rendered_filters()
+                self._persist_rendered_library_snapshot()
+                self._update_library_count_label()
+            return
+
+        known = {
+            os.path.normcase(os.path.normpath(r.full_path))
+            for r in (getattr(self, "_library_rendered_rows", None) or [])
+            if getattr(r, "full_path", "")
+        }
+        self._rendered_output_meta_index = self._build_rendered_output_meta_index()
+        self.table_rendered.setSortingEnabled(False)
+        self._rendered_scan_active = True
+        self._rendered_scan_append_new_only = True
+        self._rendered_light_pruned = pruned
+        self._rendered_scan_generation = getattr(self, "_rendered_scan_generation", 0) + 1
+        generation = self._rendered_scan_generation
+
+        new_worker = RenderedScanWorker(
+            roots,
+            self._rendered_output_meta_index,
+            self.cache_dir,
+            self.game_names_cache,
+            icons_cache=self._seed_rendered_icons_cache(),
+            friendly_repeats=self._friendly_repeat_render_titles(),
+            known_paths=known,
+            parent=getattr(self, "ui", None),
+        )
+        self._rendered_scan_worker = new_worker
+        new_worker.discovering.connect(
+            lambda total: self._on_rendered_scan_discovering(total, generation)
+        )
+        new_worker.file_ready.connect(
+            lambda row, index, total: self._on_rendered_file_ready(row, index, total, generation)
+        )
+        new_worker.finished_scan.connect(
+            lambda stats: self._on_rendered_scan_finished(stats, generation)
+        )
+        new_worker.scan_error.connect(
+            lambda msg: self._on_rendered_scan_error(msg, generation)
+        )
+        new_worker.start()
+
     def scan_rendered_outputs(self):
         self._ensure_rendered_widgets()
         if not hasattr(self, "table_rendered"):
@@ -5089,6 +5438,8 @@ class RenderedLibraryMixin:
 
         self._stop_rendered_scan()
         self._stop_rendered_poster_backfill()
+        self._rendered_scan_append_new_only = False
+        self._rendered_light_pruned = 0
         self._saved_rendered_selection_path = ""
         self._clear_rendered_selection_visual()
 
@@ -5146,6 +5497,16 @@ class RenderedLibraryMixin:
             return
         if not hasattr(self, "update_status_indicator"):
             return
+        if getattr(self, "_rendered_scan_append_new_only", False):
+            if total <= 0:
+                return
+            if self._library_scan_status_active("rendered"):
+                self.update_status_indicator(
+                    f"Found {total} new rendered file(s)",
+                    "busy",
+                    scan_phase="search",
+                )
+            return
         if not self._library_scan_status_active("rendered"):
             return
         if total <= 0:
@@ -5182,6 +5543,11 @@ class RenderedLibraryMixin:
         if generation != getattr(self, "_rendered_scan_generation", 0):
             return
 
+        append_only = bool(getattr(self, "_rendered_scan_append_new_only", False))
+        pruned = int(getattr(self, "_rendered_light_pruned", 0) or 0)
+        self._rendered_scan_append_new_only = False
+        self._rendered_light_pruned = 0
+
         worker = getattr(self, "_rendered_scan_worker", None)
         if worker is not None:
             for app_id, name in worker.game_names_cache.items():
@@ -5194,11 +5560,20 @@ class RenderedLibraryMixin:
         if hasattr(self, "table_rendered"):
             self.table_rendered.setSortingEnabled(True)
             self.table_rendered.horizontalHeader().setSectionsClickable(False)
-        if hasattr(self, "apply_rendered_sorting"):
-            self.apply_rendered_sorting()
-        else:
-            self._sync_rendered_grid_from_table()
-        self._persist_rendered_library_snapshot()
+        changed = (
+            not append_only
+            or int(getattr(stats, "file_count", 0) or 0) > 0
+            or pruned > 0
+        )
+        if changed:
+            if hasattr(self, "apply_rendered_sorting"):
+                self.apply_rendered_sorting()
+            else:
+                self._sync_rendered_grid_from_table()
+            if hasattr(self, "_apply_rendered_filters"):
+                self._apply_rendered_filters()
+            self._persist_rendered_library_snapshot()
+        self._schedule_rendered_viewport_refresh(0)
         self._schedule_rendered_poster_backfill()
         self._update_library_count_label()
 
@@ -5213,9 +5588,11 @@ class RenderedLibraryMixin:
         QTimer.singleShot(0, self._sync_library_scrollbars)
 
         logging.info(
-            "Rendered scan: roots=%s files=%d",
+            "Rendered scan: roots=%s files=%d append_only=%s pruned=%d",
             stats.scan_roots,
             stats.file_count,
+            append_only,
+            pruned,
         )
 
     def _persist_rendered_library_snapshot(self) -> None:
@@ -5323,7 +5700,12 @@ class RenderedLibraryMixin:
             return
         if getattr(getattr(self, "_startup_measurement", None), "result", True) is None:
             self._startup_metrics_failed = True
+        self._rendered_scan_append_new_only = False
+        self._rendered_light_pruned = 0
         self._rendered_scan_worker = None
+        if hasattr(self, "table_rendered"):
+            self.table_rendered.setSortingEnabled(True)
+            self.table_rendered.horizontalHeader().setSectionsClickable(False)
         logging.error("Rendered scan failed: %s", message)
         self._finish_startup_library_scan_status(text="Scan error", state="error")
         QTimer.singleShot(0, self._sync_library_scrollbars)
@@ -7177,5 +7559,5 @@ class RenderedLibraryMixin:
         LibraryMixin.show_filter_menu(self)
 
     def refresh_library(self):
-        """Main Refresh button: rescan every library tab."""
-        self.refresh_all_libraries()
+        """Main Refresh button: light refresh across loaded library tabs."""
+        self.light_refresh_all_libraries()
