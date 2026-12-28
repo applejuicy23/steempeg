@@ -24,7 +24,7 @@ import sys
 import time
 from contextlib import contextmanager
 
-from PySide6.QtCore import QPoint, QRect, Qt, QEvent, QObject
+from PySide6.QtCore import QPoint, QRect, Qt, QEvent, QObject, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QWidget
 
@@ -53,6 +53,9 @@ class MPVWrapper(QWidget):
         self._border_ring = None  # (x, y, total_w, total_h, b, video_h) for Linux paint
         self._transition_frozen = False
         self._live_scale_frame: QImage | None = None
+        self._live_scale_frame_rect: QRect | None = None
+        self._surface_hidden_for_transition: bool = False
+        self._transition_frame_gen: int = 0
         # Windows: native child from the start. Linux: plain Qt until embed.
         self._native_embed = sys.platform == "win32"
 
@@ -98,14 +101,23 @@ class MPVWrapper(QWidget):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if sys.platform == "win32":
-            return
         frame = self._live_scale_frame
         if frame is not None and not frame.isNull():
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawImage(self.mpv_screen.geometry(), frame)
-            painter.end()
+            target = (
+                self._live_scale_frame_rect
+                if (
+                    self._live_scale_frame_rect is not None
+                    and not self._live_scale_frame_rect.isEmpty()
+                )
+                else self.mpv_screen.geometry()
+            )
+            if not target.isEmpty():
+                painter = QPainter(self)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                painter.drawImage(target, frame)
+                painter.end()
+        if sys.platform == "win32":
+            return
         if not self._is_border_active or self._transition_frozen:
             return
         ring = getattr(self, "_border_ring", None)
@@ -136,37 +148,143 @@ class MPVWrapper(QWidget):
         self._last_screen_origin = None
         self.update()
 
-    def begin_transition(self):
+    def begin_transition(self, *, player=None, hide_surface: bool = False) -> None:
         """Stop tracking geometry until :meth:`end_transition`.
 
-        Immersive enter/exit rebuilds the layout several times, and every pass
-        moved the embedded HWND — visible as the video jumping between sizes.
-        The surface is left where it is (clipped by its parent at worst) so the
-        last decoded frame stays on screen instead of blanking. The trim ring is
-        not painted meanwhile: it would sit around a rect the video has left.
+        When ``hide_surface`` is True, captures the live video frame into a
+        ``QImage``, hides the native child surface so it cannot race or smear
+        over Qt chrome during layout changes, and paints that exact frame in
+        :meth:`paintEvent` at the settled target rect until ``end_transition``.
         """
         self._transition_frozen = True
+        if not hide_surface:
+            self.update()
+            return
+        self._transition_frame_gen += 1
+        frame: QImage | None = None
+        surface = self.mpv_screen
+        handle = surface.windowHandle()
+        if (
+            player is not None
+            and self.isVisible()
+            and surface.isVisible()
+            and not surface.size().isEmpty()
+            and handle is not None
+        ):
+            try:
+                embedded_id = player["wid"]
+            except Exception:
+                embedded_id = None
+            if embedded_id == int(handle.winId()):
+                try:
+                    captured = self._capture_live_scale_frame(player)
+                    if captured is not None and not captured.isNull():
+                        frame = captured
+                except Exception:
+                    logging.debug("Could not capture video frame for transition", exc_info=True)
+        if frame is not None:
+            self._live_scale_frame = frame
+            self._live_scale_frame_rect = QRect(surface.geometry())
+        else:
+            self._live_scale_frame = None
+            self._live_scale_frame_rect = None
+        self._surface_hidden_for_transition = bool(surface.isVisible())
+        if self._surface_hidden_for_transition:
+            surface.hide()
+            if self._live_scale_frame is not None and not self._live_scale_frame.isNull():
+                self.repaint()
+
+    def _compute_video_layout(
+        self, w: int, h: int
+    ) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int, int, int] | None]:
+        b = 3 if getattr(self, "_is_border_active", False) else 0
+        avail_w = w - (b * 2)
+        avail_h = h - (b * 2)
+        if avail_w * 9 > avail_h * 16:
+            video_h = avail_h
+            video_w = int(avail_h * 16 / 9)
+        else:
+            video_w = avail_w
+            video_h = int(avail_w * 9 / 16)
+        total_w = video_w + (b * 2)
+        total_h = video_h + (b * 2)
+        x = (w - total_w) // 2
+        y = (h - total_h) // 2
+        video_rect = (x + b, y + b, video_w, video_h)
+        border_ring = (
+            (x, y, total_w, total_h, b, video_h)
+            if getattr(self, "_is_border_active", False) and b > 0
+            else None
+        )
+        return video_rect, border_ring
+
+    def sync_transition_geometry(self) -> None:
+        """Compute and stage the settled 16:9 rect while keeping the embed hidden."""
+        w = self.width()
+        h = self.height()
+        if w < 5 or h < 5 or not self.isVisible():
+            self._live_scale_frame_rect = None
+            self._park_mpv_screen()
+            return
+        video_rect, border_ring = self._compute_video_layout(w, h)
+        rect = QRect(*video_rect)
+        self._live_scale_frame_rect = rect
+        self._border_ring = border_ring
+        self.mpv_screen.setGeometry(rect)
+        if self._native_embed:
+            self._align_native_surface(rect)
+        # Ensure end_transition confirms alignment against the final screen origin.
+        self._last_video_rect = None
+        self._last_screen_origin = None
+
+    def _clear_transition_frame_if(self, gen: int) -> None:
+        if self._transition_frame_gen != gen or self._transition_frozen:
+            return
+        self._live_scale_frame = None
+        self._live_scale_frame_rect = None
         self.update()
 
-    def end_transition(self):
-        """Apply the settled geometry once."""
+    def end_transition(self) -> None:
+        """Apply the settled geometry once and reveal the native surface."""
         if not self._transition_frozen:
             return
         self._transition_frozen = False
+        was_hidden = self._surface_hidden_for_transition
+        self._surface_hidden_for_transition = False
         # Defeat the dedupe: the frozen passes already recorded intermediate rects.
         self.force_geometry_refresh()
+        if was_hidden:
+            if (
+                self.isVisible()
+                and self.width() >= 5
+                and self.height() >= 5
+                and not self.mpv_screen.size().isEmpty()
+            ):
+                self.mpv_screen.show()
+                if self._native_embed:
+                    self._align_native_surface(self.mpv_screen.geometry())
+            if self._live_scale_frame is not None:
+                self._transition_frame_gen += 1
+                gen = self._transition_frame_gen
+                QTimer.singleShot(60, self, lambda g=gen: self._clear_transition_frame_if(g))
 
     @staticmethod
     def _capture_live_scale_frame(player) -> QImage:
-        from PIL import Image
-
         raw = player.command("screenshot-raw", "window")
         if raw["format"] != "bgr0":
             raise ValueError(f"Unsupported MPV screenshot format: {raw['format']}")
-        width, height = raw["w"], raw["h"]
+        width, height = int(raw["w"]), int(raw["h"])
+        stride = int(raw["stride"])
+        if sys.byteorder == "little":
+            # Little-endian bgr0 memory layout matches Qt Format_RGB32 (0xFFRRGGBB).
+            return QImage(
+                raw["data"], width, height, stride, QImage.Format.Format_RGB32
+            ).copy()
+        from PIL import Image
+
         # MPV pads scanlines. The stride locates each row, but the padding
         # past the actual width must never be shown as part of the frame.
-        rgb = Image.frombytes("RGB", (width, height), raw["data"], "raw", "BGRX", raw["stride"])
+        rgb = Image.frombytes("RGB", (width, height), raw["data"], "raw", "BGRX", stride)
         return QImage(
             rgb.tobytes(), width, height, width * 3, QImage.Format.Format_RGB888,
         ).copy()
@@ -238,30 +356,7 @@ class MPVWrapper(QWidget):
             if getattr(self, "hud_reference", None) and self.hud_reference.parent() == self:
                 self.hud_reference.show()
 
-        b = 3 if getattr(self, "_is_border_active", False) else 0
-
-        avail_w = w - (b * 2)
-        avail_h = h - (b * 2)
-
-        if avail_w * 9 > avail_h * 16:
-            video_h = avail_h
-            video_w = int(avail_h * 16 / 9)
-        else:
-            video_w = avail_w
-            video_h = int(avail_w * 9 / 16)
-
-        total_w = video_w + (b * 2)
-        total_h = video_h + (b * 2)
-
-        x = (w - total_w) // 2
-        y = (h - total_h) // 2
-
-        video_rect = (x + b, y + b, video_w, video_h)
-        border_ring = (
-            (x, y, total_w, total_h, b, video_h)
-            if getattr(self, "_is_border_active", False) and b > 0
-            else None
-        )
+        video_rect, border_ring = self._compute_video_layout(w, h)
         try:
             origin = self.mapToGlobal(QPoint(0, 0))
             screen_origin = (int(origin.x()), int(origin.y()))
@@ -270,12 +365,22 @@ class MPVWrapper(QWidget):
         # Skip redundant ConfigureWindow when nothing changed (multi-caller paths).
         # Must include screen origin: parent can move with an identical relative rect
         # (FS exit, splitter kiss) and the native embed would otherwise drift.
+        prev_rect = getattr(self, "_last_video_rect", None)
         if (
-            getattr(self, "_last_video_rect", None) == video_rect
+            prev_rect == video_rect
             and getattr(self, "_border_ring", None) == border_ring
             and getattr(self, "_last_screen_origin", None) == screen_origin
         ):
             return
+        if (
+            prev_rect is not None
+            and prev_rect != video_rect
+            and not self._transition_frozen
+            and self._live_scale_frame is not None
+            and not self.mpv_screen.isHidden()
+        ):
+            self._live_scale_frame = None
+            self._live_scale_frame_rect = None
         self._last_video_rect = video_rect
         self._border_ring = border_ring
         self._last_screen_origin = screen_origin
@@ -285,8 +390,8 @@ class MPVWrapper(QWidget):
 
         rect = QRect(*video_rect)
         self.mpv_screen.setGeometry(rect)
-        if sys.platform == "linux" and self._native_embed:
-            self._align_x11_surface(rect)
+        if self._native_embed:
+            self._align_native_surface(rect)
         self.update()
 
         if getattr(self, "hud_reference", None) and self.hud_reference.parent() == self:
@@ -296,15 +401,18 @@ class MPVWrapper(QWidget):
             hud.setGeometry((w - hud_w) // 2, h - hud_h - 30, hud_w, hud_h)
             hud.raise_()
 
-    def _align_x11_surface(self, rect: QRect) -> None:
+    def _align_native_surface(self, rect: QRect) -> None:
         window = self.mpv_screen.windowHandle()
         native_parent = self.mpv_screen.nativeParentWidget()
         if window is None or native_parent is None:
             return
-        # A newly created handle can still have the widget-local position.
+        # Non-native ancestors between wrapper and HWND can offset the child even
+        # when the widget-local rectangle appears unchanged.
         native_rect = QRect(self.mapTo(native_parent, rect.topLeft()), rect.size())
         if window.geometry() != native_rect:
             window.setGeometry(native_rect)
+
+    _align_x11_surface = _align_native_surface
 
     def resizeEvent(self, event):
         self.update_geometry()
