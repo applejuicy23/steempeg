@@ -1,6 +1,6 @@
 """Filter popup for the rendered media library (games + file types only)."""
 from steempeg.ui import design_tokens as tok
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -11,8 +11,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from steempeg.core.library_tags import UNTAGGED_FILTER_KEY
 from steempeg.ui.library.filter_pill_paint import PillPaintDragMixin
 from steempeg.ui.widgets import FlowLayout
+from steempeg.ui.widgets.tags_pill_button import build_tag_dot_icon
 
 
 class RenderedFilterMenu(PillPaintDragMixin, QWidget):
@@ -27,6 +29,7 @@ class RenderedFilterMenu(PillPaintDragMixin, QWidget):
         self.app = None
         self._game_buttons: dict[str, QPushButton] = {}
         self._type_buttons: dict[str, QPushButton] = {}
+        self._tag_buttons: dict[str, QPushButton] = {}
 
         self.container = QFrame(self)
         self.container.setObjectName("MainFilterContainer")
@@ -91,12 +94,26 @@ class RenderedFilterMenu(PillPaintDragMixin, QWidget):
         self.types_container.setLayout(self.types_layout)
         layout.addWidget(create_category_capsule("📂 Type:", self.types_container), 0)
 
+        self.tags_container = QWidget()
+        self.tags_container.setStyleSheet("background: transparent;")
+        self.tags_container.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
+        self.tags_layout = FlowLayout()
+        self.tags_container.setLayout(self.tags_layout)
+        self._tags_capsule = create_category_capsule("🏷️ Tags:", self.tags_container)
+        self._tags_capsule.hide()
+        layout.addWidget(self._tags_capsule, 0)
+
         self._init_pill_paint_drag()
         self._register_pill_paint_zone(
             self.games_container, self.games_layout, self._update_apply_label
         )
         self._register_pill_paint_zone(
             self.types_container, self.types_layout, self._update_apply_label
+        )
+        self._register_pill_paint_zone(
+            self.tags_container, self.tags_layout, self._update_apply_label
         )
 
         bottom_layout = QHBoxLayout()
@@ -250,12 +267,15 @@ class RenderedFilterMenu(PillPaintDragMixin, QWidget):
         return max(120, self.width() - 10 * 2 - 16 * 2 - 12 * 2)
 
     def _tighten_flow_sections(self) -> None:
-        """Lock Games/Type height to real wrapped pill rows (no stretch gaps)."""
+        """Lock Games/Type/Tags height to real wrapped pill rows (no stretch gaps)."""
         width = self._flow_inner_width()
         for container, flow in (
             (self.games_container, self.games_layout),
             (self.types_container, self.types_layout),
+            (self.tags_container, self.tags_layout),
         ):
+            if container is self.tags_container and self._tags_capsule.isHidden():
+                continue
             h = max(1, int(flow.heightForWidth(width)))
             container.setFixedHeight(h)
         self.adjustSize()
@@ -334,6 +354,45 @@ class RenderedFilterMenu(PillPaintDragMixin, QWidget):
             self.types_layout.addWidget(btn)
             self._type_buttons[type_label] = btn
 
+        self._drop_pill_layout_buttons(self.tags_layout)
+        while self.tags_layout.count():
+            item = self.tags_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self._tag_buttons.clear()
+
+        store = getattr(app_window, "tag_store", None)
+        tags = store.list_tags() if store is not None else []
+        if tags:
+            saved_tags = getattr(app_window, "_rendered_filter_tags", None)
+            for tag in tags:
+                btn = QPushButton(build_tag_dot_icon(tag.color, 12), f" {tag.name}")
+                btn.setIconSize(QSize(12, 12))
+                btn.setCheckable(True)
+                btn.setChecked(True if saved_tags is None else tag.id in saved_tags)
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.setStyleSheet(self._PILL_BTN_STYLE)
+                btn.setProperty("tag_id", tag.id)
+                btn.clicked.connect(self._update_apply_label)
+                self._wire_pill_paint_button(btn)
+                self.tags_layout.addWidget(btn)
+                self._tag_buttons[tag.id] = btn
+            untagged_btn = QPushButton("Untagged")
+            untagged_btn.setCheckable(True)
+            untagged_btn.setChecked(
+                True if saved_tags is None else UNTAGGED_FILTER_KEY in saved_tags
+            )
+            untagged_btn.setCursor(Qt.PointingHandCursor)
+            untagged_btn.setStyleSheet(self._PILL_BTN_STYLE)
+            untagged_btn.setProperty("tag_id", UNTAGGED_FILTER_KEY)
+            untagged_btn.clicked.connect(self._update_apply_label)
+            self._wire_pill_paint_button(untagged_btn)
+            self.tags_layout.addWidget(untagged_btn)
+            self._tag_buttons[UNTAGGED_FILTER_KEY] = untagged_btn
+            self._tags_capsule.show()
+        else:
+            self._tags_capsule.hide()
+
         self._update_apply_label()
         self._tighten_flow_sections()
 
@@ -353,11 +412,21 @@ class RenderedFilterMenu(PillPaintDragMixin, QWidget):
             return None
         return selected
 
+    def _selected_tags(self) -> set[str] | None:
+        if not self._tag_buttons:
+            return None
+        selected = {tid for tid, b in self._tag_buttons.items() if b.isChecked()}
+        if len(selected) == len(self._tag_buttons):
+            return None
+        return selected
+
     def _live_match_count(self) -> int:
         if not self.app:
             return 0
         games = self._selected_games()
         types = self._selected_types()
+        tags = self._selected_tags()
+        tag_store = getattr(self.app, "tag_store", None)
         from steempeg.ui.library.rendered_library import (
             _RENDERED_GAME_FILTER_ROLE,
             _RENDERED_TYPE_FILTER_ROLE,
@@ -373,6 +442,10 @@ class RenderedFilterMenu(PillPaintDragMixin, QWidget):
                 continue
             if types is not None and tlabel not in types:
                 continue
+            if tags is not None and tag_store is not None:
+                fpath = str(name_item.data(Qt.ItemDataRole.UserRole) or "") if name_item else ""
+                if not tag_store.item_matches_tag_filter("rendered", fpath, tags):
+                    continue
             count += 1
         return count
 
@@ -384,12 +457,15 @@ class RenderedFilterMenu(PillPaintDragMixin, QWidget):
             btn.setChecked(True)
         for btn in self._type_buttons.values():
             btn.setChecked(True)
+        for btn in self._tag_buttons.values():
+            btn.setChecked(True)
         self._update_apply_label()
         if not self.app:
             return
         # Match Clips Clear: apply immediately and wipe persisted filter memory.
         self.app._rendered_filter_games = None
         self.app._rendered_filter_types = None
+        self.app._rendered_filter_tags = None
         self.app._apply_rendered_filters()
         if hasattr(self.app, "_persist_library_filter_memory"):
             self.app._persist_library_filter_memory()
@@ -402,6 +478,7 @@ class RenderedFilterMenu(PillPaintDragMixin, QWidget):
             return
         self.app._rendered_filter_games = self._selected_games()
         self.app._rendered_filter_types = self._selected_types()
+        self.app._rendered_filter_tags = self._selected_tags()
         self.app._apply_rendered_filters()
         if hasattr(self.app, "_persist_library_filter_memory"):
             self.app._persist_library_filter_memory()
