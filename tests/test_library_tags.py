@@ -190,5 +190,275 @@ class FilterPersistTagsTests(unittest.TestCase):
         self.assertIsNone(fpersist.encode_screenshots_filters(None, None, None))
 
 
+class TagsWidgetAndMenuTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        _ensure_qapp()
+
+    def test_tag_strip_marquee_and_clip_card_layouts(self) -> None:
+        strip = TagStripMarquee()
+        strip.resize(90, 16)
+        strip.set_tags([("Boss Fight", "#f06565"), ("Very Long Tag Name", "#4aa3ff")])
+        strip._recompute_overflow()
+        self.assertGreater(strip._max_offset, 0.0)
+        strip.set_tags([("Ok", "#4cd97b")])
+        strip._recompute_overflow()
+        self.assertEqual(strip._max_offset, 0.0)
+
+        card_big = ClipCard("WuWa", "27 Oct 2026\n11:58 PM • 4m", "CLIP", "", "", 0, card_size="big")
+        self.assertTrue(card_big._tag_strip.isHidden())
+        self.assertEqual(card_big._left_footer_layout.contentsMargins().bottom(), 2)
+        card_big.set_tags([("Boss", "#f06565"), ("Clutch", "#4cd97b")])
+        self.assertFalse(card_big._tag_strip.isHidden())
+        self.assertEqual(card_big._left_footer_layout.contentsMargins().bottom(), 5)
+        self.assertIn("Tags: Boss, Clutch", card_big.toolTip())
+        card_big.set_tags([])
+        self.assertTrue(card_big._tag_strip.isHidden())
+        self.assertEqual(card_big._left_footer_layout.contentsMargins().bottom(), 2)
+
+        for size in ("medium", "small"):
+            card = ClipCard("WuWa", "27 Oct", "CLIP", "", "", 0, card_size=size)
+            self.assertTrue(card._tag_dots.isHidden())
+            card.set_tags([("Funny", "#e6c84c")])
+            self.assertFalse(card._tag_dots.isHidden())
+            self.assertIn("Tags: Funny", card.toolTip())
+
+        for size in ("big", "medium", "small"):
+            photo = ScreenshotPhoto(
+                "",
+                title="WuWa",
+                subtitle="Steam · 27 Oct",
+                card_size=size,
+                tags=[("Favorite", "#b29ae7"), ("Boss", "#f06565")],
+            )
+            self.assertIn("Tags: Favorite, Boss", photo.toolTip())
+            photo.grab()  # smoke-test paintEvent with tags across all sizes
+
+    def test_tags_pill_button_and_tags_menu_inline_crud(self) -> None:
+        store = LibraryTagStore()
+        app = _FakeApp(store)
+        pill = TagsPillButton()
+        self.assertEqual(pill.objectName(), "TagsPillHost")
+        pill.set_active_count(2)
+        self.assertIn("2 active tags", pill.toolTip())
+        pill.set_active_count(0)
+        self.assertEqual(pill.toolTip(), "Tags")
+
+        menu = TagsMenu()
+        changed: list[int] = []
+        toggled: list[str] = []
+        menu.tags_changed.connect(lambda: changed.append(1))
+        menu.tag_filter_toggled.connect(lambda tid: toggled.append(tid))
+        menu.refresh(
+            app,
+            scope="clips",
+            active_tag_ids=None,
+            item_counts={},
+            pending_assign=("clips", ["clip_123"]),
+        )
+        menu.input_new_tag.setText("Boss Fight")
+        menu._create_tag()
+        tags = store.list_tags()
+        self.assertEqual(len(tags), 1)
+        self.assertEqual(tags[0].name, "Boss Fight")
+        self.assertEqual(store.tag_ids_for_item("clips", "clip_123"), [tags[0].id])
+        self.assertEqual(len(changed), 1)
+
+        # Two-click inline delete confirm because tag is in use.
+        menu.refresh(
+            app,
+            scope="clips",
+            active_tag_ids={tags[0].id},
+            item_counts={tags[0].id: 1},
+        )
+        self.assertFalse(menu.btn_show_all.isHidden())
+        row = menu._rows[0]
+        row.btn_filter.click()
+        self.assertEqual(toggled, [tags[0].id])
+
+        row._on_delete_clicked()
+        self.assertEqual(row.btn_delete.text(), "Delete?")
+        self.assertEqual(len(store.list_tags()), 1)
+        row._on_delete_clicked()
+        self.assertEqual(len(store.list_tags()), 0)
+
+    def test_tags_menu_color_picker_toggle_and_live_create_resize(self) -> None:
+        store = LibraryTagStore()
+        app = _FakeApp(store)
+        t1 = store.create_tag("Hatsune Miku", "#6e85ff")
+
+        menu = TagsMenu()
+        menu.tags_changed.connect(
+            lambda: menu.refresh(
+                app,
+                scope="clips",
+                active_tag_ids=None,
+                item_counts={t.id: 0 for t in store.list_tags()},
+            )
+        )
+        menu.refresh(
+            app,
+            scope="clips",
+            active_tag_ids=None,
+            item_counts={t1.id: 1},
+        )
+        menu.show()
+        QApplication.processEvents()
+        initial_h = menu.height()
+        initial_list_h = menu._list_capsule.height()
+
+        # Toggling create color picker open grows the popup; closing restores height.
+        menu.btn_create_color.click()
+        QApplication.processEvents()
+        self.assertGreater(menu.height(), initial_h)
+        menu.btn_create_color.click()
+        QApplication.processEvents()
+        self.assertLessEqual(abs(menu.height() - initial_h), 2)
+        self.assertLessEqual(abs(menu._list_capsule.height() - initial_list_h), 2)
+
+        # Adding a second tag while open fits both rows with scrollbar at 0.
+        menu.input_new_tag.setText("Wuthering Waves")
+        menu._create_tag()
+        QApplication.processEvents()
+        self.assertEqual(len(menu._rows), 2)
+        expected_rows_h = sum(r.sizeHint().height() for r in menu._rows) + menu._rows_layout.spacing()
+        self.assertGreaterEqual(menu._scroll.height(), expected_rows_h)
+        self.assertEqual(menu._scroll.verticalScrollBar().value(), 0)
+        menu.close()
+
+    def test_filter_menus_hide_tags_when_empty_and_filter_when_present(self) -> None:
+        store = LibraryTagStore()
+        app = _FakeApp(store)
+
+        # Seed clips table
+        app.ui.table_clips.setRowCount(2)
+        for r, (g, clip_p) in enumerate([("WuWa", "clip_1"), ("WuWa", "clip_2")]):
+            gi = QTableWidgetItem(g)
+            gi.setData(Qt.ItemDataRole.UserRole, clip_p)
+            app.ui.table_clips.setItem(r, 0, gi)
+            app.ui.table_clips.setItem(r, 1, QTableWidgetItem("CLIP"))
+            app.ui.table_clips.setItem(r, 2, QTableWidgetItem("27 December 2026 11:00 PM"))
+            app.ui.table_clips.setItem(r, 3, QTableWidgetItem("00:30"))
+
+        # Seed rendered table
+        app.table_rendered.setRowCount(2)
+        for r, fpath in enumerate(["a.mp4", "b.mp4"]):
+            ni = QTableWidgetItem("WuWa")
+            ni.setData(Qt.ItemDataRole.UserRole, fpath)
+            ni.setData(Qt.ItemDataRole.UserRole + 2, "WuWa")
+            ti = QTableWidgetItem("MP4")
+            ti.setData(Qt.ItemDataRole.UserRole + 3, "MP4")
+            app.table_rendered.setItem(r, 0, ni)
+            app.table_rendered.setItem(r, 1, ti)
+
+        # Seed screenshots grid
+        from steempeg.ui.library.rendered_library import (
+            _SHOT_GAME_ROLE,
+            _SHOT_SOURCE_ROLE,
+        )
+
+        for spath in ("s1.png", "s2.png"):
+            it = QListWidgetItem()
+            it.setData(Qt.ItemDataRole.UserRole, spath)
+            it.setData(_SHOT_GAME_ROLE, "WuWa")
+            it.setData(_SHOT_SOURCE_ROLE, "steempeg")
+            app.grid_screenshots.addItem(it)
+
+        # With 0 tags: all three filter menus hide the Tags capsule.
+        clips_menu = FilterMenu()
+        clips_menu.gather_statistics(app)
+        self.assertTrue(clips_menu._tags_capsule.isHidden())
+
+        ren_menu = RenderedFilterMenu()
+        ren_menu.gather_statistics(app)
+        self.assertTrue(ren_menu._tags_capsule.isHidden())
+
+        shot_menu = ScreenshotsFilterMenu()
+        shot_menu.gather_statistics(app)
+        self.assertTrue(shot_menu._tags_capsule.isHidden())
+
+        # Create 1 tag and assign it to item #1 in every scope.
+        tag = store.create_tag("Best", "#4cd97b")
+        store.set_tag_on_items("clips", ["clip_1"], tag.id, True)
+        store.set_tag_on_items("rendered", ["a.mp4"], tag.id, True)
+        store.set_tag_on_items("screenshots", ["s1.png"], tag.id, True)
+
+        clips_menu.gather_statistics(app)
+        self.assertFalse(clips_menu._tags_capsule.isHidden())
+        self.assertEqual(clips_menu.tags_layout.count(), 2)  # Best + Untagged
+        clips_menu.tags_layout.itemAt(1).widget().setChecked(False)  # uncheck Untagged
+        clips_menu.update_live_count()
+        self.assertEqual(clips_menu.btn_apply.text(), "Apply Filters (1)")
+        clips_menu.apply_filters()
+        self.assertEqual(app.saved_filter_state["tags"], [tag.id])
+        self.assertFalse(app.ui.table_clips.isRowHidden(0))
+        self.assertTrue(app.ui.table_clips.isRowHidden(1))
+
+        ren_menu.gather_statistics(app)
+        self.assertFalse(ren_menu._tags_capsule.isHidden())
+        ren_menu._tag_buttons[UNTAGGED_FILTER_KEY].setChecked(False)
+        self.assertEqual(ren_menu._live_match_count(), 1)
+        ren_menu._apply()
+        self.assertEqual(app._rendered_filter_tags, {tag.id})
+
+        shot_menu.gather_statistics(app)
+        self.assertFalse(shot_menu._tags_capsule.isHidden())
+        shot_menu._tag_buttons[UNTAGGED_FILTER_KEY].setChecked(False)
+        self.assertEqual(shot_menu._live_match_count(), 1)
+        shot_menu._apply()
+        self.assertEqual(app._screenshots_filter_tags, {tag.id})
+
+    def test_context_menu_tags_submenu(self) -> None:
+        from steempeg.ui.library.controller import LibraryMixin
+
+        store = LibraryTagStore()
+        t1 = store.create_tag("Alpha", "#f06565")
+        t2 = store.create_tag("Beta", "#4aa3ff")
+        store.set_tag_on_items("clips", ["clip_1"], t1.id, True)
+
+        class _Host(LibraryMixin):
+            def __init__(self, s: LibraryTagStore) -> None:
+                self.tag_store = s
+
+        host = _Host(store)
+        menu = QMenu()
+        host._populate_tags_submenu(menu, "clips", ["clip_1", "clip_2"])
+        sub = menu.actions()[0].menu()
+        self.assertIsNotNone(sub)
+        labels = [a.text() for a in sub.actions() if not a.isSeparator()]
+        self.assertEqual(labels, ["◐ Alpha", "Beta", "＋ New tag…"])
+        self.assertEqual(store.tag_ids_for_item("clips", "clip_1"), [t1.id])
+        self.assertNotEqual(t1.id, t2.id)
+
+    def test_tags_menu_add_button_accent_and_disabled_styles(self) -> None:
+        from steempeg.ui import pro_appearance as pa
+
+        store = LibraryTagStore()
+        app = _FakeApp(store)
+        menu = TagsMenu()
+        menu.refresh(app, scope="clips", active_tag_ids=None, item_counts={})
+
+        qss = menu.btn_add_tag.styleSheet()
+        self.assertIn("#4a3d66", qss.lower())
+        self.assertIn("#8e7cc3", qss.lower())
+        self.assertIn("QPushButton:disabled", qss)
+        self.assertFalse(menu.btn_add_tag.isEnabled())
+
+        # Every brand accent token in the enabled/hover/pressed rules must be in _ACCENT_TONES
+        # so Steempeg PRO automatically recolors the button.
+        for token in ("#4a3d66", "#8e7cc3", "#5a4d76", "#3a324a", "#b29ae7", "#f0ecff"):
+            self.assertIn(token, pa._ACCENT_TONES)
+
+        menu.input_new_tag.setText("   ")
+        self.assertFalse(menu.btn_add_tag.isEnabled())
+
+        menu.input_new_tag.setText("Boss fight")
+        self.assertTrue(menu.btn_add_tag.isEnabled())
+
+        menu._create_tag()
+        self.assertFalse(menu.btn_add_tag.isEnabled())
+        menu.close()
+
+
 if __name__ == "__main__":
     unittest.main()
