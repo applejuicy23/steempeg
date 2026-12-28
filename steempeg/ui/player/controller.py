@@ -525,20 +525,36 @@ class PlayerMixin(VideoSurfaceInput):
             return
         self._set_shell_paint_frozen(False)
 
-    def _freeze_mpv_surface(self, frozen: bool):
-        """Hold the native embed still across an immersive transition."""
+    def _freeze_mpv_surface(self, frozen: bool, *, hold_frame: bool = False):
+        """Hold the native embed still across an immersive or theatre transition."""
         wrapper = getattr(self, 'mpv_wrapper', None)
         if wrapper is None or not hasattr(wrapper, 'begin_transition'):
             return
         if frozen:
-            wrapper.begin_transition()
+            player = (
+                None
+                if (not hold_frame or self._is_player_idle_placeholder())
+                else getattr(self, "player", None)
+            )
+            try:
+                wrapper.begin_transition(player=player, hide_surface=bool(hold_frame))
+            except TypeError:
+                wrapper.begin_transition()
         else:
             wrapper.end_transition()
-            # Yellow trim ring is four native HWNDs — re-pin after layout settles.
-            if getattr(self, "_video_border_active", False) and hasattr(
-                wrapper, "force_geometry_refresh"
-            ):
-                wrapper.force_geometry_refresh()
+            # Yellow trim ring is drawn on the embed — refresh once settled.
+            if getattr(self, "_video_border_active", False):
+                if hasattr(wrapper, "force_geometry_refresh"):
+                    wrapper.force_geometry_refresh()
+                ring = getattr(self, "_mpv_trim_ring_obj", None)
+                if ring is not None and hasattr(ring, "refresh"):
+                    ring.refresh()
+
+    def _sync_mpv_transition_geometry(self) -> None:
+        """Stage settled 16:9 geometry on the hidden native embed during a transition."""
+        wrapper = getattr(self, 'mpv_wrapper', None)
+        if wrapper is not None and hasattr(wrapper, 'sync_transition_geometry'):
+            wrapper.sync_transition_geometry()
 
     def _on_video_stack_page_changed(self, _index: int = 0):
         """Keep native embed parked whenever video_container is not the top page."""
@@ -1508,227 +1524,248 @@ class PlayerMixin(VideoSurfaceInput):
         if getattr(self, 'is_fullscreen', False):
             self.toggle_fullscreen()
 
-        self.is_theater = not getattr(self, 'is_theater', False)
+        ui_visible = bool(getattr(self, "ui", None) is not None and self.ui.isVisible())
+        if ui_visible:
+            self._freeze_mpv_surface(True, hold_frame=True)
+            self._set_shell_paint_frozen(True)
 
-        # Capture the real (expanded) splitter sizes the moment we enter theatre,
-        # while the side/bottom panels are still visible. Hiding them next makes the
-        # splitter report 0 for those panes, so we need this snapshot to restore a
-        # clean layout if the user jumps theatre -> fullscreen -> exit.
-        if self.is_theater:
-            self._save_splitter_sizes(getattr(self.ui, 'main_splitter', None), '_pre_theater_main_sizes')
-            self._save_splitter_sizes(getattr(self, 'main_v_splitter', None), '_pre_theater_v_sizes')
-            self._save_splitter_sizes(getattr(self, 'right_h_splitter', None), '_pre_theater_h_sizes')
+        try:
+            self.is_theater = not getattr(self, 'is_theater', False)
 
-        self._set_left_library_panel_visible(not self.is_theater)
+            # Capture the real (expanded) splitter sizes the moment we enter theatre,
+            # while the side/bottom panels are still visible. Hiding them next makes the
+            # splitter report 0 for those panes, so we need this snapshot to restore a
+            # clean layout if the user jumps theatre -> fullscreen -> exit.
+            if self.is_theater:
+                self._save_splitter_sizes(getattr(self.ui, 'main_splitter', None), '_pre_theater_main_sizes')
+                self._save_splitter_sizes(getattr(self, 'main_v_splitter', None), '_pre_theater_v_sizes')
+                self._save_splitter_sizes(getattr(self, 'right_h_splitter', None), '_pre_theater_h_sizes')
 
-        if hasattr(self.ui, 'main_splitter'):
-            self._set_splitter_handle_visible(self.ui.main_splitter, not self.is_theater)
+            self._set_left_library_panel_visible(not self.is_theater)
 
-        # Exit: honour Screenshots / rendered-preview dock rules (don't force-show
-        # neo+dash then hide them a tick later — that double-laid-out the shell).
-        if self.is_theater:
-            dock_visible = False
-            self._render_dock_visible = False
-        else:
-            dock_visible = True
-            if hasattr(self, "_should_show_render_dock"):
-                try:
-                    dock_visible = bool(self._should_show_render_dock())
-                except Exception:
-                    dock_visible = True
-            self._render_dock_visible = dock_visible
+            if hasattr(self.ui, 'main_splitter'):
+                self._set_splitter_handle_visible(self.ui.main_splitter, not self.is_theater)
 
-        if hasattr(self, 'bottom_v_wrap'):
-            self.bottom_v_wrap.setVisible(dock_visible)
-
-        if hasattr(self.ui, 'settings_tabs'):
-            self.ui.settings_tabs.setVisible(dock_visible)
-        if hasattr(self, 'neo_wrapper'):
-            self.neo_wrapper.setVisible(dock_visible)
-
-        if hasattr(self.ui, 'btn_start'):
-            bottom_wrapper = self.ui.btn_start.parentWidget()
-            if bottom_wrapper and "Splitter" not in type(bottom_wrapper).__name__ and bottom_wrapper.objectName() != "centralwidget":
-                bottom_wrapper.setVisible(dock_visible)
-        if hasattr(self, 'render_dashboard'):
-            self.render_dashboard.setVisible(dock_visible)
-        if hasattr(self, 'render_queue_panel'):
-            self.render_queue_panel.setVisible(not self.is_theater)
-        if hasattr(self, 'right_h_splitter') and self.is_theater:
-            sizes = self.right_h_splitter.sizes()
-            total = sum(sizes) if sum(sizes) > 0 else 1
-            self.right_h_splitter.setSizes([total, 0])
-            if hasattr(self, "_queue_on_left") and self._queue_on_left():
-                main = getattr(getattr(self, "ui", None), "main_splitter", None)
-                if main is not None:
-                    main_sizes = main.sizes()
-                    main_total = sum(main_sizes) if sum(main_sizes) > 0 else int(main.width() or 1)
-                    main.setSizes([0, max(int(main_total), 1)])
-            # Remember original handle geometry so we can restore the exact
-            # same thickness as the left splitter (it is not always equal to
-            # QUEUE_SPLITTER_GUTTER).
-            live_w = int(self.right_h_splitter.handleWidth() or 0)
-            self._pre_theater_right_handle_width = live_w if live_w > 0 else 6
-            handle = self._splitter_handle(self.right_h_splitter, 1)
-            self._pre_theater_right_handle_visible = (
-                handle.isVisible() if handle is not None else True
-            )
-            # Collapse the queue splitter handle itself — otherwise a thick dark
-            # strip remains on the right and breaks symmetry with the left edge.
-            self._hide_right_h_splitter_handle()
-
-        footer = getattr(self, "_footer_mega_pill", None)
-        if footer is not None:
-            footer.setVisible(not self.is_theater)
-
-        if hasattr(self, "apply_desktop_shell_tools_placement"):
-            self.apply_desktop_shell_tools_placement()
-        elif not self.is_theater:
-            if hasattr(self.ui, 'btn_about'): self.ui.btn_about.setVisible(True)
-            if hasattr(self.ui, 'btn_update_check'): self.ui.btn_update_check.setVisible(True)
-            if hasattr(self.ui, 'btn_settings'): self.ui.btn_settings.setVisible(True)
-        else:
-            if hasattr(self.ui, 'btn_about'): self.ui.btn_about.setVisible(False)
-            if hasattr(self.ui, 'btn_update_check'): self.ui.btn_update_check.setVisible(False)
-            if hasattr(self.ui, 'btn_settings'): self.ui.btn_settings.setVisible(False)
-
-        if hasattr(self, 'video_wrapper'):
-            try:
-                from steempeg.ui import ui_theme as ut
-
-                if self.is_theater:
-                    # Black stage, but keep Reunited side outlines when prefs say so
-                    # (otherwise header/footer lines stop at the video — Emily 6 Sep).
-                    self.video_wrapper.setStyleSheet(
-                        ut.player_video_wrapper_stylesheet(background="black")
-                    )
-                else:
-                    self.video_wrapper.setStyleSheet(ut.player_video_wrapper_stylesheet())
-            except Exception:
-                self.video_wrapper.setStyleSheet(
-                    "background-color: black; border: none;"
-                    if self.is_theater
-                    else "background-color: transparent; border: none;"
-                )
-            try:
-                from steempeg.ui.layout_defaults import restore_player_chrome_after_immersive
-
-                restore_player_chrome_after_immersive(self)
-            except Exception:
-                pass
-
-        # Player↔dock gap: 10px only when the bottom dock is actually shown.
-        if hasattr(self, 'top_v_wrap') and self.top_v_wrap.layout():
-            portable_like = False
-            if hasattr(self, "_desktop_render_layout_is_portable_like"):
-                try:
-                    portable_like = bool(self._desktop_render_layout_is_portable_like())
-                except Exception:
-                    portable_like = False
-            if self.is_theater or portable_like:
-                margin_bottom = 0
+            # Exit: honour Screenshots / rendered-preview dock rules (don't force-show
+            # neo+dash then hide them a tick later — that double-laid-out the shell).
+            if self.is_theater:
+                dock_visible = False
+                self._render_dock_visible = False
             else:
-                margin_bottom = 10 if dock_visible else 0
-            self.top_v_wrap.layout().setContentsMargins(0, 0, 0, margin_bottom)
-
-        # Player top inset + queue-edge margin (hover uses ClipCard-side inset).
-        if hasattr(self, "sync_player_wrap_insets"):
-            self.sync_player_wrap_insets(theater=self.is_theater)
-
-        # Restore the queue splitter handle after leaving theatre (we zeroed it on enter).
-        if hasattr(self, 'right_h_splitter') and not self.is_theater:
-            # Restore the original handle width/visibility instead of hardcoding
-            # constants; otherwise theatre toggling can make the right handle
-            # thicker than the left.
-            restored_width = getattr(self, '_pre_theater_right_handle_width', None)
-            try:
-                restored_width = int(restored_width) if restored_width is not None else 6
-            except (TypeError, ValueError):
-                restored_width = 6
-            if restored_width <= 0:
-                restored_width = 6
-            handle = self._splitter_handle(self.right_h_splitter, 1)
-            if handle is not None:
-                try:
-                    handle.setMinimumWidth(0)
-                    handle.setMaximumWidth(16777215)
-                    handle.setStyleSheet("")
-                except RuntimeError:
-                    pass
-            self.right_h_splitter.setHandleWidth(restored_width)
-            restored_visible = getattr(self, '_pre_theater_right_handle_visible', None)
-            if restored_visible is None:
-                restored_visible = True
-            self._set_splitter_handle_visible(self.right_h_splitter, bool(restored_visible))
-            if hasattr(self, "apply_hidden_shell_splitter_handles"):
-                self.apply_hidden_shell_splitter_handles()
-
-            # Theatre forced the queue to 0; that is not a user collapse. Mirror
-            # fullscreen's _exit_immersive_layout restore latch so sync reopens
-            # the pane when it was open before theatre.
-            pre_h = getattr(self, "_pre_theater_h_sizes", None)
-            pre_main = getattr(self, "_pre_theater_main_sizes", None)
-            was_open = False
-            if hasattr(self, "_queue_width_from_saved_sizes"):
-                was_open = self._queue_width_from_saved_sizes(pre_main, pre_h) > 48
-            else:
-                was_open = (
-                    isinstance(pre_h, (list, tuple))
-                    and len(pre_h) >= 2
-                    and int(pre_h[1]) > 48
-                )
-            if was_open:
-                self._queue_user_collapsed = False
-                self._queue_splitter_restore_open = True
-                try:
-                    if (
-                        hasattr(self, "_queue_on_left")
-                        and self._queue_on_left()
-                        and isinstance(pre_main, (list, tuple))
-                        and len(pre_main) >= 2
-                    ):
-                        self.ui.main_splitter.setSizes([int(x) for x in pre_main])
-                    if isinstance(pre_h, (list, tuple)) and len(pre_h) >= 2:
-                        self.right_h_splitter.setSizes([int(x) for x in pre_h])
-                except Exception:
-                    pass
-                if hasattr(self, "_persist_queue_panel_open"):
+                dock_visible = True
+                if hasattr(self, "_should_show_render_dock"):
                     try:
-                        self._persist_queue_panel_open(True)
+                        dock_visible = bool(self._should_show_render_dock())
+                    except Exception:
+                        dock_visible = True
+                self._render_dock_visible = dock_visible
+
+            if hasattr(self, 'bottom_v_wrap'):
+                self.bottom_v_wrap.setVisible(dock_visible)
+
+            if hasattr(self.ui, 'settings_tabs'):
+                self.ui.settings_tabs.setVisible(dock_visible)
+            if hasattr(self, 'neo_wrapper'):
+                self.neo_wrapper.setVisible(dock_visible)
+
+            if hasattr(self.ui, 'btn_start'):
+                bottom_wrapper = self.ui.btn_start.parentWidget()
+                if bottom_wrapper and "Splitter" not in type(bottom_wrapper).__name__ and bottom_wrapper.objectName() != "centralwidget":
+                    bottom_wrapper.setVisible(dock_visible)
+            if hasattr(self, 'render_dashboard'):
+                self.render_dashboard.setVisible(dock_visible)
+            if hasattr(self, 'render_queue_panel'):
+                self.render_queue_panel.setVisible(not self.is_theater)
+            if hasattr(self, 'right_h_splitter') and self.is_theater:
+                sizes = self.right_h_splitter.sizes()
+                total = sum(sizes) if sum(sizes) > 0 else 1
+                self.right_h_splitter.setSizes([total, 0])
+                if hasattr(self, "_queue_on_left") and self._queue_on_left():
+                    main = getattr(getattr(self, "ui", None), "main_splitter", None)
+                    if main is not None:
+                        main_sizes = main.sizes()
+                        main_total = sum(main_sizes) if sum(main_sizes) > 0 else int(main.width() or 1)
+                        main.setSizes([0, max(int(main_total), 1)])
+                # Remember original handle geometry so we can restore the exact
+                # same thickness as the left splitter (it is not always equal to
+                # QUEUE_SPLITTER_GUTTER).
+                live_w = int(self.right_h_splitter.handleWidth() or 0)
+                self._pre_theater_right_handle_width = live_w if live_w > 0 else 6
+                handle = self._splitter_handle(self.right_h_splitter, 1)
+                self._pre_theater_right_handle_visible = (
+                    handle.isVisible() if handle is not None else True
+                )
+                # Collapse the queue splitter handle itself — otherwise a thick dark
+                # strip remains on the right and breaks symmetry with the left edge.
+                self._hide_right_h_splitter_handle()
+
+            footer = getattr(self, "_footer_mega_pill", None)
+            if footer is not None:
+                footer.setVisible(not self.is_theater)
+
+            if hasattr(self, "apply_desktop_shell_tools_placement"):
+                self.apply_desktop_shell_tools_placement()
+            elif not self.is_theater:
+                if hasattr(self.ui, 'btn_about'): self.ui.btn_about.setVisible(True)
+                if hasattr(self.ui, 'btn_update_check'): self.ui.btn_update_check.setVisible(True)
+                if hasattr(self.ui, 'btn_settings'): self.ui.btn_settings.setVisible(True)
+            else:
+                if hasattr(self.ui, 'btn_about'): self.ui.btn_about.setVisible(False)
+                if hasattr(self.ui, 'btn_update_check'): self.ui.btn_update_check.setVisible(False)
+                if hasattr(self.ui, 'btn_settings'): self.ui.btn_settings.setVisible(False)
+
+            if hasattr(self, 'video_wrapper'):
+                try:
+                    from steempeg.ui import ui_theme as ut
+
+                    if self.is_theater:
+                        # Black stage, but keep Reunited side outlines when prefs say so
+                        # (otherwise header/footer lines stop at the video — Emily 6 Sep).
+                        self.video_wrapper.setStyleSheet(
+                            ut.player_video_wrapper_stylesheet(background="black")
+                        )
+                    else:
+                        self.video_wrapper.setStyleSheet(ut.player_video_wrapper_stylesheet())
+                except Exception:
+                    self.video_wrapper.setStyleSheet(
+                        "background-color: black; border: none;"
+                        if self.is_theater
+                        else "background-color: transparent; border: none;"
+                    )
+                try:
+                    from steempeg.ui.layout_defaults import restore_player_chrome_after_immersive
+
+                    restore_player_chrome_after_immersive(self)
+                except Exception:
+                    pass
+
+            # Player↔dock gap: 10px only when the bottom dock is actually shown.
+            if hasattr(self, 'top_v_wrap') and self.top_v_wrap.layout():
+                portable_like = False
+                if hasattr(self, "_desktop_render_layout_is_portable_like"):
+                    try:
+                        portable_like = bool(self._desktop_render_layout_is_portable_like())
+                    except Exception:
+                        portable_like = False
+                if self.is_theater or portable_like:
+                    margin_bottom = 0
+                else:
+                    margin_bottom = 10 if dock_visible else 0
+                self.top_v_wrap.layout().setContentsMargins(0, 0, 0, margin_bottom)
+
+            # Player top inset + queue-edge margin (hover uses ClipCard-side inset).
+            if hasattr(self, "sync_player_wrap_insets"):
+                self.sync_player_wrap_insets(theater=self.is_theater)
+
+            # Restore the queue splitter handle after leaving theatre (we zeroed it on enter).
+            if hasattr(self, 'right_h_splitter') and not self.is_theater:
+                # Restore the original handle width/visibility instead of hardcoding
+                # constants; otherwise theatre toggling can make the right handle
+                # thicker than the left.
+                restored_width = getattr(self, '_pre_theater_right_handle_width', None)
+                try:
+                    restored_width = int(restored_width) if restored_width is not None else 6
+                except (TypeError, ValueError):
+                    restored_width = 6
+                if restored_width <= 0:
+                    restored_width = 6
+                handle = self._splitter_handle(self.right_h_splitter, 1)
+                if handle is not None:
+                    try:
+                        handle.setMinimumWidth(0)
+                        handle.setMaximumWidth(16777215)
+                        handle.setStyleSheet("")
+                    except RuntimeError:
+                        pass
+                self.right_h_splitter.setHandleWidth(restored_width)
+                restored_visible = getattr(self, '_pre_theater_right_handle_visible', None)
+                if restored_visible is None:
+                    restored_visible = True
+                self._set_splitter_handle_visible(self.right_h_splitter, bool(restored_visible))
+                if hasattr(self, "apply_hidden_shell_splitter_handles"):
+                    self.apply_hidden_shell_splitter_handles()
+
+                # Theatre forced the queue to 0; that is not a user collapse. Mirror
+                # fullscreen's _exit_immersive_layout restore latch so sync reopens
+                # the pane when it was open before theatre.
+                pre_h = getattr(self, "_pre_theater_h_sizes", None)
+                pre_main = getattr(self, "_pre_theater_main_sizes", None)
+                was_open = False
+                if hasattr(self, "_queue_width_from_saved_sizes"):
+                    was_open = self._queue_width_from_saved_sizes(pre_main, pre_h) > 48
+                else:
+                    was_open = (
+                        isinstance(pre_h, (list, tuple))
+                        and len(pre_h) >= 2
+                        and int(pre_h[1]) > 48
+                    )
+                if was_open:
+                    self._queue_user_collapsed = False
+                    self._queue_splitter_restore_open = True
+                    try:
+                        if (
+                            hasattr(self, "_queue_on_left")
+                            and self._queue_on_left()
+                            and isinstance(pre_main, (list, tuple))
+                            and len(pre_main) >= 2
+                        ):
+                            self.ui.main_splitter.setSizes([int(x) for x in pre_main])
+                        if isinstance(pre_h, (list, tuple)) and len(pre_h) >= 2:
+                            self.right_h_splitter.setSizes([int(x) for x in pre_h])
                     except Exception:
                         pass
+                    if hasattr(self, "_persist_queue_panel_open"):
+                        try:
+                            self._persist_queue_panel_open(True)
+                        except Exception:
+                            pass
 
-        # Theatre keeps the normal content padding (only true fullscreen goes flush).
-        restore_content_insets(self.ui)
+            # Theatre keeps the normal content padding (only true fullscreen goes flush).
+            restore_content_insets(self.ui)
 
-        # --- THE MAGIC SWAP ---
-        if hasattr(self, 'btn_theater'):
-            if hasattr(self, "_apply_theater_button_icon"):
-                self._apply_theater_button_icon(closed=bool(self.is_theater))
-            elif self.is_theater:
-                icon_path = get_resource_path("theatremodeclosed.png")
-                if not os.path.exists(icon_path): icon_path = get_resource_path("theatremodeclosed.jpg")
+            # --- THE MAGIC SWAP ---
+            if hasattr(self, 'btn_theater'):
+                if hasattr(self, "_apply_theater_button_icon"):
+                    self._apply_theater_button_icon(closed=bool(self.is_theater))
+                elif self.is_theater:
+                    icon_path = get_resource_path("theatremodeclosed.png")
+                    if not os.path.exists(icon_path): icon_path = get_resource_path("theatremodeclosed.jpg")
 
-                if os.path.exists(icon_path):
-                    self.btn_theater.setIcon(QIcon(icon_path))
+                    if os.path.exists(icon_path):
+                        self.btn_theater.setIcon(QIcon(icon_path))
+                    else:
+                        self.btn_theater.setText("❌")
                 else:
-                    self.btn_theater.setText("❌")
-            else:
-                icon_path = get_resource_path("theatremode.png")
-                if os.path.exists(icon_path):
-                    self.btn_theater.setIcon(QIcon(icon_path))
-                else:
-                    self.btn_theater.setText("🎦")
-                if hasattr(self, "_sync_chrome_button_icon_size"):
-                    self._sync_chrome_button_icon_size(self.btn_theater)
+                    icon_path = get_resource_path("theatremode.png")
+                    if os.path.exists(icon_path):
+                        self.btn_theater.setIcon(QIcon(icon_path))
+                    else:
+                        self.btn_theater.setText("🎦")
+                    if hasattr(self, "_sync_chrome_button_icon_size"):
+                        self._sync_chrome_button_icon_size(self.btn_theater)
 
-            self.btn_theater.clearFocus()
-            QApplication.postEvent(self.btn_theater, QEvent(QEvent.Type.Leave))
+                self.btn_theater.clearFocus()
+                QApplication.postEvent(self.btn_theater, QEvent(QEvent.Type.Leave))
 
-        if not self.is_theater and hasattr(self, '_sync_queue_splitter_visibility'):
-            self._sync_queue_splitter_visibility()
-        if hasattr(self, '_sync_library_mode_chrome'):
-            self._sync_library_mode_chrome()
+            if not self.is_theater and hasattr(self, '_sync_queue_splitter_visibility'):
+                self._sync_queue_splitter_visibility()
+            if hasattr(self, '_sync_library_mode_chrome'):
+                self._sync_library_mode_chrome()
+            try:
+                from steempeg.ui.player.controls.adaptive_trim_tools import (
+                    sync_trim_tools_placement,
+                )
+
+                sync_trim_tools_placement(self)
+            except Exception:
+                pass
+        finally:
+            if ui_visible:
+                self._activate_window_layouts()
+                self._sync_mpv_transition_geometry()
+                self._set_shell_paint_frozen(False)
+                self.ui.repaint()
+                self._freeze_mpv_surface(False)
 
     def _save_splitter_sizes(self, splitter, attr_name):
         if splitter is None:
@@ -2029,7 +2066,8 @@ class PlayerMixin(VideoSurfaceInput):
                 soft_full_redraw(self.ui)
         except Exception:
             pass
-        QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        if not getattr(self, '_shell_paint_frozen', False):
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
 
     def _warmup_frameless_caption_under_cover(self) -> None:
         """One-shot under the gray cover: show title bar + enable_frameless.
@@ -2066,24 +2104,19 @@ class PlayerMixin(VideoSurfaceInput):
                 pass
 
     def _finish_fullscreen_enter(self):
-        """Drop the transition cover once the restore animation is done + repainted."""
+        """Finalize fullscreen layout, repaint atomically, and reveal the live video."""
         try:
             if not getattr(self, 'is_fullscreen', False):
+                self.ui._suppress_dwm_ghost_timer = False
                 set_window_transitions(self.ui, True)
                 self._freeze_mpv_surface(False)
                 self._set_shell_paint_frozen(False)
                 return
-            # Re-assert full-monitor geometry: clearing the maximized state queues a
-            # restore to the old (small) normalGeometry which, with transitions disabled,
-            # overrides the setGeometry done in enter_immersive_chrome. Applying it here
-            # (after Qt processed the state change) makes the fullscreen size stick.
-            # Windows: must use physical monitor bounds (same path as enter). Qt
-            # setGeometry(logical screen) can leave a ~10px desktop seam on the
-            # right — reads as a dead splitter / Hover strip.
-            # Linux: also re-assert WindowFullScreen — setGeometry alone is clamped to
-            # the KDE/GNOME work area (panel strip left uncovered).
             if sys.platform == "win32":
                 try:
+                    import ctypes
+                    from ctypes import wintypes
+
                     from steempeg.ui.player.immersive_chrome import (
                         win32_monitor_bounds,
                         win32_set_bounds,
@@ -2091,7 +2124,15 @@ class PlayerMixin(VideoSurfaceInput):
 
                     bounds = win32_monitor_bounds(self.ui)
                     if bounds is not None:
-                        win32_set_bounds(self.ui, *bounds)
+                        wr = wintypes.RECT()
+                        ok = bool(
+                            ctypes.windll.user32.GetWindowRect(
+                                int(self.ui.winId()), ctypes.byref(wr)
+                            )
+                        )
+                        cur = (wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top)
+                        if not ok or cur != tuple(bounds):
+                            win32_set_bounds(self.ui, *bounds)
                     else:
                         self.ui.setGeometry(self._immersive_screen_geometry())
                 except Exception:
@@ -2106,49 +2147,40 @@ class PlayerMixin(VideoSurfaceInput):
                         self.ui.setGeometry(geo)
                 except Exception:
                     pass
-            # Place the embed once, now that the fullscreen geometry is final.
-            self._freeze_mpv_surface(False)
-            self.ui.raise_()
-            self.ui.activateWindow()
-            self.ui.update()
-            force_full_redraw(self.ui)
-            # Flush the paint before lifting the cover so the first visible frame is
-            # the finished fullscreen layout (no transparent edges / animation tail).
-            QApplication.processEvents(
-                QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
-            )
-            # Prime caption suppress while still covered — kills first-exit Aero flash.
-            self._warmup_frameless_caption_under_cover()
-            if hasattr(self, 'player_footer_frame'):
-                self.align_fullscreen_hud()
-                self.player_footer_frame.show()
-                self.player_footer_frame.raise_()
-            # Restore native min/max/restore animations that were disabled for the switch.
-            set_window_transitions(self.ui, True)
-            self._show_immersive_esc_hint()
-        finally:
-            self._freeze_mpv_surface(False)
-            if getattr(self, 'is_fullscreen', False) and hasattr(self, 'player_footer_frame'):
-                self.align_fullscreen_hud()
-                self.player_footer_frame.show()
-                self.player_footer_frame.raise_()
-                try:
-                    from steempeg.ui.player.controls.adaptive_trim_tools import (
-                        schedule_sync_trim_tools_placement,
-                    )
 
-                    schedule_sync_trim_tools_placement(self)
-                except Exception:
-                    pass
-                if self._is_player_idle_placeholder() and hasattr(self, 'fs_timer'):
-                    self.fs_timer.stop()
-            # Thaw last, so the first frame the user sees is the finished layout.
+            self._activate_window_layouts()
+            self._sync_mpv_transition_geometry()
+        finally:
             self._set_shell_paint_frozen(False)
-            self.ui.repaint()
+            if self.ui.isVisible():
+                self.ui.repaint()
+            self._freeze_mpv_surface(False)
+            self.ui._suppress_dwm_ghost_timer = False
+            set_window_transitions(self.ui, True)
             self._hide_immersive_transition_cover()
             if getattr(self, 'is_fullscreen', False):
+                if hasattr(self, 'player_footer_frame'):
+                    self.align_fullscreen_hud()
+                    self.player_footer_frame.show()
+                    self.player_footer_frame.raise_()
+                    try:
+                        from steempeg.ui.player.controls.adaptive_trim_tools import (
+                            schedule_sync_trim_tools_placement,
+                        )
+
+                        schedule_sync_trim_tools_placement(self)
+                    except Exception:
+                        pass
+                if self._is_player_idle_placeholder():
+                    if hasattr(self, 'fs_timer'):
+                        self.fs_timer.stop()
+                elif hasattr(self, 'wake_up_fullscreen_controls'):
+                    self.wake_up_fullscreen_controls()
+                self._show_immersive_esc_hint()
+                self.ui.raise_()
                 self.ui.activateWindow()
                 self.ui.setCursor(Qt.CursorShape.ArrowCursor)
+            _fstrace("ENTER complete (atomic)")
 
     def _activate_window_layouts(self):
         for layout in (
@@ -2274,29 +2306,30 @@ class PlayerMixin(VideoSurfaceInput):
             self.ui.title_bar.sync_window_state()
 
     def _exit_immersive_mode(self):
-        """Restore UI under a solid cover, then title bar — avoids MPV-only flash."""
+        """Restore UI atomically with zero shrink-then-grow or native HWND race."""
         is_t = getattr(self, 'is_theater', False)
         _fstrace("EXIT begin (theatre=%s)", is_t)
-        self._freeze_mpv_surface(True)
 
-        self._show_immersive_transition_cover()
-        self._set_shell_paint_frozen(True)
-        # Same as enter: kill the SW_RESTORE/maximize cross-fade so exit is instant
-        # under the cover (no torn animation / desktop bleed). Restored in finish_exit.
-        set_window_transitions(self.ui, False)
-        # Back to the windowed state *first*. Doing it after the rebuild meant every
-        # panel and the video were laid out at monitor size and then again at the
-        # final size — 9 mpv surface moves per exit, and the visible sequence of the
-        # video container swallowing the footer strip before being pushed back.
-        self._restore_windowed_chrome()
+        # Hide floating overlays FIRST before touching title bar or window chrome.
         self._hide_immersive_esc_hint()
         if hasattr(self, 'fs_timer'):
             self.fs_timer.stop()
         self._set_fullscreen_cursor_hidden(False)
-        self._set_hide_watcher_suppressed(True)
-
         if hasattr(self, 'player_footer_frame'):
             self.player_footer_frame.hide()
+
+        self._freeze_mpv_surface(True, hold_frame=True)
+        self._show_immersive_transition_cover()
+        self._set_shell_paint_frozen(True)
+        self.ui._suppress_dwm_ghost_timer = True
+        ghost_timer = getattr(self.ui, "_dwm_ghost_timer", None)
+        if ghost_timer is not None:
+            ghost_timer.stop()
+        set_window_transitions(self.ui, False)
+        self._set_hide_watcher_suppressed(True)
+
+        # Back to the windowed state FIRST so every panel lays out once at final size.
+        self._restore_windowed_chrome()
 
         self._set_left_library_panel_visible(not is_t)
 
@@ -2341,12 +2374,9 @@ class PlayerMixin(VideoSurfaceInput):
             right_layout.setContentsMargins(self.original_right_margins)
             right_layout.setSpacing(getattr(self, 'original_right_spacing', 8))
 
-        # Restore player inset + queue-edge margin when returning from immersive mode.
         if hasattr(self, "sync_player_wrap_insets"):
             self.sync_player_wrap_insets(theater=is_t)
 
-        # Both theatre and windowed keep the normal content padding; only the
-        # dedicated fullscreen mode collapses it (handled in toggle_fullscreen).
         restore_content_insets(self.ui)
 
         _fstrace("EXIT footer reparent start")
@@ -2370,12 +2400,14 @@ class PlayerMixin(VideoSurfaceInput):
         from steempeg.ui.design_tokens import with_tooltip_style
         from steempeg.ui import ui_theme as ut
 
-        # Same windowed HUD QSS as init (radius 6, themed fill) — not the floating FS HUD.
         footer.setStyleSheet(with_tooltip_style(ut.player_footer_stylesheet()))
         if hasattr(self, "_apply_playback_button_styles"):
             self._apply_playback_button_styles()
         if hasattr(self, "_refresh_player_footer_chrome"):
             self._refresh_player_footer_chrome()
+        # Show footer while the shell is still frozen so top_v_wrap computes its
+        # final height once (no second jump after uncover).
+        footer.show()
 
         _fstrace("EXIT footer reparent done")
         v_container = getattr(self.ui, 'video_container', None)
@@ -2385,8 +2417,6 @@ class PlayerMixin(VideoSurfaceInput):
 
         self._exit_immersive_layout(is_t)
 
-        # Theatre / Portable: keep queue seam collapsed — never re-show the
-        # desktop player|queue handle after fullscreen exit.
         if is_t or getattr(self, "_portable_shell", False):
             if hasattr(self, "_hide_right_h_splitter_handle"):
                 self._hide_right_h_splitter_handle()
@@ -2396,6 +2426,14 @@ class PlayerMixin(VideoSurfaceInput):
                 self._set_splitter_handle_visible(self.main_v_splitter, False)
         else:
             self._restore_right_h_splitter_handle()
+            try:
+                from steempeg.ui.portable_splitter_reveal import (
+                    ensure_right_h_handle_chrome,
+                )
+
+                ensure_right_h_handle_chrome(self)
+            except Exception:
+                pass
 
         if not is_t:
             if hasattr(self, 'bottom_v_wrap'):
@@ -2408,82 +2446,54 @@ class PlayerMixin(VideoSurfaceInput):
                 self.ui.frame_status.show()
             if hasattr(self, 'render_dashboard'):
                 self.render_dashboard.show()
-            # The block above unconditionally re-shows the render dock + restores the
-            # queue splitter. For a rendered-video preview that must stay hidden
-            # (finished exports can't be re-rendered), so re-apply the library-mode
-            # chrome to collapse the dock again after leaving immersive mode.
             if hasattr(self, '_sync_library_mode_chrome'):
                 self._sync_library_mode_chrome()
 
+        if hasattr(self, 'btn_fullscreen'):
+            self.btn_fullscreen.clearFocus()
+            QApplication.postEvent(self.btn_fullscreen, QEvent(QEvent.Type.Leave))
+        if hasattr(self, 'btn_theater'):
+            self.btn_theater.clearFocus()
+            QApplication.postEvent(self.btn_theater, QEvent(QEvent.Type.Leave))
+        self._set_hide_watcher_suppressed(False)
+        try:
+            from steempeg.ui.player.controls.adaptive_trim_tools import (
+                sync_trim_tools_placement,
+            )
+
+            sync_trim_tools_placement(self)
+        except Exception:
+            pass
+
         _fstrace("EXIT panels restored, activating layouts")
         self._activate_window_layouts()
-        QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
-        _fstrace("EXIT layouts activated (already at final window size)")
+        self._sync_mpv_transition_geometry()
 
-        def finish_exit():
-            gen = getattr(self, '_immersive_cover_gen', 0)
-            try:
-                self._activate_window_layouts()
-                footer.show()
-                _fstrace("EXIT footer shown")
-                if right_layout:
-                    right_layout.activate()
-                try:
-                    from steempeg.ui.player.controls.adaptive_trim_tools import (
-                        schedule_sync_trim_tools_placement,
-                    )
-
-                    schedule_sync_trim_tools_placement(self)
-                except Exception:
-                    pass
-                if hasattr(self, 'btn_fullscreen'):
-                    self.btn_fullscreen.clearFocus()
-                    QApplication.postEvent(self.btn_fullscreen, QEvent(QEvent.Type.Leave))
-                if hasattr(self, 'btn_theater'):
-                    self.btn_theater.clearFocus()
-                    QApplication.postEvent(self.btn_theater, QEvent(QEvent.Type.Leave))
-                self._set_hide_watcher_suppressed(False)
-                self.ui.right_panel.updateGeometry()
-                # First EXIT is colder (DWM hasn't seen title_bar+maximize yet this
-                # session unless enter warmup ran). Hold cover longer + double poke.
-                first_exit = not getattr(self, "_fullscreen_exit_settled", False)
-                settle_ms = 320 if first_exit else 140
-                QTimer.singleShot(
-                    settle_ms, lambda g=gen, first=first_exit: self._finish_exit_uncover(g, first)
-                )
-            except Exception:
-                self.ui._suppress_dwm_ghost_timer = False
-                set_window_transitions(self.ui, True)
-                self._freeze_mpv_surface(False)
-                self._set_shell_paint_frozen(False)
-                self._hide_immersive_transition_cover()
-
-        QTimer.singleShot(0, finish_exit)
+        gen = getattr(self, '_immersive_cover_gen', 0)
+        if sys.platform == "win32":
+            self._finish_exit_uncover(gen)
+        else:
+            QTimer.singleShot(80, lambda g=gen: self._finish_exit_uncover(g))
 
     def _finish_exit_uncover(self, gen: int, first_exit: bool = False) -> None:
         if getattr(self, '_immersive_cover_gen', 0) != gen:
             self._freeze_mpv_surface(False)
             self._set_shell_paint_frozen(False)
             return
-        # Layout has settled — place the embed once at its final rect.
-        self._freeze_mpv_surface(False)
         try:
-            self._reassert_frameless_caption()
-            if first_exit:
-                # Second pass after a tick — first maximize after FS still races once.
-                QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
-                self._reassert_frameless_caption()
             if hasattr(self.ui, "title_bar") and self.ui.title_bar.isVisible():
                 self.ui.title_bar.sync_window_state()
                 self.ui.title_bar.update()
+            self._activate_window_layouts()
+            self._sync_mpv_transition_geometry()
         finally:
             self._fullscreen_exit_settled = True
             self.ui._suppress_dwm_ghost_timer = False
             set_window_transitions(self.ui, True)
-            # Thaw last, so the first frame the user sees is the finished layout.
             self._set_shell_paint_frozen(False)
-            # Re-assert player|queue handle after uncover — styles applied while
-            # frozen (or after handleWidth 0) can leave the right seam missing.
+            if self.ui.isVisible():
+                self.ui.repaint()
+            self._freeze_mpv_surface(False)
             if not getattr(self, "is_theater", False) and not getattr(
                 self, "is_fullscreen", False
             ):
@@ -2505,12 +2515,9 @@ class PlayerMixin(VideoSurfaceInput):
                 pass
             wrapper = getattr(self, "mpv_wrapper", None)
             if wrapper is not None and hasattr(wrapper, "force_geometry_refresh"):
-                # Late splitter/title-bar settle can move the wrapper after thaw.
                 QTimer.singleShot(0, wrapper.force_geometry_refresh)
-            self.ui.repaint()
-            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
             self._hide_immersive_transition_cover()
-            _fstrace("EXIT complete (thawed)")
+            _fstrace("EXIT complete (atomic)")
 
     def toggle_fullscreen(self):
         """Immersive player mode: hide chrome inside the current window (no showFullScreen)."""
@@ -2525,12 +2532,8 @@ class PlayerMixin(VideoSurfaceInput):
 
         if self.is_fullscreen:
             _fstrace("ENTER begin")
-            self._freeze_mpv_surface(True)
-            # --- ENTERING IMMERSIVE MODE (stay maximized / current window state) ---
-            # Mask the whole transition with a solid cover: while growing the window
-            # from the work area to the full monitor, Windows briefly paints the native
-            # frame and leaves a stale "ghost" strip at the old bottom. The cover hides
-            # all of that until the surface is rebuilt and repainted.
+            self._freeze_mpv_surface(True, hold_frame=True)
+            # Mask only when user explicitly re-enabled the grey cover in Settings.
             self._show_immersive_transition_cover()
 
             came_from_theater = getattr(self, 'is_theater', False)
@@ -2550,12 +2553,6 @@ class PlayerMixin(VideoSurfaceInput):
             self._set_hide_watcher_suppressed(True)
             self._save_immersive_splitter_sizes()
 
-            # In theatre the side/bottom panes are collapsed to 0, so the snapshot
-            # above is degenerate. Swap in the expanded sizes captured on theatre
-            # entry, otherwise exiting fullscreen lands in a broken "panels visible
-            # but zero-width" layout.
-            # Portable stays single-pane: keep the collapsed theatre snapshot and
-            # never restore desktop dock/handle widths on exit.
             if came_from_theater and not getattr(self, "_portable_shell", False):
                 if hasattr(self, '_pre_theater_main_sizes'):
                     self._immersive_main_splitter_sizes = list(self._pre_theater_main_sizes)
@@ -2563,8 +2560,6 @@ class PlayerMixin(VideoSurfaceInput):
                     self._immersive_v_splitter_sizes = list(self._pre_theater_v_sizes)
                 if hasattr(self, '_pre_theater_h_sizes'):
                     self._immersive_h_splitter_sizes = list(self._pre_theater_h_sizes)
-                # Theatre already zeroed the right handle — copy the pre-theatre
-                # snapshot so FS exit does not restore width 0.
                 pre_w = int(getattr(self, "_pre_theater_right_handle_width", 0) or 0)
                 self._immersive_right_h_handle_width = pre_w if pre_w > 0 else 6
                 self._immersive_right_h_handle_visible = bool(
@@ -2579,13 +2574,14 @@ class PlayerMixin(VideoSurfaceInput):
                     '_immersive_right_h_handle_visible',
                 )
 
-            # Grow to the monitor *before* tearing the layout down, mirroring the
-            # exit: the shell is then laid out once, at the final size. From
-            # maximized this only claims the taskbar band, so the one frame that
-            # is still painted here barely moves. Everything after is frozen.
+            # Freeze paints and disable native transitions BEFORE changing chrome.
+            self._set_shell_paint_frozen(True)
+            self.ui._suppress_dwm_ghost_timer = True
+            ghost_timer = getattr(self.ui, "_dwm_ghost_timer", None)
+            if ghost_timer is not None:
+                ghost_timer.stop()
             set_window_transitions(self.ui, False)
             self._enter_immersive_chrome()
-            self._set_shell_paint_frozen(True)
 
             # Hide ALL old and NEW panels
             self._set_left_library_panel_visible(False)
@@ -2593,8 +2589,8 @@ class PlayerMixin(VideoSurfaceInput):
             if hasattr(self, 'neo_wrapper'): self.neo_wrapper.hide()
             if hasattr(self.ui, 'frame_status'): self.ui.frame_status.hide()
             if hasattr(self, 'player_header_frame'): self.player_header_frame.hide()
-            if hasattr(self, 'render_dashboard'): self.render_dashboard.hide() 
-            
+            if hasattr(self, 'render_dashboard'): self.render_dashboard.hide()
+
             if hasattr(self.ui, 'btn_start'):
                 bw = self.ui.btn_start.parentWidget()
                 if bw and "Splitter" not in type(bw).__name__ and bw.objectName() != "centralwidget": bw.hide()
@@ -2612,15 +2608,13 @@ class PlayerMixin(VideoSurfaceInput):
                 self._set_splitter_handle_visible(self.ui.main_splitter, False)
             if hasattr(self, 'main_v_splitter'):
                 self._set_splitter_handle_visible(self.main_v_splitter, False)
-            
-            if hasattr(self, 'bottom_v_wrap'): 
+
+            if hasattr(self, 'bottom_v_wrap'):
                 self.bottom_v_wrap.hide()
-            
-            # Collapse the 10px margin that the splitter had
+
             if hasattr(self, 'top_v_wrap') and self.top_v_wrap.layout():
                 self.top_v_wrap.layout().setContentsMargins(0, 0, 0, 0)
-                
-            # Set the background to black (removes gray bars at the edges of the video)
+
             if hasattr(self, 'video_wrapper'):
                 from steempeg.ui import ui_theme as ut
 
@@ -2630,16 +2624,14 @@ class PlayerMixin(VideoSurfaceInput):
                     )
                 )
 
-            # Idle fullscreen: keep the native mpv HWND parked so it cannot cover
-            # the "Please select a clip…" placeholder with an empty gray surface.
             if self._is_player_idle_placeholder():
                 self._park_mpv_embed_when_not_showing()
-            
+
             main_layout = self.ui.layout()
             if main_layout:
                 self.original_main_margins = main_layout.contentsMargins()
                 main_layout.setContentsMargins(0, 0, 0, 0)
-                
+
             right_layout = self.ui.right_panel.layout()
             if right_layout:
                 self.original_right_margins = right_layout.contentsMargins()
@@ -2647,28 +2639,22 @@ class PlayerMixin(VideoSurfaceInput):
                 right_layout.setContentsMargins(0, 0, 0, 0)
                 right_layout.setSpacing(0)
 
-            # Drop the 10px gutter that sits before the (now collapsed) queue splitter,
-            # otherwise it leaves an empty strip on the right edge of the fullscreen video.
             if hasattr(self, 'right_content_wrap') and self.right_content_wrap.layout():
                 self.right_content_wrap.layout().setContentsMargins(0, 0, 0, 0)
 
-            # Collapse the custom title-bar content wrapper padding so the video
-            # reaches every edge (otherwise a 9-11px border frames the fullscreen).
             collapse_content_insets(self.ui)
 
             self._enter_immersive_layout()
             if hasattr(self, 'right_h_splitter'):
                 self._hide_right_h_splitter_handle()
-            # Resolve the immersive layout, then place the embed once. Leaving the
-            # placement to the 120 ms finish step left the video sitting at its
-            # windowed rect, framed by the black wrapper, for the first frames.
-            self._activate_window_layouts()
-            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
-            self._freeze_mpv_surface(False)
 
+            # Detach player_footer_frame BEFORE activating layouts so video fills
+            # the whole monitor in a single pass.
+            self.player_footer_frame.hide()
             self.player_footer_frame.setParent(self.ui)
-            self.player_footer_frame.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-            
+            self.player_footer_frame.setWindowFlags(
+                Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+            )
             self.player_footer_frame.setObjectName("HudFrame")
             from steempeg.ui.design_tokens import with_tooltip_style
             self.player_footer_frame.setStyleSheet(with_tooltip_style("""
@@ -2682,16 +2668,15 @@ class PlayerMixin(VideoSurfaceInput):
                     border: none;
                 }
             """))
-            # Shown once, aligned, by _finish_fullscreen_enter. Showing it here too
-            # meant two appearances (here, then again after the geometry re-assert),
-            # which read as the floating panel blinking twice.
             _fstrace("ENTER footer promoted to floating HUD")
 
-            if hasattr(self, 'wake_up_fullscreen_controls'):
-                self.wake_up_fullscreen_controls()
-            # Same gray-cover path for idle and with-clip — no fast un-maximize
-            # animation that corrupts the restore size.
-            QTimer.singleShot(120, self._finish_fullscreen_enter)
+            self._activate_window_layouts()
+            self._sync_mpv_transition_geometry()
+
+            if sys.platform == "win32":
+                self._finish_fullscreen_enter()
+            else:
+                QTimer.singleShot(80, self._finish_fullscreen_enter)
             
         else:
             # Fullscreen enter clears is_theater; portable must land back in theatre.
@@ -2729,14 +2714,14 @@ class PlayerMixin(VideoSurfaceInput):
 
         # Place the glass shard exactly in the center.
         footer.setGeometry(hud_x, hud_y, hud_w, footer_h)
-        footer.show()
-        footer.raise_()
 
-        #Applying the Rounding Mask
+        # Apply the rounding mask BEFORE showing so square corners never flash.
         path = QPainterPath()
         path.addRoundedRect(0.0, 0.0, float(hud_w), float(footer_h), 16.0, 16.0)
         region = QRegion(path.toFillPolygon().toPolygon())
         footer.setMask(region)
+        footer.show()
+        footer.raise_()
     def hide_floating_overlays(self) -> None:
         """Hide Tool/ToolTip chrome that does not follow main-window minimize.
 
