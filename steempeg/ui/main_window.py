@@ -160,7 +160,7 @@ class MainWindow(_WindowBase):
         host = self._app_host
         if host is not None and hasattr(host, "on_main_window_resized"):
             host.on_main_window_resized()
-        if sys.platform == "win32":
+        if sys.platform == "win32" and not getattr(self, "_suppress_dwm_ghost_timer", False):
             self._dwm_ghost_timer.start()
 
     def _clear_dwm_resize_ghost(self) -> None:
