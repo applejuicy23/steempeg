@@ -40,6 +40,7 @@ from steempeg.ui.library.card_sizes import (
 )
 from steempeg.ui.widgets.overflow_marquee import OverflowMarqueeLabel
 from steempeg.ui.widgets.press_feedback import repaint_widget_margin
+from steempeg.ui.widgets.tag_strip_marquee import TagDotsWidget
 
 # ClipCard accent family
 _ACCENT = QColor("#b29ae7")
@@ -191,6 +192,7 @@ class ScreenshotPhoto(QWidget):
         on_activate: Optional[Callable[[], None]] = None,
         on_drag_over: Optional[Callable[[QPoint], None]] = None,
         source: str = "steempeg",
+        tags: tuple[tuple[str, str], ...] | list[tuple[str, str]] = (),
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -201,6 +203,9 @@ class ScreenshotPhoto(QWidget):
         self._title = (title or "").strip()
         self._subtitle = (subtitle or "").strip()
         self._info_tip = (info_tip or "").strip()
+        self._base_info_tip = self._info_tip
+        self._tags: tuple[tuple[str, str], ...] = ()
+        self._tag_dots: TagDotsWidget | None = None
         self._source = self._normalize_source(source)
         self._spec = screenshot_card_size_spec(card_size)
         self._w = int(self._spec.card_w)
@@ -239,6 +244,8 @@ class ScreenshotPhoto(QWidget):
             self.set_thumbnail(thumb_path)
         if game_icon_path:
             self.set_game_icon(game_icon_path)
+        if tags:
+            self.set_tags(tags)
 
     def _load_info_glyph(self) -> None:
         try:
@@ -287,6 +294,42 @@ class ScreenshotPhoto(QWidget):
             btn.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self._info_btn = btn
 
+        dots = TagDotsWidget(parent=self, dot_px=5, gap_px=2, max_dots=3)
+        dots.hide()
+        self._tag_dots = dots
+        self._layout_info_footer_widgets()
+
+    def _layout_info_footer_widgets(self) -> None:
+        if self._spec.footer_mode != "info" or self._title_marquee is None:
+            return
+        pad_h = int(self._spec.pad_h)
+        pad_v = int(self._spec.pad_v)
+        foot_top = self._img_h
+        foot_h = self._footer_h
+        info_w = _INFO_PX if not self._info_pix.isNull() else 0
+        gap = 4 if info_w else 0
+        dots_w = 0
+        dots_gap = 0
+        if self._tag_dots is not None and self._tags:
+            self._tag_dots.set_tags(self._tags)
+            dots_w = self._tag_dots.width()
+            dots_gap = 3 if dots_w > 0 else 0
+            dots_x = self._w - pad_h - info_w - (gap if info_w else 0) - dots_w - 2
+            dots_y = foot_top + max(0, (foot_h - self._tag_dots.height()) // 2)
+            self._tag_dots.move(dots_x, dots_y)
+            self._tag_dots.setVisible(self._info_footer_widgets_visible())
+        elif self._tag_dots is not None:
+            self._tag_dots.hide()
+        title_w = max(
+            24, self._w - pad_h * 2 - info_w - gap - dots_w - dots_gap - 3
+        )
+        self._title_marquee.setGeometry(
+            pad_h + 2,
+            foot_top + pad_v,
+            title_w,
+            max(12, foot_h - pad_v * 2),
+        )
+
     def _info_footer_widgets_visible(self) -> bool:
         """Hide child chrome while press-scale paints (children don't transform)."""
         return abs(float(self._scale) - 1.0) < 0.001 and not self._pressed
@@ -298,6 +341,37 @@ class ScreenshotPhoto(QWidget):
                 continue
             if w.isVisible() != show:
                 w.setVisible(show)
+        if self._tag_dots is not None:
+            want_dots = show and bool(self._tags)
+            if self._tag_dots.isVisible() != want_dots:
+                self._tag_dots.setVisible(want_dots)
+
+    def tags(self) -> tuple[tuple[str, str], ...]:
+        """Assigned ``[(name, hex_color), ...]`` tag badges shown on this card."""
+        return self._tags
+
+    def set_tags(self, tags) -> None:
+        cleaned = tuple(
+            (str(name).strip(), str(color or "#b29ae7").strip())
+            for name, color in (tags or ())
+            if str(name or "").strip()
+        )
+        if cleaned == self._tags:
+            return
+        self._tags = cleaned
+        if cleaned:
+            summary = "Tags: " + ", ".join(name for name, _color in cleaned)
+            tip = f"{self._base_info_tip}\n{summary}".strip() if self._base_info_tip else summary
+        else:
+            tip = self._base_info_tip
+        self._info_tip = tip
+        if self._spec.footer_mode == "info" or cleaned:
+            self.setToolTip(tip)
+        if self._info_btn is not None:
+            self._info_btn.setToolTip(tip)
+        if self._spec.footer_mode == "info":
+            self._layout_info_footer_widgets()
+        self.update()
 
     def set_title(self, title: str) -> None:
         text = (title or "").strip()
@@ -716,7 +790,13 @@ class ScreenshotPhoto(QWidget):
             if not self._info_footer_widgets_visible():
                 info_w = _INFO_PX if not self._info_pix.isNull() else 0
                 gap = 4 if info_w else 0
-                title_width = max(24, text_width - info_w - gap)
+                dots_w = 0
+                dots_gap = 0
+                if self._tags:
+                    shown = min(len(self._tags), 3)
+                    dots_w = shown * 5 + max(0, shown - 1) * 2
+                    dots_gap = 3
+                title_width = max(24, text_width - info_w - gap - dots_w - dots_gap)
                 title_rect = QRect(
                     title_left,
                     title_top,
@@ -730,6 +810,19 @@ class ScreenshotPhoto(QWidget):
                     int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                     fm_title.elidedText(self._title, Qt.TextElideMode.ElideRight, title_width),
                 )
+                if self._tags:
+                    dx = int(foot.right()) - pad_h - info_w - (gap if info_w else 0) - dots_w
+                    dy = float(foot.center().y() - 2.5)
+                    p.save()
+                    p.setPen(Qt.PenStyle.NoPen)
+                    for _tname, tcolor in self._tags[:3]:
+                        qc = QColor(tcolor)
+                        if not qc.isValid():
+                            qc = _ACCENT
+                        p.setBrush(qc)
+                        p.drawEllipse(QRectF(float(dx), dy, 5.0, 5.0))
+                        dx += 7
+                    p.restore()
                 if not self._info_pix.isNull():
                     ix = int(foot.right()) - pad_h - _INFO_PX
                     iy = int(foot.center().y() - _INFO_PX / 2)
@@ -795,13 +888,100 @@ class ScreenshotPhoto(QWidget):
                     meta_text_width,
                     meta_rect.height(),
                 )
+                if self._tags:
+                    max_tag_w = int(meta_text_width * 0.44)
+                    if len(self._tags) == 1 and self._w >= 210:
+                        tname, tcolor = self._tags[0]
+                        qc = QColor(tcolor)
+                        if not qc.isValid():
+                            qc = _ACCENT
+                        tag_font = tok.ui_qfont(
+                            pixel_size=max(9, int(self._spec.meta_font) - 1),
+                            weight=_QF.Weight.DemiBold,
+                        )
+                        tfm = QFontMetrics(tag_font)
+                        dot_sz = 6
+                        lbl_w = min(
+                            max(0, max_tag_w - dot_sz - 4),
+                            tfm.horizontalAdvance(tname),
+                        )
+                        elided_tag = tfm.elidedText(
+                            tname, Qt.TextElideMode.ElideRight, lbl_w
+                        )
+                        total_tag_w = dot_sz + 4 + tfm.horizontalAdvance(elided_tag)
+                        tag_x = meta_draw.right() - total_tag_w + 1
+                        meta_draw.setWidth(max(24, meta_text_width - total_tag_w - 6))
+                        p.save()
+                        p.setPen(Qt.PenStyle.NoPen)
+                        p.setBrush(qc)
+                        p.drawEllipse(
+                            QRectF(
+                                float(tag_x),
+                                meta_rect.top() + (meta_rect.height() - dot_sz) / 2.0,
+                                float(dot_sz),
+                                float(dot_sz),
+                            )
+                        )
+                        p.setFont(tag_font)
+                        p.setPen(qc)
+                        p.drawText(
+                            QRect(
+                                tag_x + dot_sz + 4,
+                                meta_rect.top(),
+                                tfm.horizontalAdvance(elided_tag) + 2,
+                                meta_rect.height(),
+                            ),
+                            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                            elided_tag,
+                        )
+                        p.restore()
+                    else:
+                        dot_sz = 6
+                        dot_gap = 3
+                        shown = min(len(self._tags), 4)
+                        extra = len(self._tags) - shown
+                        extra_txt = f"+{extra}" if extra > 0 else ""
+                        extra_font = tok.ui_qfont(pixel_size=9, weight=_QF.Weight.Bold)
+                        efm = QFontMetrics(extra_font)
+                        dots_w = shown * dot_sz + max(0, shown - 1) * dot_gap
+                        if extra_txt:
+                            dots_w += dot_gap + efm.horizontalAdvance(extra_txt)
+                        if dots_w <= max_tag_w + 12:
+                            tag_x = meta_draw.right() - dots_w + 1
+                            meta_draw.setWidth(max(24, meta_text_width - dots_w - 6))
+                            dy = meta_rect.top() + (meta_rect.height() - dot_sz) / 2.0
+                            p.save()
+                            p.setPen(Qt.PenStyle.NoPen)
+                            for _tname, tcolor in self._tags[:shown]:
+                                qc = QColor(tcolor)
+                                if not qc.isValid():
+                                    qc = _ACCENT
+                                p.setBrush(qc)
+                                p.drawEllipse(
+                                    QRectF(float(tag_x), dy, float(dot_sz), float(dot_sz))
+                                )
+                                tag_x += dot_sz + dot_gap
+                            if extra_txt:
+                                p.setFont(extra_font)
+                                p.setPen(QColor("#b8b8b8"))
+                                p.drawText(
+                                    QRect(
+                                        tag_x,
+                                        meta_rect.top(),
+                                        efm.horizontalAdvance(extra_txt) + 2,
+                                        meta_rect.height(),
+                                    ),
+                                    int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                                    extra_txt,
+                                )
+                            p.restore()
                 p.setFont(meta_font)
                 p.setPen(accent_qcolor(_STEEMPEG_META_FG) if is_steempeg else _META_FG)
                 p.drawText(
                     meta_draw,
                     int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                     fm_meta.elidedText(
-                        self._subtitle, Qt.TextElideMode.ElideRight, meta_text_width
+                        self._subtitle, Qt.TextElideMode.ElideRight, meta_draw.width()
                     ),
                 )
             else:
