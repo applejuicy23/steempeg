@@ -1968,6 +1968,52 @@ def filter_action_button_stylesheet(
     """
 
 
+def tags_add_button_stylesheet(
+    *,
+    font: int,
+    pad_v: int,
+    pad_h: int,
+    min_h: int,
+    radius: int,
+    border: int,
+) -> str:
+    """Create-tag ``+ Add`` button: Steempeg accent when enabled, muted grey when empty."""
+    p = _active
+    if p.name == UI_THEME_DEFAULT:
+        dis_bg, dis_fg, dis_brd = "#383838", "#888888", "#444444"
+    else:
+        c = combo_chrome_colors()
+        dis_bg, dis_fg, dis_brd = c.field_bg, "#7a7a7a", c.field_border
+    return f"""
+        QPushButton {{
+            background-color: #4a3d66;
+            color: #f0ecff;
+            border: {border}px solid #8e7cc3;
+            border-radius: {radius}px;
+            font-family: {tok.FONT_APP};
+            font-weight: bold;
+            font-size: {font}px;
+            padding: {pad_v}px {pad_h}px;
+            min-height: {min_h}px;
+        }}
+        QPushButton:hover {{
+            background-color: #5a4d76;
+            color: #ffffff;
+            border: {border}px solid #b29ae7;
+        }}
+        QPushButton:pressed {{
+            background-color: #3a324a;
+            color: #ffffff;
+            border: {border}px solid #b29ae7;
+        }}
+        QPushButton:disabled {{
+            background-color: {dis_bg};
+            color: {dis_fg};
+            border: {border}px solid {dis_brd};
+        }}
+    """
+
+
 def filter_date_time_input_stylesheet(
     *,
     font: int,
