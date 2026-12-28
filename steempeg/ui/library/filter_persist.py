@@ -82,7 +82,9 @@ def encode_clips_filters(saved: dict | None) -> dict | None:
     types = _str_list(saved.get("types"))
     health = _str_list(saved.get("health"))
     folders = _str_list(saved.get("folders"))
-    if not games and not types and not health and not folders:
+    has_tags_key = "tags" in saved and saved.get("tags") is not None
+    tags = _str_list(saved.get("tags")) if has_tags_key else None
+    if not games and not types and not health and not folders and not tags:
         # Active-but-empty is treated as “show nothing” in-session; do not
         # resurrect that trap across launches.
         return None
@@ -93,6 +95,8 @@ def encode_clips_filters(saved: dict | None) -> dict | None:
         "health": health,
         "folders": folders,
     }
+    if has_tags_key:
+        payload["tags"] = tags
     for key, encoder in (
         ("min_date", _qdate_to_str),
         ("max_date", _qdate_to_str),
@@ -115,7 +119,9 @@ def decode_clips_filters(data: Any) -> dict | None:
     types = _str_list(data.get("types"))
     health = _str_list(data.get("health"))
     folders = _str_list(data.get("folders"))
-    if not games and not types and not health and not folders:
+    has_tags_key = "tags" in data and data.get("tags") is not None
+    tags = _str_list(data.get("tags")) if has_tags_key else None
+    if not games and not types and not health and not folders and not tags:
         return None
     saved: dict[str, Any] = {
         "active": True,
@@ -124,6 +130,8 @@ def decode_clips_filters(data: Any) -> dict | None:
         "health": health,
         "folders": folders,
     }
+    if has_tags_key:
+        saved["tags"] = tags
     for key, parser, fallback in (
         ("min_date", _parse_qdate, QDate.currentDate()),
         ("max_date", _parse_qdate, QDate.currentDate()),
@@ -152,14 +160,19 @@ def decode_name_set(value: Any) -> set[str] | None:
 
 
 def encode_rendered_filters(
-    games: set[str] | None, types: set[str] | None
+    games: set[str] | None,
+    types: set[str] | None,
+    tags: set[str] | None = None,
 ) -> dict | None:
-    if games is None and types is None:
+    if games is None and types is None and tags is None:
         return None
-    return {
+    payload: dict[str, Any] = {
         "games": encode_name_set(games),
         "types": encode_name_set(types),
     }
+    if tags is not None:
+        payload["tags"] = encode_name_set(tags)
+    return payload
 
 
 def decode_rendered_filters(data: Any) -> tuple[set[str] | None, set[str] | None]:
@@ -168,15 +181,26 @@ def decode_rendered_filters(data: Any) -> tuple[set[str] | None, set[str] | None
     return decode_name_set(data.get("games")), decode_name_set(data.get("types"))
 
 
-def encode_screenshots_filters(
-    games: set[str] | None, folders: set[str] | None = None
-) -> dict | None:
-    if games is None and folders is None:
+def decode_rendered_tag_filter(data: Any) -> set[str] | None:
+    if not isinstance(data, dict):
         return None
-    return {
+    return decode_name_set(data.get("tags"))
+
+
+def encode_screenshots_filters(
+    games: set[str] | None,
+    folders: set[str] | None = None,
+    tags: set[str] | None = None,
+) -> dict | None:
+    if games is None and folders is None and tags is None:
+        return None
+    payload: dict[str, Any] = {
         "games": encode_name_set(games),
         "folders": encode_name_set(folders),
     }
+    if tags is not None:
+        payload["tags"] = encode_name_set(tags)
+    return payload
 
 
 def decode_screenshots_filters(
@@ -185,3 +209,9 @@ def decode_screenshots_filters(
     if not isinstance(data, dict):
         return None, None
     return decode_name_set(data.get("games")), decode_name_set(data.get("folders"))
+
+
+def decode_screenshots_tag_filter(data: Any) -> set[str] | None:
+    if not isinstance(data, dict):
+        return None
+    return decode_name_set(data.get("tags"))
