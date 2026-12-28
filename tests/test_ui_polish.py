@@ -2443,6 +2443,59 @@ class UiPolishTests(unittest.TestCase):
         finally:
             host.ui.close()
 
+    def test_about_dev_profile_opens_github_profile(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QDialog, QWidget
+
+        from steempeg.ui.lifecycle import LifecycleMixin
+
+        class _AboutHost(LifecycleMixin):
+            def __init__(self) -> None:
+                self.ui = QWidget()
+                self.ui.resize(1600, 960)
+
+            def load_user_settings(self) -> dict:
+                return {"steempeg_pro": True}
+
+            def show_report_dialog(self) -> None:
+                pass
+
+            def show_kofi_dialog(self) -> None:
+                pass
+
+        host = _AboutHost()
+        found_profile: list[QWidget] = []
+
+        def _fake_exec(dlg: QDialog) -> int:
+            prof = dlg.findChild(QWidget, "AboutDevProfile")
+            if prof is not None:
+                found_profile.append(prof)
+                pt = QPointF(prof.width() / 2.0, prof.height() / 2.0)
+                ev = QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    pt,
+                    pt,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                prof.mouseReleaseEvent(ev)
+            return 0
+
+        try:
+            with (
+                patch("webbrowser.open") as mock_open,
+                patch.object(QDialog, "exec", _fake_exec),
+            ):
+                host.show_about_dialog()
+            self.assertEqual(len(found_profile), 1)
+            mock_open.assert_called_once_with("https://github.com/applejuicy23")
+        finally:
+            host.ui.close()
+
     def test_filter_pill_repaints_margin_on_popup_hide_and_leave(self) -> None:
         from unittest.mock import patch
 
