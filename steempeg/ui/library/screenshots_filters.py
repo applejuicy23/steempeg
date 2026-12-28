@@ -12,8 +12,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from steempeg.core.library_tags import UNTAGGED_FILTER_KEY
 from steempeg.ui.library.filter_pill_paint import PillPaintDragMixin
 from steempeg.ui.widgets import FlowLayout
+from steempeg.ui.widgets.tags_pill_button import build_tag_dot_icon
 
 _FOLDER_KEYS = ("steam", "steempeg")
 _FOLDER_LABELS = {"steam": "Steam", "steempeg": "Steempeg"}
@@ -31,6 +33,7 @@ class ScreenshotsFilterMenu(PillPaintDragMixin, QWidget):
         self.app = None
         self._game_buttons: dict[str, QPushButton] = {}
         self._folder_buttons: dict[str, QPushButton] = {}
+        self._tag_buttons: dict[str, QPushButton] = {}
 
         self.container = QFrame(self)
         self.container.setObjectName("MainFilterContainer")
@@ -98,12 +101,26 @@ class ScreenshotsFilterMenu(PillPaintDragMixin, QWidget):
             create_category_capsule("🎮 Games:", self.games_container), 0
         )
 
+        self.tags_container = QWidget()
+        self.tags_container.setStyleSheet("background: transparent;")
+        self.tags_container.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
+        self.tags_layout = FlowLayout()
+        self.tags_container.setLayout(self.tags_layout)
+        self._tags_capsule = create_category_capsule("🏷️ Tags:", self.tags_container)
+        self._tags_capsule.hide()
+        layout.addWidget(self._tags_capsule, 0)
+
         self._init_pill_paint_drag()
         self._register_pill_paint_zone(
             self.folders_container, self.folders_layout, self._update_apply_label
         )
         self._register_pill_paint_zone(
             self.games_container, self.games_layout, self._update_apply_label
+        )
+        self._register_pill_paint_zone(
+            self.tags_container, self.tags_layout, self._update_apply_label
         )
 
         for key in _FOLDER_KEYS:
@@ -224,6 +241,7 @@ class ScreenshotsFilterMenu(PillPaintDragMixin, QWidget):
             if btn.isCheckable() or btn.parent() in (
                 getattr(self, "games_container", None),
                 getattr(self, "folders_container", None),
+                getattr(self, "tags_container", None),
             ):
                 btn.setStyleSheet(self._PILL_BTN_STYLE)
 
@@ -280,7 +298,10 @@ class ScreenshotsFilterMenu(PillPaintDragMixin, QWidget):
         for container, flow in (
             (self.folders_container, self.folders_layout),
             (self.games_container, self.games_layout),
+            (self.tags_container, self.tags_layout),
         ):
+            if container is self.tags_container and self._tags_capsule.isHidden():
+                continue
             h = max(1, int(flow.heightForWidth(width)))
             container.setFixedHeight(h)
         self.adjustSize()
@@ -423,6 +444,45 @@ class ScreenshotsFilterMenu(PillPaintDragMixin, QWidget):
             self.games_layout.addWidget(btn)
             self._game_buttons[name] = btn
 
+        self._drop_pill_layout_buttons(self.tags_layout)
+        while self.tags_layout.count():
+            item = self.tags_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self._tag_buttons.clear()
+
+        store = getattr(app_window, "tag_store", None)
+        tags = store.list_tags() if store is not None else []
+        if tags:
+            saved_tags = getattr(app_window, "_screenshots_filter_tags", None)
+            for tag in tags:
+                btn = QPushButton(build_tag_dot_icon(tag.color, 12), f" {tag.name}")
+                btn.setIconSize(QSize(12, 12))
+                btn.setCheckable(True)
+                btn.setChecked(True if saved_tags is None else tag.id in saved_tags)
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.setStyleSheet(self._PILL_BTN_STYLE)
+                btn.setProperty("tag_id", tag.id)
+                btn.clicked.connect(self._update_apply_label)
+                self._wire_pill_paint_button(btn)
+                self.tags_layout.addWidget(btn)
+                self._tag_buttons[tag.id] = btn
+            untagged_btn = QPushButton("Untagged")
+            untagged_btn.setCheckable(True)
+            untagged_btn.setChecked(
+                True if saved_tags is None else UNTAGGED_FILTER_KEY in saved_tags
+            )
+            untagged_btn.setCursor(Qt.PointingHandCursor)
+            untagged_btn.setStyleSheet(self._PILL_BTN_STYLE)
+            untagged_btn.setProperty("tag_id", UNTAGGED_FILTER_KEY)
+            untagged_btn.clicked.connect(self._update_apply_label)
+            self._wire_pill_paint_button(untagged_btn)
+            self.tags_layout.addWidget(untagged_btn)
+            self._tag_buttons[UNTAGGED_FILTER_KEY] = untagged_btn
+            self._tags_capsule.show()
+        else:
+            self._tags_capsule.hide()
+
         self._update_apply_label()
         self._tighten_flow_sections()
 
@@ -442,15 +502,30 @@ class ScreenshotsFilterMenu(PillPaintDragMixin, QWidget):
             return None
         return selected
 
+    def _selected_tags(self) -> set[str] | None:
+        if not self._tag_buttons:
+            return None
+        selected = {tid for tid, b in self._tag_buttons.items() if b.isChecked()}
+        if len(selected) == len(self._tag_buttons):
+            return None
+        return selected
+
     def _live_match_count(self) -> int:
         if not self.app:
             return 0
         games = self._selected_games()
         folders = self._selected_folders()
+        tags = self._selected_tags()
+        tag_store = getattr(self.app, "tag_store", None)
         counter = getattr(self.app, "_count_screenshots_matching_filters", None)
         if callable(counter):
             try:
-                return int(counter(games, folders))
+                return int(counter(games, folders, tags))
+            except TypeError:
+                try:
+                    return int(counter(games, folders))
+                except Exception:
+                    pass
             except Exception:
                 pass
         grid = getattr(self.app, "grid_screenshots", None)
@@ -474,6 +549,10 @@ class ScreenshotsFilterMenu(PillPaintDragMixin, QWidget):
                 source = "steempeg"
             if folders is not None and source not in folders:
                 continue
+            if tags is not None and tag_store is not None:
+                fpath = str(item.data(Qt.ItemDataRole.UserRole) or "")
+                if not tag_store.item_matches_tag_filter("screenshots", fpath, tags):
+                    continue
             count += 1
         return count
 
@@ -485,12 +564,15 @@ class ScreenshotsFilterMenu(PillPaintDragMixin, QWidget):
             btn.setChecked(True)
         for btn in self._game_buttons.values():
             btn.setChecked(True)
+        for btn in self._tag_buttons.values():
+            btn.setChecked(True)
         self._update_apply_label()
         if not self.app:
             return
         # Match Clips Clear: apply immediately and wipe persisted filter memory.
         self.app._screenshots_filter_games = None
         self.app._screenshots_filter_folders = None
+        self.app._screenshots_filter_tags = None
         self.app._apply_screenshots_filters()
         if hasattr(self.app, "_persist_library_filter_memory"):
             self.app._persist_library_filter_memory()
@@ -503,6 +585,7 @@ class ScreenshotsFilterMenu(PillPaintDragMixin, QWidget):
             return
         self.app._screenshots_filter_games = self._selected_games()
         self.app._screenshots_filter_folders = self._selected_folders()
+        self.app._screenshots_filter_tags = self._selected_tags()
         self.app._apply_screenshots_filters()
         if hasattr(self.app, "_persist_library_filter_memory"):
             self.app._persist_library_filter_memory()
