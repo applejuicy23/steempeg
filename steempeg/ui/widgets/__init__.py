@@ -7,6 +7,7 @@ from steempeg.ui.widgets.flow_layout import FlowLayout
 from steempeg.ui.widgets.overflow_marquee import OverflowMarqueeLabel
 from steempeg.ui.widgets.smart_slider_filter import SmartSliderFilter
 from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
+from steempeg.ui.widgets.tags_pill_button import TagsPillButton
 from steempeg.ui.widgets.view_mode_toggle import (
     ViewModeChrome,
     format_library_count,
@@ -24,6 +25,7 @@ __all__ = [
     "OverflowMarqueeLabel",
     "SmartSliderFilter",
     "SteempegCheckBox",
+    "TagsPillButton",
     "ViewModeChrome",
     "format_library_count",
     "format_view_count",
