@@ -79,7 +79,12 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 from PySide6.QtWidgets import QHeaderView, QAbstractItemView
 from PySide6.QtGui import QIcon
 
-from steempeg.ui.widgets import AnimatedRenderBar, ElidedLabel, FilterPillButton
+from steempeg.ui.widgets import (
+    AnimatedRenderBar,
+    ElidedLabel,
+    FilterPillButton,
+    TagsPillButton,
+)
 
 def get_resource_path(relative_path):
     return paths.get_resource_path(relative_path)
@@ -650,6 +655,10 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         self.logs_dir = os.path.join(get_save_directory(), "logs")
         self.screenshots_dir = os.path.join(get_save_directory(), "Screenshots")
 
+        from steempeg.core.library_tags import LibraryTagStore
+
+        self.tag_store = LibraryTagStore(os.path.join(self.cache_dir, "library_tags.json"))
+
         if not os.path.exists(self.screenshots_dir):
             os.makedirs(self.screenshots_dir)
 
@@ -1082,13 +1091,16 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             self.toggle_style_inactive = self.view_mode_chrome.toggle_style_inactive
             self.view_mode_chrome.add_to_layout(top_pill_layout)
 
-            # BREATHABLE FILTER PAD
+            # BREATHABLE FILTER PAD + TAGS CHIP
+            self.btn_tags_pill = TagsPillButton()
+            self.btn_tags_pill.clicked.connect(self.show_tags_menu)
             self.btn_filter_pill = FilterPillButton()
             
             # Creating the menu and setting up the click handler!
             self.filter_menu = FilterMenu(self.ui)
             self.btn_filter_pill.clicked.connect(self.show_filter_menu)
             
+            top_pill_layout.addWidget(self.btn_tags_pill)
             top_pill_layout.addWidget(self.btn_filter_pill)
 
             top_bar_layout.addWidget(mega_top_pill)
@@ -1275,7 +1287,15 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             group_layout.addSpacing(14)
             self._sort_label_spacing_idx = group_layout.count() - 1
             group_layout.addWidget(self.combo_sort)
-            group_layout.addSpacing(2)
+            tags_btn = getattr(self, "btn_tags_pill", None)
+            if tags_btn is not None:
+                if layout.indexOf(tags_btn) >= 0:
+                    layout.takeAt(layout.indexOf(tags_btn))
+                group_layout.addSpacing(4)
+                group_layout.addWidget(tags_btn)
+                group_layout.addSpacing(4)
+            else:
+                group_layout.addSpacing(2)
             group_layout.addWidget(filter_btn)
 
             # 4.4. Push the sorting/filter group to the right with a single stretch.
@@ -4443,11 +4463,20 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
         self._apply_library_add_button_theme(dense)
 
+        tags_btn = getattr(self, "btn_tags_pill", None)
+        if tags_btn is not None and hasattr(tags_btn, "apply_density"):
+            tags_btn.apply_density(dense)
+
         filt = getattr(self, "btn_filter_pill", None)
         if filt is not None and hasattr(filt, "apply_density"):
             filt.apply_density(dense)
 
-        for menu_attr in ("filter_menu", "rendered_filter_menu", "screenshots_filter_menu"):
+        for menu_attr in (
+            "filter_menu",
+            "rendered_filter_menu",
+            "screenshots_filter_menu",
+            "tags_menu",
+        ):
             menu = getattr(self, menu_attr, None)
             if menu is not None and hasattr(menu, "apply_density"):
                 try:
@@ -6399,6 +6428,10 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 else:
                     self.btn_view_grid.setStyleSheet(self.toggle_style_active)
                     self.btn_view_list.setStyleSheet(self.toggle_style_inactive)
+
+        tags_btn = getattr(self, "btn_tags_pill", None)
+        if tags_btn is not None and hasattr(tags_btn, "apply_density"):
+            tags_btn.apply_density(dense)
 
         filt = getattr(self, "btn_filter_pill", None)
         if filt is not None and hasattr(filt, "apply_density"):
