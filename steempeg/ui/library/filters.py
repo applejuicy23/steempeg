@@ -27,10 +27,12 @@ from PySide6.QtWidgets import (
 from steempeg.infra.locale_time import parse_clip_datetime_text, qt_time_display_format
 from steempeg.core.clip_identity import expand_library_root_aliases
 from steempeg.core.dash.health import ClipHealth
+from steempeg.core.library_tags import UNTAGGED_FILTER_KEY
 from steempeg.core.steam_paths import steam_id_from_clips_folder
 from steempeg.ui.icon_assets import health_icon
 from steempeg.ui.library.filter_pill_paint import PillPaintDragMixin
 from steempeg.ui.widgets import FlowLayout
+from steempeg.ui.widgets.tags_pill_button import build_tag_dot_icon
 
 _CLIP_HEALTH_ROLE = Qt.UserRole + 2
 _CLIP_CURED_ROLE = Qt.UserRole + 4
@@ -104,9 +106,16 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         pills = tuple(
             tuple((layout.itemAt(i).widget().property("raw_name"),
                    layout.itemAt(i).widget().property("health_level"),
+                   layout.itemAt(i).widget().property("tag_id"),
                    layout.itemAt(i).widget().isChecked())
                   for i in range(layout.count()) if layout.itemAt(i).widget() is not None)
-            for layout in (self.games_layout, self.types_layout, self.folders_layout, self.health_layout)
+            for layout in (
+                self.games_layout,
+                self.types_layout,
+                self.folders_layout,
+                self.health_layout,
+                self.tags_layout,
+            )
         )
         return pills, tuple(w.dateTime().toString(Qt.ISODate) for w in (
             self.input_min_date, self.input_max_date, self.input_min_time,
@@ -309,6 +318,14 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         self._folders_capsule = create_category_capsule("📁 Folders:", self.folders_container)
         self._folder_checked_memory = {}
 
+        # --- TAGS (user-defined labels — hidden when no tags exist) ---
+        self.tags_container = QWidget()
+        self.tags_layout = FlowLayout()
+        self.tags_container.setLayout(self.tags_layout)
+        self.tags_container.setMouseTracking(True)
+        self._tags_capsule = create_category_capsule("🏷️ Tags:", self.tags_container)
+        self._tags_capsule.hide()
+
         self._register_pill_paint_zone(
             self.games_container, self.games_layout, self._on_games_paint_changed
         )
@@ -320,6 +337,9 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         )
         self._register_pill_paint_zone(
             self.folders_container, self.folders_layout, self._on_folders_paint_changed
+        )
+        self._register_pill_paint_zone(
+            self.tags_container, self.tags_layout, self.update_live_count
         )
 
         # --- 3. SMART INPUTS STYLE (Clean, small pills + Rounded Spinners) ---
@@ -660,6 +680,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         type_c = self._type_capsule
         health = self._health_capsule
         folders = self._folders_capsule
+        tags = self._tags_capsule
         date = self._date_capsule
         time_c = self._time_capsule
         dur = self._dur_capsule
@@ -675,6 +696,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
             self._col_mid_lay.addWidget(type_c)
             self._col_mid_lay.addWidget(health)
             self._col_mid_lay.addWidget(folders)
+            self._col_mid_lay.addWidget(tags)
             self._col_right_lay.addWidget(date)
             self._col_right_lay.addWidget(time_c)
             self._col_right_lay.addWidget(dur)
@@ -682,7 +704,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
             self._cols_page.show()
         else:
             self._clear_fixed_col_heights()
-            for w in (games, type_c, health, folders, date, time_c, dur):
+            for w in (games, type_c, health, folders, tags, date, time_c, dur):
                 self._stack_lay.addWidget(w)
             self._cols_page.hide()
             self._stack_page.show()
@@ -690,6 +712,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         # itself is hidden so size hints include them before the first paint.
         for widget in (games, type_c, health, folders, date, time_c, dur):
             widget.show()
+        tags.setVisible(self.tags_layout.count() > 0)
 
     def _clear_fixed_col_heights(self) -> None:
         for w in (
@@ -1049,6 +1072,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
                 getattr(self, "types_container", None),
                 getattr(self, "health_container", None),
                 getattr(self, "folders_container", None),
+                getattr(self, "tags_container", None),
             ):
                 btn.setStyleSheet(self._PILL_BTN_STYLE)
 
@@ -1878,6 +1902,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         self._sync_cured_health_pill()
 
         self._rebuild_folder_buttons(self._roots_present_in_table(), saved_state)
+        self._rebuild_tag_buttons(saved_state)
 
         self.input_min_date.dateChanged.connect(self.update_live_count)
         self.input_max_date.dateChanged.connect(self.update_live_count)
@@ -1917,6 +1942,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
 
         self._folder_checked_memory = {r: True for r in self._roots_present_in_table()}
         self._rebuild_folder_buttons(self._roots_present_in_table())
+        self._rebuild_tag_buttons(None)
 
         min_dt = full_stats['min_dt'] or QDateTime.currentDateTime().addMonths(-1)
         max_dt = full_stats['max_dt'] or QDateTime.currentDateTime()
@@ -1968,6 +1994,79 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         if hasattr(self.app, "sync_filter_pill_badge"):
             self.app.sync_filter_pill_badge()
 
+    def _rebuild_tag_buttons(self, saved_state=None):
+        """Populate colored tag chips + Untagged when the user has created tags."""
+        self._drop_pill_layout_buttons(self.tags_layout)
+        while self.tags_layout.count():
+            item = self.tags_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        store = getattr(self.app, "tag_store", None) if hasattr(self, "app") else None
+        tags = store.list_tags() if store is not None else []
+        if not tags:
+            self._tags_capsule.hide()
+            return
+
+        match_none = bool(saved_state and saved_state.get("match_none"))
+        has_saved_tags = bool(
+            saved_state and saved_state.get("active") and "tags" in saved_state
+        )
+        saved_tags = set(saved_state.get("tags") or []) if has_saved_tags else None
+
+        for tag in tags:
+            btn = QPushButton(build_tag_dot_icon(tag.color, 12), f" {tag.name}")
+            btn.setIconSize(QSize(12, 12))
+            btn.setCheckable(True)
+            if match_none:
+                btn.setChecked(False)
+            elif saved_tags is not None:
+                btn.setChecked(tag.id in saved_tags)
+            else:
+                btn.setChecked(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setStyleSheet(self._PILL_BTN_STYLE)
+            btn.setProperty("tag_id", tag.id)
+            btn.clicked.connect(self.update_live_count)
+            self._wire_pill_paint_button(btn)
+            self.tags_layout.addWidget(btn)
+
+        untagged_btn = QPushButton("Untagged")
+        untagged_btn.setCheckable(True)
+        if match_none:
+            untagged_btn.setChecked(False)
+        elif saved_tags is not None:
+            untagged_btn.setChecked(UNTAGGED_FILTER_KEY in saved_tags)
+        else:
+            untagged_btn.setChecked(True)
+        untagged_btn.setCursor(Qt.PointingHandCursor)
+        untagged_btn.setStyleSheet(self._PILL_BTN_STYLE)
+        untagged_btn.setProperty("tag_id", UNTAGGED_FILTER_KEY)
+        untagged_btn.clicked.connect(self.update_live_count)
+        self._wire_pill_paint_button(untagged_btn)
+        self.tags_layout.addWidget(untagged_btn)
+        self._tags_capsule.show()
+
+    def _get_checked_tag_ids(self) -> list[str]:
+        checked: list[str] = []
+        for i in range(self.tags_layout.count()):
+            w = self.tags_layout.itemAt(i).widget()
+            if w is not None and w.isChecked():
+                tid = w.property("tag_id")
+                if tid:
+                    checked.append(str(tid))
+        return checked
+
+    def _tag_filter_subset(self) -> set[str] | None:
+        """Selected tag IDs when narrowed, or ``None`` when hidden or all checked."""
+        total = self.tags_layout.count()
+        if total <= 0:
+            return None
+        checked = set(self._get_checked_tag_ids())
+        if len(checked) >= total:
+            return None
+        return checked
+
     def _resolved_duration_bounds(self):
         """Return min/max duration seconds, recovering from stale 0:00–0:00."""
         min_dur = self._qtime_to_sec(self.input_min_dur.time())
@@ -1989,6 +2088,8 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         sel_types = self._get_checked_names(self.types_layout)
         sel_health = self._get_checked_health_levels()
         sel_folders = self._get_checked_names(self.folders_layout)
+        sel_tag_ids = self._tag_filter_subset()
+        tag_store = getattr(self.app, "tag_store", None)
         roots = self._configured_library_roots()
         sel_folder_keys = {
             os.path.normcase(os.path.normpath(p)) for p in sel_folders if p
@@ -2010,6 +2111,9 @@ class FilterMenu(PillPaintDragMixin, QWidget):
             self.btn_apply.setText("Apply Filters (0)")
             return
         if self.folders_layout.count() > 0 and not sel_folder_keys:
+            self.btn_apply.setText("Apply Filters (0)")
+            return
+        if sel_tag_ids is not None and not sel_tag_ids:
             self.btn_apply.setText("Apply Filters (0)")
             return
 
@@ -2038,6 +2142,10 @@ class FilterMenu(PillPaintDragMixin, QWidget):
                 clip_path = r_g.data(Qt.UserRole) or ""
                 root = _library_root_for_clip(clip_path, roots)
                 if root is None or os.path.normcase(root) not in sel_folder_keys:
+                    show = False
+            if show and sel_tag_ids is not None and tag_store is not None and r_g:
+                clip_path = r_g.data(Qt.UserRole) or ""
+                if not tag_store.item_matches_tag_filter("clips", clip_path, sel_tag_ids):
                     show = False
 
             if show and r_d:
@@ -2220,6 +2328,8 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         selected_types = self._get_checked_names(self.types_layout)
         selected_health = self._get_checked_health_levels()
         selected_folders = self._get_checked_names(self.folders_layout)
+        selected_tag_ids = self._tag_filter_subset()
+        tag_store = getattr(self.app, "tag_store", None)
         roots = self._configured_library_roots()
         folder_pills = self.folders_layout.count() > 0
         type_pills = self.types_layout.count() > 0
@@ -2231,6 +2341,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
             or (type_pills and not selected_types)
             or (not selected_health)
             or (folder_pills and not selected_folders)
+            or (selected_tag_ids is not None and not selected_tag_ids)
         )
         filter_active = (not empty_selection) and bool(
             selected_games
@@ -2270,6 +2381,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         if (
             filter_active
             and not empty_selection
+            and selected_tag_ids is None
             and self._selection_is_identity_filter(
                 selected_games,
                 selected_types,
@@ -2301,11 +2413,15 @@ class FilterMenu(PillPaintDragMixin, QWidget):
             saved['types'] = []
             saved['health'] = []
             saved['folders'] = []
+            if self.tags_layout.count() > 0:
+                saved['tags'] = []
         elif filter_active:
             saved['games'] = selected_games
             saved['types'] = selected_types
             saved['health'] = selected_health
             saved['folders'] = selected_folders
+            if selected_tag_ids is not None:
+                saved['tags'] = sorted(selected_tag_ids)
         else:
             # Identity / cleared — drop remembered filter so the badge stays off.
             saved = None
@@ -2353,6 +2469,12 @@ class FilterMenu(PillPaintDragMixin, QWidget):
                         os.path.normcase(os.path.normpath(p)) for p in selected_folders if p
                     }
                     if root is None or os.path.normcase(os.path.normpath(root)) not in folder_keys:
+                        show = False
+                if show and selected_tag_ids is not None and tag_store is not None and item_game:
+                    clip_path = item_game.data(Qt.UserRole) or ""
+                    if not tag_store.item_matches_tag_filter(
+                        "clips", clip_path, selected_tag_ids
+                    ):
                         show = False
 
                 if show and item_date:
