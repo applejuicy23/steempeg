@@ -294,8 +294,10 @@ class RenderedLibraryMixin:
         self._library_tabs: dict[str, LibraryTabWidget] = {}
         self._rendered_filter_types: set[str] | None = None
         self._rendered_filter_games: set[str] | None = None
+        self._rendered_filter_tags: set[str] | None = None
         self._screenshots_filter_games: set[str] | None = None
         self._screenshots_filter_folders: set[str] | None = None
+        self._screenshots_filter_tags: set[str] | None = None
         self._clips_view_mode = "grid"
         self._rendered_view_mode = "grid"
         self._screenshots_view_mode = "grid"
@@ -509,7 +511,7 @@ class RenderedLibraryMixin:
         if group is not None:
             widgets.append(group)
         else:
-            for attr in ("_lbl_sorting", "combo_sort", "btn_filter_pill"):
+            for attr in ("_lbl_sorting", "combo_sort", "btn_tags_pill", "btn_filter_pill"):
                 w = getattr(self, attr, None)
                 if w is not None:
                     widgets.append(w)
@@ -1571,12 +1573,14 @@ class RenderedLibraryMixin:
         rendered = fpersist.encode_rendered_filters(
             getattr(self, "_rendered_filter_games", None),
             getattr(self, "_rendered_filter_types", None),
+            getattr(self, "_rendered_filter_tags", None),
         )
         if rendered:
             payload["rendered_filters"] = rendered
         shots = fpersist.encode_screenshots_filters(
             getattr(self, "_screenshots_filter_games", None),
             getattr(self, "_screenshots_filter_folders", None),
+            getattr(self, "_screenshots_filter_tags", None),
         )
         if shots:
             payload["screenshots_filters"] = shots
@@ -1591,11 +1595,17 @@ class RenderedLibraryMixin:
         rgames, types = fpersist.decode_rendered_filters(data.get("rendered_filters"))
         self._rendered_filter_games = rgames
         self._rendered_filter_types = types
+        self._rendered_filter_tags = fpersist.decode_rendered_tag_filter(
+            data.get("rendered_filters")
+        )
         sgames, folders = fpersist.decode_screenshots_filters(
             data.get("screenshots_filters")
         )
         self._screenshots_filter_games = sgames
         self._screenshots_filter_folders = folders
+        self._screenshots_filter_tags = fpersist.decode_screenshots_tag_filter(
+            data.get("screenshots_filters")
+        )
         if hasattr(self, "sync_filter_pill_badge"):
             QTimer.singleShot(0, self.sync_filter_pill_badge)
 
@@ -2608,6 +2618,11 @@ class RenderedLibraryMixin:
             card_size=card_size,
             info_tip=info_tip,
             source=source_key,
+            tags=(
+                self.item_tag_badges("screenshots", path)
+                if hasattr(self, "item_tag_badges")
+                else ()
+            ),
             on_left_click=lambda ev, grid_item=item: self._screenshot_grid_select_item(
                 grid_item, ev
             ),
@@ -3143,6 +3158,7 @@ class RenderedLibraryMixin:
             except (TypeError, ValueError):
                 mtime = 0.0
             yield {
+                "path": str(item.data(Qt.ItemDataRole.UserRole) or ""),
                 "game_name": raw_name,
                 "source": source,
                 "app_id": app_id,
@@ -3153,12 +3169,16 @@ class RenderedLibraryMixin:
         self,
         games: set[str] | None = None,
         folders: set[str] | None = None,
+        tags: object = ...,
     ) -> int:
         """Match count for Apply label across the whole shelf."""
         if games is None:
             games = getattr(self, "_screenshots_filter_games", None)
         if folders is None:
             folders = getattr(self, "_screenshots_filter_folders", None)
+        if tags is ...:
+            tags = getattr(self, "_screenshots_filter_tags", None)
+        tag_store = getattr(self, "tag_store", None)
         count = 0
         for row in self._iter_screenshots_filter_rows():
             raw = str(row.get("game_name") or "").strip() or "Unknown"
@@ -3173,6 +3193,10 @@ class RenderedLibraryMixin:
             if folders is not None:
                 src = (source or "steempeg").strip().lower() or "steempeg"
                 if src not in folders:
+                    continue
+            if tags is not None and tag_store is not None:
+                fpath = str(row.get("path") or "")
+                if not tag_store.item_matches_tag_filter("screenshots", fpath, tags):
                     continue
             count += 1
         return count
@@ -3726,6 +3750,8 @@ class RenderedLibraryMixin:
                     lambda _checked=False, p=path: self._on_screenshot_open_related_clip(p)
                 )
             related.menuAction().setEnabled(available)
+        if hasattr(self, "_populate_tags_submenu"):
+            self._populate_tags_submenu(menu, "screenshots", paths)
 
     def _library_clip_refs_for_screenshot_link(self) -> list:
         """Clips Manager rows as ``LibraryClipRef`` for screenshot → clip matching."""
@@ -5088,10 +5114,11 @@ class RenderedLibraryMixin:
         self._rebuild_screenshots_table_from_grid()
 
     def _row_hidden_by_screenshots_filters(
-        self, game_name: str, source: str = "steempeg"
+        self, game_name: str, source: str = "steempeg", file_path: str = ""
     ) -> bool:
         games = getattr(self, "_screenshots_filter_games", None)
         folders = getattr(self, "_screenshots_filter_folders", None)
+        tags = getattr(self, "_screenshots_filter_tags", None)
         if games is not None:
             raw = (game_name or "Unknown").strip() or "Unknown"
             game, _aid = self._resolve_screenshot_row_identity(
@@ -5103,6 +5130,12 @@ class RenderedLibraryMixin:
         if folders is not None:
             src = (source or "steempeg").strip().lower() or "steempeg"
             if src not in folders:
+                return True
+        if tags is not None:
+            tag_store = getattr(self, "tag_store", None)
+            if tag_store is not None and not tag_store.item_matches_tag_filter(
+                "screenshots", file_path, tags
+            ):
                 return True
         return False
 
@@ -5131,7 +5164,8 @@ class RenderedLibraryMixin:
         self._remap_screenshots_filter_game_names()
         games = getattr(self, "_screenshots_filter_games", None)
         folders = getattr(self, "_screenshots_filter_folders", None)
-        if games is None and folders is None:
+        tags = getattr(self, "_screenshots_filter_tags", None)
+        if games is None and folders is None and tags is None:
             if getattr(self, "_screenshots_filters_were_active", False):
                 grid.setUpdatesEnabled(False)
                 try:
@@ -5153,7 +5187,8 @@ class RenderedLibraryMixin:
                         continue
                     game = str(item.data(_SHOT_GAME_ROLE) or "").strip() or "Unknown"
                     source = str(item.data(_SHOT_SOURCE_ROLE) or "steempeg")
-                    hidden = self._row_hidden_by_screenshots_filters(game, source)
+                    fpath = str(item.data(Qt.ItemDataRole.UserRole) or "")
+                    hidden = self._row_hidden_by_screenshots_filters(game, source, fpath)
                     if item.isHidden() != hidden:
                         item.setHidden(hidden)
                     if not hidden:
@@ -5935,6 +5970,11 @@ class RenderedLibraryMixin:
             on_right_click=lambda ev, grid_item=item: self._handle_rendered_grid_card_context_menu(grid_item, ev),
             card_size=getattr(self, "_rendered_card_size", None),
             info_tip=f"{display_title}\n{footer}".strip(),
+            tags=(
+                self.item_tag_badges("rendered", file_path)
+                if hasattr(self, "item_tag_badges")
+                else ()
+            ),
         )
         self.grid_rendered.setItemWidget(item, card)
         if self.table_rendered.isRowHidden(row):
@@ -6105,11 +6145,20 @@ class RenderedLibraryMixin:
             QTimer.singleShot(0, self.sync_clip_card_edge_roles)
         self._schedule_rendered_idle_fill(delay_ms=_RENDERED_IDLE_FILL_START_MS)
 
-    def _row_hidden_by_rendered_filters(self, game_name: str, type_label: str) -> bool:
+    def _row_hidden_by_rendered_filters(
+        self, game_name: str, type_label: str, file_path: str = ""
+    ) -> bool:
         if self._rendered_filter_games is not None and game_name not in self._rendered_filter_games:
             return True
         if self._rendered_filter_types is not None and type_label not in self._rendered_filter_types:
             return True
+        tags = getattr(self, "_rendered_filter_tags", None)
+        if tags is not None:
+            tag_store = getattr(self, "tag_store", None)
+            if tag_store is not None and not tag_store.item_matches_tag_filter(
+                "rendered", file_path, tags
+            ):
+                return True
         return False
 
     def _apply_rendered_filters(self):
@@ -6120,8 +6169,12 @@ class RenderedLibraryMixin:
             type_item = self.table_rendered.item(row, 1)
             game_name = name_item.data(_RENDERED_GAME_FILTER_ROLE) if name_item else "Unknown"
             type_label = type_item.data(_RENDERED_TYPE_FILTER_ROLE) if type_item else ""
+            fpath = str(name_item.data(Qt.ItemDataRole.UserRole) or "") if name_item else ""
             self.table_rendered.setRowHidden(
-                row, self._row_hidden_by_rendered_filters(str(game_name or "Unknown"), str(type_label or ""))
+                row,
+                self._row_hidden_by_rendered_filters(
+                    str(game_name or "Unknown"), str(type_label or ""), fpath
+                ),
             )
         self.build_rendered_grid()
         self._update_library_count_label()
@@ -6286,6 +6339,7 @@ class RenderedLibraryMixin:
             elif (
                 getattr(self, "_screenshots_filter_games", None) is None
                 and getattr(self, "_screenshots_filter_folders", None) is None
+                and getattr(self, "_screenshots_filter_tags", None) is None
             ):
                 visible = n
             else:
@@ -7021,6 +7075,8 @@ class RenderedLibraryMixin:
                     lambda _checked=False, p=clip_path: self.open_source_clip(p)
                 )
             sources.menuAction().setEnabled(available)
+        if hasattr(self, "_populate_tags_submenu"):
+            self._populate_tags_submenu(menu, "rendered", file_paths)
         action_delete = menu.addAction(
             "🗑️ Delete file" if count == 1 else f"🗑️ Delete files ({count})"
         )
