@@ -1209,7 +1209,30 @@ class LifecycleMixin:
         dev_head.setObjectName("AboutSectionLabel")
         dev_col.addWidget(dev_head)
 
-        dev_row = QHBoxLayout()
+        class _ClickableProfileWidget(QWidget):
+            def __init__(self, url: str, parent: QWidget | None = None) -> None:
+                super().__init__(parent)
+                self._url = url
+                self.setObjectName("AboutDevProfile")
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.setToolTip(url)
+                self.setStyleSheet("QWidget#AboutDevProfile { background: transparent; }")
+
+            def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+                if (
+                    event.button() == Qt.MouseButton.LeftButton
+                    and self.rect().contains(event.position().toPoint())
+                ):
+                    import webbrowser
+
+                    webbrowser.open(self._url)
+                    event.accept()
+                    return
+                super().mouseReleaseEvent(event)
+
+        dev_profile = _ClickableProfileWidget("https://github.com/applejuicy23")
+        dev_row = QHBoxLayout(dev_profile)
+        dev_row.setContentsMargins(0, 0, 0, 0)
         dev_row.setSpacing(10)
         avatar = QLabel()
         av_pix = _round_pixmap(get_resource_path("applejuicy23.png"), 48)
@@ -1217,6 +1240,7 @@ class LifecycleMixin:
             avatar.setPixmap(av_pix)
         avatar.setFixedSize(48, 48)
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        avatar.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         dev_row.addWidget(avatar)
 
         dev = QLabel(
@@ -1225,8 +1249,9 @@ class LifecycleMixin:
         )
         dev.setObjectName("AboutText")
         dev.setTextFormat(Qt.TextFormat.RichText)
+        dev.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         dev_row.addWidget(dev, 1)
-        dev_col.addLayout(dev_row)
+        dev_col.addWidget(dev_profile)
         mid.addLayout(dev_col, 1)
 
         links_col = QVBoxLayout()
