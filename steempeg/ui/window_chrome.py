@@ -2927,7 +2927,12 @@ def _on_nccalcsize(window, msg):
     rect = params.rgrc[0]
     tb = getattr(window, "title_bar", None)
     tb_visible = tb is not None and tb.isVisible()
-    if window.isMaximized() and tb_visible:
+    maximized = (
+        bool(ctypes.windll.user32.IsZoomed(msg.hwnd))
+        if msg.hwnd
+        else bool(window.isMaximized())
+    )
+    if maximized and tb_visible:
         # A maximized native window overhangs the monitor by the frame thickness;
         # inset the client so content isn't clipped and the taskbar stays visible.
         # Skipped in immersive fullscreen (title bar hidden) so the client fills the
