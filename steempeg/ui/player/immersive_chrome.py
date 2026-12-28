@@ -29,6 +29,7 @@ def _hwnd(widget):
 
 
 _SW_SHOWNORMAL = 1
+_SW_SHOWMAXIMIZED = 3
 _MONITOR_DEFAULTTONEAREST = 2
 
 
@@ -56,16 +57,28 @@ class _WINDOWPLACEMENT(ctypes.Structure):
     ]
 
 
-def win32_unmaximize_to_rect(widget, x, y, w, h):
+def win32_unmaximize_to_rect(widget, x, y, w, h, *, work_offset=(0, 0)):
     """Drop the maximize state while setting the *normal* geometry directly to the
     target rect — avoids the intermediate small-window paint that leaves a ghost."""
     hwnd = _hwnd(widget)
+    ox, oy = int(work_offset[0]), int(work_offset[1])
     wp = _WINDOWPLACEMENT()
     wp.length = ctypes.sizeof(_WINDOWPLACEMENT)
     ctypes.windll.user32.GetWindowPlacement(hwnd, ctypes.byref(wp))
     wp.showCmd = _SW_SHOWNORMAL
-    wp.rcNormalPosition = _RECT(int(x), int(y), int(x + w), int(y + h))
+    wp.rcNormalPosition = _RECT(
+        int(x) - ox, int(y) - oy, int(x + w) - ox, int(y + h) - oy
+    )
     ctypes.windll.user32.SetWindowPlacement(hwnd, ctypes.byref(wp))
+
+
+def win32_maximize(widget) -> bool:
+    """Maximize via ``ShowWindow(SW_MAXIMIZE)`` without shrinking to ``rcNormalPosition``."""
+    try:
+        ctypes.windll.user32.ShowWindow(_hwnd(widget), _SW_SHOWMAXIMIZED)
+        return True
+    except Exception:
+        return False
 
 
 def win32_get_placement(widget):
@@ -107,15 +120,23 @@ class _MONITORINFO(ctypes.Structure):
     ]
 
 
-def win32_monitor_bounds(widget):
-    """Physical-pixel monitor rect for the window's screen (avoids Qt logical/DPI mismatch)."""
+def win32_monitor_info(widget):
+    """Return physical-pixel ``(rcMonitor, rcWork)`` rects for the window's screen."""
     hwnd = _hwnd(widget)
     hmon = ctypes.windll.user32.MonitorFromWindow(hwnd, _MONITOR_DEFAULTTONEAREST)
     info = _MONITORINFO()
     info.cbSize = ctypes.sizeof(_MONITORINFO)
     if not ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
         return None
-    r = info.rcMonitor
+    return info.rcMonitor, info.rcWork
+
+
+def win32_monitor_bounds(widget):
+    """Physical-pixel monitor rect for the window's screen (avoids Qt logical/DPI mismatch)."""
+    info = win32_monitor_info(widget)
+    if info is None:
+        return None
+    r, _work = info
     return r.left, r.top, r.right - r.left, r.bottom - r.top
 
 
@@ -126,10 +147,34 @@ def win32_set_bounds(widget, x, y, w, h):
     )
 
 
+def _restore_saved_min_size(window, saved_min, *, clamp_to_window: bool) -> None:
+    """Restore saved minimumSize without shrinking a maximized HWND under Qt Live DPI."""
+    if saved_min is None:
+        return
+    try:
+        target = saved_min
+        if clamp_to_window and window.width() > 0 and window.height() > 0:
+            from PySide6.QtCore import QSize
+
+            target = QSize(
+                min(int(saved_min.width()), int(window.width())),
+                min(int(saved_min.height()), int(window.height())),
+            )
+        if target != window.minimumSize():
+            window.setMinimumSize(target)
+    except Exception:
+        pass
+
+
 def enter_immersive_chrome(window, screen_geometry):
     """Hide the native title bar. State is stored on *window*."""
     window._immersive_chrome_mode = None
-    window._immersive_was_maximized = window.isMaximized()
+    if os.name == 'nt':
+        window._immersive_was_maximized = bool(window.isMaximized()) or bool(
+            ctypes.windll.user32.IsZoomed(_hwnd(window))
+        )
+    else:
+        window._immersive_was_maximized = window.isMaximized()
     # Capture restore size BEFORE un-maximize + setGeometry(full monitor).
     # setGeometry while restored overwrites Qt's normalGeometry — without this
     # snapshot, exiting fullscreen leaves a monitor-sized "windowed" restore rect
@@ -149,18 +194,16 @@ def enter_immersive_chrome(window, screen_geometry):
         # laying out at the old work-area height, leaving a ghost of the windowed
         # bottom UI in the taskbar band.
         window._immersive_chrome_mode = 'nt_geom'
-        # Both directions go through WINDOWPLACEMENT so the maximize state and the
-        # restore rect always move together. Qt's setWindowState(~Maximized) is a
-        # ShowWindow(SW_SHOWNORMAL), which snaps to the *old small* restore rect for
-        # a frame before setGeometry() grows it back — and on the way out the repair
-        # of that stomped restore rect is what produced the visible shrink-then-grow.
         window._immersive_saved_placement = win32_get_placement(window)
-        bounds = win32_monitor_bounds(window)
-        if window._immersive_saved_placement is not None and bounds is not None:
+        mon_info = win32_monitor_info(window)
+        if window._immersive_saved_placement is not None and mon_info is not None:
+            rm, rw = mon_info
+            ox, oy = rw.left - rm.left, rw.top - rm.top
+            mw, mh = rm.right - rm.left, rm.bottom - rm.top
             # Leave maximized *directly* at the monitor rect (one atomic call), then
-            # pin the exact bounds since rcNormalPosition is in workspace coords.
-            win32_unmaximize_to_rect(window, *bounds)
-            win32_set_bounds(window, *bounds)
+            # pin exact bounds since rcNormalPosition is in workspace coords.
+            win32_unmaximize_to_rect(window, rm.left, rm.top, mw, mh, work_offset=(ox, oy))
+            win32_set_bounds(window, rm.left, rm.top, mw, mh)
             return
 
         if window._immersive_was_maximized:
@@ -187,23 +230,29 @@ def exit_immersive_chrome(window):
     saved_geometry = getattr(window, '_immersive_saved_geometry', None)
     saved_min = getattr(window, '_immersive_saved_min_size', None)
 
-    if saved_min is not None:
-        try:
-            window.setMinimumSize(saved_min)
-        except Exception:
-            pass
-
     if mode == 'nt_geom':
         from steempeg.ui.window_chrome import poke_frame, refresh_dwm_chrome
 
         placement = getattr(window, '_immersive_saved_placement', None)
-        if win32_set_placement(window, placement):
-            # State + restore rect came back in the same call, so there is no frame
-            # where the window sits at its small restore size.
+        if was_maximized and placement is not None:
+            # Maximize FIRST so Windows never shrinks through rcNormalPosition on the
+            # way out, then restore rcNormalPosition in memory with zero resize.
+            win32_maximize(window)
+            placement.showCmd = _SW_SHOWMAXIMIZED
+            win32_set_placement(window, placement)
             poke_frame(window)
             refresh_dwm_chrome(window)
             window._immersive_saved_placement = None
             window._immersive_chrome_mode = None
+            _restore_saved_min_size(window, saved_min, clamp_to_window=True)
+            return
+
+        if placement is not None and win32_set_placement(window, placement):
+            poke_frame(window)
+            refresh_dwm_chrome(window)
+            window._immersive_saved_placement = None
+            window._immersive_chrome_mode = None
+            _restore_saved_min_size(window, saved_min, clamp_to_window=False)
             return
 
         # No placement snapshot: fall back to the visible shrink-then-grow repair.
@@ -221,7 +270,10 @@ def exit_immersive_chrome(window):
             poke_frame(window)
             refresh_dwm_chrome(window)
         window._immersive_chrome_mode = None
+        _restore_saved_min_size(window, saved_min, clamp_to_window=bool(was_maximized))
         return
+
+    _restore_saved_min_size(window, saved_min, clamp_to_window=bool(was_maximized))
 
     if mode == 'qt':
         saved_flags = getattr(window, '_immersive_saved_flags', None)
