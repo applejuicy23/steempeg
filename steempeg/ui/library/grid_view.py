@@ -13,6 +13,7 @@ from steempeg.ui import design_tokens as tok
 from steempeg.ui import ui_theme as _ut
 from steempeg.ui.library.card_sizes import card_size_spec
 from steempeg.ui.widgets.overflow_marquee import OverflowMarqueeLabel
+from steempeg.ui.widgets.tag_strip_marquee import TagDotsWidget, TagStripMarquee
 
 
 def _clip_plate_color() -> str:
@@ -374,6 +375,7 @@ class ClipCard(qtw.QWidget):
         parent=None,
         *,
         thumb_image: qtg.QImage | None = None,
+        tags: Sequence[tuple[str, str]] = (),
     ):
         super().__init__(parent)
         from steempeg.ui.library.card_sizes import (
@@ -401,6 +403,12 @@ class ClipCard(qtw.QWidget):
         self._card_size = normalize_card_size(card_size, default=CARD_SIZE_BIG)
         self._spec = card_size_spec(self._card_size)
         self._info_tip = (info_tip or "").strip()
+        self._base_info_tip = self._info_tip
+        self._tags: tuple[tuple[str, str], ...] = ()
+        self._tag_strip: Optional[TagStripMarquee] = None
+        self._tag_dots: Optional[TagDotsWidget] = None
+        self._left_footer_layout: Optional[qtw.QVBoxLayout] = None
+        self._info_label: Optional[qtw.QLabel] = None
         cw, ch = self._spec.card_w, self._spec.card_h
         tw, th = self._spec.thumb_w, self._spec.thumb_h
         self._cw, self._ch, self._tw, self._th = cw, ch, tw, th
@@ -545,15 +553,23 @@ class ClipCard(qtw.QWidget):
             )
             date_lbl.setToolTip(date_str)
             date_lbl.setText(_format_compact_meta(date_str))
+            meta_row = qtw.QHBoxLayout()
+            meta_row.setContentsMargins(0, 0, 0, 0)
+            meta_row.setSpacing(4)
+            tag_dots = TagDotsWidget(dot_px=7, gap_px=3, max_dots=4)
+            tag_dots.hide()
+            self._tag_dots = tag_dots
+            meta_row.addWidget(date_lbl, 1)
+            meta_row.addWidget(tag_dots, 0, qtc.Qt.AlignmentFlag.AlignVCenter)
             text_layout.addWidget(title_lbl)
-            text_layout.addWidget(date_lbl)
+            text_layout.addLayout(meta_row)
         else:
             text_layout = qtw.QHBoxLayout(text_widget)
             text_layout.setContentsMargins(pad, 0, pad, 0)
             text_layout.setSpacing(6 if self._spec.footer_mode == "info" else 8)
 
             if self._spec.footer_mode == "info":
-                # [ game name marquee | info.png ] — one strip; tip holds date/duration.
+                # [ game name marquee | tag dots? | info.png ] — one strip; tip holds date/duration.
                 tip = self._info_tip or f"{title.strip()}\n{date_str}".strip()
                 text_layout.setContentsMargins(pad, 4, max(4, pad - 2), 4)
                 text_layout.setSpacing(4)
@@ -580,12 +596,28 @@ class ClipCard(qtw.QWidget):
                     )
                 info_btn.setToolTip(tip)
                 self._info_label = info_btn
+                tag_dots = TagDotsWidget(dot_px=6, gap_px=2, max_dots=3)
+                tag_dots.hide()
+                self._tag_dots = tag_dots
                 text_layout.addWidget(title_lbl, 1)
+                text_layout.addWidget(tag_dots, 0, qtc.Qt.AlignmentFlag.AlignVCenter)
                 text_layout.addWidget(info_btn, 0, qtc.Qt.AlignmentFlag.AlignVCenter)
                 date_lbl.hide()
                 self.setToolTip(tip)
             else:
-                text_layout.addWidget(title_lbl, 1)
+                left_box = qtw.QWidget()
+                left_box.setStyleSheet("background: transparent; border: none;")
+                left_lay = qtw.QVBoxLayout(left_box)
+                left_lay.setContentsMargins(0, 2, 0, 2)
+                left_lay.setSpacing(1)
+                left_lay.setAlignment(qtc.Qt.AlignmentFlag.AlignVCenter)
+                self._left_footer_layout = left_lay
+                tag_strip = TagStripMarquee(font_px=10, dot_px=6)
+                tag_strip.hide()
+                self._tag_strip = tag_strip
+                left_lay.addWidget(title_lbl)
+                left_lay.addWidget(tag_strip)
+                text_layout.addWidget(left_box, 1)
                 text_layout.addWidget(date_lbl, 0)
 
         layout.addWidget(self.thumb_label)
@@ -638,6 +670,49 @@ class ClipCard(qtw.QWidget):
         self._peek_timer.timeout.connect(self._fade_thumb_plaques_out)
         if self._thumb_peek_enabled:
             self.setMouseTracking(True)
+        if tags:
+            self.set_tags(tags)
+
+    def tags(self) -> tuple[tuple[str, str], ...]:
+        """Assigned ``[(name, hex_color), ...]`` tag badges shown on this card."""
+        return self._tags
+
+    def set_tags(self, tags: Sequence[tuple[str, str]]) -> None:
+        """Update displayed tags in place (2nd floor on Big, colored dots on Medium/Small)."""
+        cleaned = tuple(
+            (str(name).strip(), str(color or "#b29ae7").strip())
+            for name, color in (tags or ())
+            if str(name or "").strip()
+        )
+        if cleaned == self._tags:
+            return
+        self._tags = cleaned
+        if self._tag_strip is not None:
+            self._tag_strip.set_tags(cleaned)
+            self._tag_strip.setVisible(bool(cleaned))
+        if self._left_footer_layout is not None:
+            if cleaned:
+                self._left_footer_layout.setContentsMargins(0, 1, 0, 5)
+                self._left_footer_layout.setSpacing(0)
+            else:
+                self._left_footer_layout.setContentsMargins(0, 2, 0, 2)
+                self._left_footer_layout.setSpacing(1)
+        if self._tag_dots is not None:
+            self._tag_dots.set_tags(cleaned)
+            self._tag_dots.setVisible(bool(cleaned))
+        if cleaned:
+            summary = "Tags: " + ", ".join(name for name, _color in cleaned)
+            tip = f"{self._base_info_tip}\n{summary}".strip() if self._base_info_tip else summary
+        else:
+            tip = self._base_info_tip
+        self._info_tip = tip
+        if self._spec.footer_mode == "info" or cleaned:
+            self.setToolTip(tip)
+        if self._info_label is not None:
+            self._info_label.setToolTip(tip)
+        if self._footer_widget is not None and self._footer_widget.layout() is not None:
+            self._footer_widget.layout().activate()
+        self.update()
 
     def set_edge_role(self, role: str) -> None:
         """Shelf flush for SteempegUI: on-screen top/bottom rows square against the panel."""
