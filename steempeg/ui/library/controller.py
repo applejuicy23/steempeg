@@ -2784,6 +2784,8 @@ class LibraryMixin:
             menu.aboutToShow.connect(self._on_library_context_shown)
             menu.aboutToHide.connect(self._on_library_context_hidden)
 
+        self._populate_tags_submenu(menu, "clips", clip_paths)
+
         menu.addSeparator()
         action_open = menu.addAction("📂 Open in folder")
         action_delete = menu.addAction("🗑️ Delete Clip" if count == 1 else f"🗑️ Delete Clips ({count})")
@@ -4762,6 +4764,14 @@ class LibraryMixin:
             }
             if root is None or os.path.normcase(os.path.normpath(root)) not in folder_keys:
                 return False
+        if "tags" in saved and saved.get("tags") is not None and item_game:
+            tag_store = getattr(self, "tag_store", None)
+            if tag_store is not None:
+                clip_path = item_game.data(Qt.UserRole) or ""
+                if not tag_store.item_matches_tag_filter(
+                    "clips", clip_path, set(saved.get("tags") or [])
+                ):
+                    return False
 
         min_date = saved.get("min_date")
         max_date = saved.get("max_date")
@@ -4983,21 +4993,36 @@ class LibraryMixin:
 
         n = 0
         sel_games = {str(x).strip() for x in (saved.get("games") or []) if str(x).strip()}
-        if all_games and sel_games != all_games:
+        if "games" in saved and all_games and sel_games != all_games:
             n += 1
         sel_types = {str(x).strip() for x in (saved.get("types") or []) if str(x).strip()}
-        if all_types and sel_types != all_types:
+        if "types" in saved and all_types and sel_types != all_types:
             n += 1
         sel_health = {str(x).strip() for x in (saved.get("health") or []) if str(x).strip()}
-        if all_health and sel_health != all_health:
+        if "health" in saved and all_health and sel_health != all_health:
             n += 1
         sel_folders = {
             os.path.normcase(os.path.normpath(p))
             for p in (saved.get("folders") or [])
             if p
         }
-        if all_folders and sel_folders != all_folders:
+        if "folders" in saved and all_folders and sel_folders != all_folders:
             n += 1
+        has_tag_constraint = "tags" in saved and saved.get("tags") is not None
+        tags_full = True
+        if has_tag_constraint:
+            from steempeg.core.library_tags import UNTAGGED_FILTER_KEY
+
+            store = getattr(self, "tag_store", None)
+            all_tag_keys = (
+                {t.id for t in store.list_tags()} | {UNTAGGED_FILTER_KEY}
+                if store is not None
+                else set()
+            )
+            sel_tags = set(saved.get("tags") or [])
+            if all_tag_keys and sel_tags != all_tag_keys:
+                n += 1
+                tags_full = False
 
         min_date = saved.get("min_date")
         max_date = saved.get("max_date")
@@ -5039,10 +5064,11 @@ class LibraryMixin:
         # All chips fully selected and every row still matches bounds → ghost badge
         # (leftover date/duration snap after match-none). Treat as inactive.
         chips_full = (
-            (not all_games or sel_games == all_games)
-            and (not all_types or sel_types == all_types)
-            and (not all_health or sel_health == all_health)
-            and (not all_folders or sel_folders == all_folders)
+            ("games" not in saved or not all_games or sel_games == all_games)
+            and ("types" not in saved or not all_types or sel_types == all_types)
+            and ("health" not in saved or not all_health or sel_health == all_health)
+            and ("folders" not in saved or not all_folders or sel_folders == all_folders)
+            and tags_full
         )
         if chips_full and n > 0 and table.rowCount() > 0:
             any_excluded = False
@@ -5060,6 +5086,8 @@ class LibraryMixin:
             n += 1
         if getattr(self, "_rendered_filter_types", None) is not None:
             n += 1
+        if getattr(self, "_rendered_filter_tags", None) is not None:
+            n += 1
         return n
 
     def _count_active_screenshots_filter_categories(self) -> int:
@@ -5068,24 +5096,398 @@ class LibraryMixin:
             n += 1
         if getattr(self, "_screenshots_filter_folders", None) is not None:
             n += 1
+        if getattr(self, "_screenshots_filter_tags", None) is not None:
+            n += 1
         return n
 
     def sync_filter_pill_badge(self) -> None:
         """Corner count on the funnel = active filter categories for the open tab."""
         pill = getattr(self, "btn_filter_pill", None)
+        if pill is not None and hasattr(pill, "set_active_count"):
+            mode = getattr(self, "_library_panel_mode", "clips")
+            if mode == "rendered":
+                count = self._count_active_rendered_filter_categories()
+            elif mode == "screenshots":
+                count = self._count_active_screenshots_filter_categories()
+            else:
+                count = self._count_active_clips_filter_categories()
+            try:
+                pill.set_active_count(count)
+            except RuntimeError:
+                pass
+        self.sync_tags_pill_badge()
+
+    def item_tag_badges(self, scope: str, path: str) -> list[tuple[str, str]]:
+        """Return ``[(name, hex_color), ...]`` badges for a library item."""
+        store = getattr(self, "tag_store", None)
+        if store is None or not path:
+            return []
+        try:
+            return store.tag_badges_for_item(scope, path)
+        except Exception:
+            return []
+
+    def _current_tag_scope(self) -> str:
+        mode = getattr(self, "_library_panel_mode", "clips")
+        if mode in ("rendered", "screenshots"):
+            return mode
+        return "clips"
+
+    def _active_tag_filter_for_scope(self, scope: str) -> set[str] | None:
+        if scope == "rendered":
+            val = getattr(self, "_rendered_filter_tags", None)
+            return set(val) if val is not None else None
+        if scope == "screenshots":
+            val = getattr(self, "_screenshots_filter_tags", None)
+            return set(val) if val is not None else None
+        saved = getattr(self, "saved_filter_state", None)
+        if isinstance(saved, dict) and saved.get("active") and "tags" in saved:
+            raw = saved.get("tags")
+            return set(raw) if raw is not None else None
+        return None
+
+    def _item_paths_for_scope(self, scope: str) -> list[str]:
+        paths: list[str] = []
+        if scope == "rendered":
+            table = getattr(self, "table_rendered", None)
+            if table is not None:
+                for row in range(table.rowCount()):
+                    item = table.item(row, 0)
+                    if item is not None:
+                        p = str(item.data(Qt.ItemDataRole.UserRole) or "")
+                        if p:
+                            paths.append(p)
+        elif scope == "screenshots":
+            grid = getattr(self, "grid_screenshots", None)
+            if grid is not None:
+                for i in range(grid.count()):
+                    item = grid.item(i)
+                    if item is not None:
+                        p = str(item.data(Qt.ItemDataRole.UserRole) or "")
+                        if p:
+                            paths.append(p)
+        else:
+            table = getattr(getattr(self, "ui", None), "table_clips", None)
+            if table is not None:
+                for row in range(table.rowCount()):
+                    item = table.item(row, 0)
+                    if item is not None:
+                        p = str(item.data(Qt.ItemDataRole.UserRole) or "")
+                        if p:
+                            paths.append(p)
+        return paths
+
+    def sync_tags_pill_badge(self) -> None:
+        """Corner badge on Tags pill = number of actively filtered tags on open tab."""
+        pill = getattr(self, "btn_tags_pill", None)
         if pill is None or not hasattr(pill, "set_active_count"):
             return
-        mode = getattr(self, "_library_panel_mode", "clips")
-        if mode == "rendered":
-            count = self._count_active_rendered_filter_categories()
-        elif mode == "screenshots":
-            count = self._count_active_screenshots_filter_categories()
-        else:
-            count = self._count_active_clips_filter_categories()
+        scope = self._current_tag_scope()
+        active = self._active_tag_filter_for_scope(scope)
+        count = 0
+        if active is not None:
+            store = getattr(self, "tag_store", None)
+            if store is not None:
+                from steempeg.core.library_tags import UNTAGGED_FILTER_KEY
+
+                all_keys = {t.id for t in store.list_tags()} | {UNTAGGED_FILTER_KEY}
+                if active != all_keys:
+                    count = len(active)
+            else:
+                count = len(active)
         try:
             pill.set_active_count(count)
         except RuntimeError:
             pass
+
+    def _set_tag_filter_for_scope(self, scope: str, tag_ids: set[str] | None) -> None:
+        if scope == "rendered":
+            self._rendered_filter_tags = set(tag_ids) if tag_ids is not None else None
+            if hasattr(self, "_apply_rendered_filters"):
+                self._apply_rendered_filters()
+        elif scope == "screenshots":
+            self._screenshots_filter_tags = set(tag_ids) if tag_ids is not None else None
+            if hasattr(self, "_apply_screenshots_filters"):
+                self._apply_screenshots_filters()
+        else:
+            saved = getattr(self, "saved_filter_state", None)
+            if tag_ids is None:
+                if isinstance(saved, dict):
+                    updated = dict(saved)
+                    updated.pop("tags", None)
+                    other_keys = ("games", "types", "health", "folders")
+                    has_other = any(k in updated for k in other_keys)
+                    self.saved_filter_state = updated if has_other else None
+            else:
+                updated = dict(saved) if isinstance(saved, dict) else {}
+                updated["active"] = True
+                updated.pop("match_none", None)
+                updated["tags"] = sorted(tag_ids)
+                self.saved_filter_state = updated
+            if hasattr(self, "run_filter_with_card_fade"):
+                self.run_filter_with_card_fade(
+                    lambda: self.reapply_saved_library_filters(scroll_top=False)
+                )
+            elif hasattr(self, "reapply_saved_library_filters"):
+                self.reapply_saved_library_filters(scroll_top=False)
+        if hasattr(self, "_persist_library_filter_memory"):
+            self._persist_library_filter_memory()
+        self.sync_filter_pill_badge()
+        self._refresh_tags_menu_if_visible()
+
+    def _toggle_quick_tag_filter(self, tag_id: str) -> None:
+        from PySide6.QtWidgets import QApplication as _QApp
+
+        scope = self._current_tag_scope()
+        current = self._active_tag_filter_for_scope(scope)
+        ctrl = bool(_QApp.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
+        if ctrl:
+            new_set = set(current) if current is not None else set()
+            if tag_id in new_set:
+                new_set.discard(tag_id)
+                target = new_set if new_set else None
+            else:
+                new_set.add(tag_id)
+                target = new_set
+        else:
+            if current == {tag_id}:
+                target = None
+            else:
+                target = {tag_id}
+        self._set_tag_filter_for_scope(scope, target)
+
+    def _clear_quick_tag_filter(self) -> None:
+        self._set_tag_filter_for_scope(self._current_tag_scope(), None)
+
+    def _refresh_cards_tags_for_scope(self, scope: str, paths=None) -> None:
+        from steempeg.core.library_tags import normalize_tag_item_key
+
+        filter_keys = (
+            {normalize_tag_item_key(scope, p) for p in paths if p}
+            if paths is not None
+            else None
+        )
+        if scope == "rendered":
+            grid = getattr(self, "grid_rendered", None)
+            if grid is None:
+                return
+            for i in range(grid.count()):
+                item = grid.item(i)
+                if item is None:
+                    continue
+                card = grid.itemWidget(item)
+                if not isinstance(card, ClipCard):
+                    continue
+                fpath = str(item.data(Qt.ItemDataRole.UserRole + 1) or "")
+                if not fpath:
+                    continue
+                if filter_keys is not None and normalize_tag_item_key(scope, fpath) not in filter_keys:
+                    continue
+                card.set_tags(self.item_tag_badges("rendered", fpath))
+        elif scope == "screenshots":
+            grid = getattr(self, "grid_screenshots", None)
+            if grid is None:
+                return
+            from steempeg.ui.library.screenshot_photo import ScreenshotPhoto
+
+            for i in range(grid.count()):
+                item = grid.item(i)
+                if item is None:
+                    continue
+                photo = grid.itemWidget(item)
+                if not isinstance(photo, ScreenshotPhoto):
+                    continue
+                fpath = str(item.data(Qt.ItemDataRole.UserRole) or "")
+                if not fpath:
+                    continue
+                if filter_keys is not None and normalize_tag_item_key(scope, fpath) not in filter_keys:
+                    continue
+                photo.set_tags(self.item_tag_badges("screenshots", fpath))
+        else:
+            grid = getattr(self, "grid_clips", None)
+            if grid is None:
+                return
+            for i in range(grid.count()):
+                item = grid.item(i)
+                if item is None:
+                    continue
+                card = grid.itemWidget(item)
+                if not isinstance(card, ClipCard):
+                    continue
+                clip_path = str(item.data(Qt.ItemDataRole.UserRole + 1) or "")
+                if not clip_path:
+                    table = getattr(getattr(self, "ui", None), "table_clips", None)
+                    row = item.data(Qt.ItemDataRole.UserRole)
+                    if table is not None and isinstance(row, int):
+                        cell = table.item(row, 0)
+                        if cell is not None:
+                            clip_path = str(cell.data(Qt.ItemDataRole.UserRole) or "")
+                if not clip_path:
+                    continue
+                if filter_keys is not None and normalize_tag_item_key(scope, clip_path) not in filter_keys:
+                    continue
+                card.set_tags(self.item_tag_badges("clips", clip_path))
+
+    def _prune_deleted_tag_filters(self) -> None:
+        from steempeg.core.library_tags import UNTAGGED_FILTER_KEY
+
+        store = getattr(self, "tag_store", None)
+        if store is None:
+            return
+        valid_ids = {t.id for t in store.list_tags()} | {UNTAGGED_FILTER_KEY}
+        for scope in ("rendered", "screenshots"):
+            cur = self._active_tag_filter_for_scope(scope)
+            if cur is not None:
+                pruned = cur & valid_ids
+                new_val = pruned if pruned else None
+                if scope == "rendered" and new_val != cur:
+                    self._rendered_filter_tags = new_val
+                    if hasattr(self, "_apply_rendered_filters"):
+                        self._apply_rendered_filters()
+                elif scope == "screenshots" and new_val != cur:
+                    self._screenshots_filter_tags = new_val
+                    if hasattr(self, "_apply_screenshots_filters"):
+                        self._apply_screenshots_filters()
+        saved = getattr(self, "saved_filter_state", None)
+        if isinstance(saved, dict) and "tags" in saved and saved.get("tags") is not None:
+            cur = set(saved.get("tags") or [])
+            pruned = cur & valid_ids
+            if pruned != cur:
+                self._set_tag_filter_for_scope("clips", pruned if pruned else None)
+
+    def _on_library_tags_changed(self) -> None:
+        self._prune_deleted_tag_filters()
+        for scope in ("clips", "rendered", "screenshots"):
+            self._refresh_cards_tags_for_scope(scope)
+        self.sync_filter_pill_badge()
+        self._refresh_tags_menu_if_visible()
+
+    def toggle_tag_on_library_items(self, scope: str, paths: list[str], tag_id: str) -> None:
+        store = getattr(self, "tag_store", None)
+        if store is None or not paths:
+            return
+        store.toggle_tag_on_items(scope, paths, tag_id)
+        self._refresh_cards_tags_for_scope(scope, paths)
+        if self._active_tag_filter_for_scope(scope) is not None:
+            if scope == "rendered" and hasattr(self, "_apply_rendered_filters"):
+                self._apply_rendered_filters()
+            elif scope == "screenshots" and hasattr(self, "_apply_screenshots_filters"):
+                self._apply_screenshots_filters()
+            elif hasattr(self, "reapply_saved_library_filters"):
+                self.reapply_saved_library_filters(scroll_top=False)
+        self.sync_filter_pill_badge()
+        self._refresh_tags_menu_if_visible()
+
+    def _populate_tags_submenu(self, menu, scope: str, item_paths: list[str]) -> None:
+        from steempeg.ui.widgets.tags_pill_button import build_tag_dot_icon
+
+        store = getattr(self, "tag_store", None)
+        if store is None or not item_paths:
+            return
+        tags_menu = menu.addMenu("🏷️ Tags")
+        tags_menu.setStyleSheet(menu.styleSheet())
+        tags = store.list_tags()
+        paths = list(item_paths)
+        for tag in tags:
+            state = store.selection_tag_state(scope, paths, tag.id)
+            prefix = "✓ " if state == "all" else ("◐ " if state == "some" else "")
+            action = tags_menu.addAction(
+                build_tag_dot_icon(tag.color, 12),
+                f"{prefix}{tag.name}".replace("&", "&&"),
+            )
+            action.triggered.connect(
+                lambda _c=False, sc=scope, ps=paths, tid=tag.id: self.toggle_tag_on_library_items(
+                    sc, ps, tid
+                )
+            )
+        if tags:
+            tags_menu.addSeparator()
+        new_action = tags_menu.addAction("＋ New tag…")
+        new_action.triggered.connect(
+            lambda _c=False, sc=scope, ps=paths: QTimer.singleShot(
+                0, lambda: self.show_tags_menu(pending_assign=(sc, ps))
+            )
+        )
+
+    def _refresh_tags_menu_if_visible(self) -> None:
+        menu = getattr(self, "tags_menu", None)
+        if menu is None or not menu.isVisible():
+            return
+        scope = self._current_tag_scope()
+        store = getattr(self, "tag_store", None)
+        counts = (
+            store.counts_for_scope(scope, self._item_paths_for_scope(scope))
+            if store is not None
+            else {}
+        )
+        menu.refresh(
+            self,
+            scope=scope,
+            active_tag_ids=self._active_tag_filter_for_scope(scope),
+            item_counts=counts,
+        )
+        self._position_tags_menu()
+
+    def _position_tags_menu(self) -> None:
+        menu = getattr(self, "tags_menu", None)
+        anchor = getattr(self, "btn_tags_pill", None) or getattr(self, "btn_filter_pill", None)
+        if menu is None or anchor is None:
+            return
+        bottom_left = anchor.mapToGlobal(QPoint(0, anchor.height()))
+        x_shift = menu.width() - anchor.width()
+        menu_y = bottom_left.y() + 5
+        menu.move(bottom_left.x() - x_shift + 10, menu_y)
+        floor_y = (
+            self._filter_popup_floor_y(menu_y)
+            if hasattr(self, "_filter_popup_floor_y")
+            else menu_y + 420
+        )
+        menu.set_content_max_height(max(180, floor_y - menu_y - 8))
+
+    def show_tags_menu(self, *, pending_assign: tuple[str, list[str]] | None = None) -> None:
+        from steempeg.ui.library.tags_menu import TagsMenu
+
+        if not hasattr(self, "btn_tags_pill") and not hasattr(self, "btn_filter_pill"):
+            return
+        menu = getattr(self, "tags_menu", None)
+        if menu is None:
+            menu = TagsMenu(self.ui)
+            menu.tags_changed.connect(self._on_library_tags_changed)
+            menu.tag_filter_toggled.connect(self._toggle_quick_tag_filter)
+            menu.tag_filter_cleared.connect(self._clear_quick_tag_filter)
+            self.tags_menu = menu
+        scope = (
+            pending_assign[0]
+            if pending_assign and pending_assign[0] in ("clips", "rendered", "screenshots")
+            else self._current_tag_scope()
+        )
+        store = getattr(self, "tag_store", None)
+        counts = (
+            store.counts_for_scope(scope, self._item_paths_for_scope(scope))
+            if store is not None
+            else {}
+        )
+        dense = (
+            self._filter_menu_density()
+            if hasattr(self, "_filter_menu_density")
+            else getattr(self, "_ui_density", None)
+        )
+        if dense is not None:
+            menu.apply_density(dense)
+        menu.refresh(
+            self,
+            scope=scope,
+            active_tag_ids=self._active_tag_filter_for_scope(scope),
+            item_counts=counts,
+            pending_assign=pending_assign,
+        )
+        self._position_tags_menu()
+        pill = getattr(self, "btn_tags_pill", None)
+        if pill is not None and hasattr(pill, "track_filter_popup"):
+            pill.track_filter_popup(menu)
+        menu.show()
+        menu.input_new_tag.setFocus()
+        QTimer.singleShot(0, self._position_tags_menu)
 
     def sync_library_filter_view(self) -> None:
         """Align grid visibility with remembered filters before showing the library."""
@@ -5597,6 +5999,11 @@ class LibraryMixin:
             card_size=getattr(self, "_clips_card_size", None),
             info_tip=f"{title.strip()}\n{footer_right}".strip(),
             thumb_image=thumb_image,
+            tags=(
+                self.item_tag_badges("clips", clip_path)
+                if hasattr(self, "item_tag_badges")
+                else ()
+            ),
         )
         from steempeg.services.new_clip_trace import trace
 
