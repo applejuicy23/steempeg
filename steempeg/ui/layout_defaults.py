@@ -304,7 +304,7 @@ def _apply_player_chrome_stylesheets(app, *, immersive: bool, video_bg: str | No
     if hud is not None:
         extra = ""
         try:
-            from steempeg.app import _PLAYBACK_BUTTONS_QSS
+            from steempeg.ui.shell_helpers import _PLAYBACK_BUTTONS_QSS
 
             extra = _PLAYBACK_BUTTONS_QSS
         except Exception:
