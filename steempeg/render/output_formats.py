@@ -228,7 +228,13 @@ def is_original_video_export(quality: str, fps: str, audio_only: bool) -> bool:
     return not audio_only and is_direct_copy_text(quality) and "Target File" not in quality and "Original" in fps
 
 
-def resolve_video_encoder(codec_text: str, base_encoder: str, available_av1: bool = True) -> str:
+def resolve_video_encoder(
+    codec_text: str,
+    base_encoder: str,
+    available_av1: bool = True,
+    *,
+    container: str = "",
+) -> str:
     """Map UI video codec + hardware encoder pick to ffmpeg -c:v name."""
     base = str(base_encoder or "libx264")
     codec = (codec_text or "").strip()
@@ -254,7 +260,9 @@ def resolve_video_encoder(codec_text: str, base_encoder: str, available_av1: boo
         hardware = hardware_av1_encoder(base)
         if hardware:
             return hardware
-        return "libsvtav1" if available_av1 else "libx264"
+        if available_av1:
+            return "libsvtav1"
+        return "libvpx-vp9" if normalize_container(container) == "WebM" else "libx264"
 
     if "H.265" in codec or "HEVC" in codec.upper():
         return (

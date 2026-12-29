@@ -31,7 +31,6 @@ from steempeg.render.multi_trim import (
     build_multi_trim_filter_complex,
     build_multi_trim_input_args,
     normalize_sequence_ranges,
-    normalize_trim_ranges,
     probe_media_streams,
     separate_clip_output_path,
     slice_ranges_for_mpds,
@@ -52,6 +51,26 @@ def _popen_cmdline(cmd: str | list[str], *, cwd: str | None, creation_flags: int
 
     return popen_render_command(cmd, cwd=cwd, creation_flags=creation_flags,
                                 priority=priority, **kwargs)
+
+
+def _bitrate_to_kbps(value: object, default: int = 1500) -> int:
+    """Parse FFmpeg-style bitrate values (e.g. ``1500k``, ``1M``, ``2.5M``, ``1500``) to kbps."""
+    text = str(value or "").strip()
+    if not text:
+        return default
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([kKmM]?)", text)
+    if not match:
+        return default
+    try:
+        amount = float(match.group(1))
+    except ValueError:
+        return default
+    if amount <= 0:
+        return default
+    unit = match.group(2).lower()
+    if unit == "m":
+        return max(100, int(round(amount * 1000.0)))
+    return max(100, int(round(amount)))
 
 
 class _VaapiEncodeFailed(RuntimeError):
@@ -899,15 +918,16 @@ class RenderThread(QThread):
                 False,
             )
         if "Target File Size" in self.quality_text:
-            bitrate_val = int(str(self.video_bitrate).replace("k", ""))
+            bitrate_val = _bitrate_to_kbps(self.video_bitrate)
+            bitrate_k = f"{bitrate_val}k"
             bufsize = f"{bitrate_val * 2}k"
             if self.target_scale_h > 0:
                 scale_filter = f"scale=-2:min(ih\\,{self.target_scale_h})"
             else:
                 scale_filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
             rate_args = (
-                f"-c:v {encoder} -b:v {self.video_bitrate} "
-                f"-maxrate {self.video_bitrate} -bufsize {bufsize} "
+                f"-c:v {encoder} -b:v {bitrate_k} "
+                f"-maxrate {bitrate_k} -bufsize {bufsize} "
             )
             return (
                 f"{scale_filter}{upload}",
@@ -1334,14 +1354,14 @@ class RenderThread(QThread):
                     f'-vn {base_audio} -y "{temp_mp4}"'
                 )
             elif is_direct_copy_text(self.quality_text) and "Target File" not in self.quality_text:
-                if is_trim and not is_mpd:
+                if is_trim and not is_mpd and not fps_arg:
                     audio_flag = "-c:v copy -an" if self.mute_audio else "-c copy"
                     cmd = (
                         f'"{self.ffmpeg_exe}" -ss {self.trim_start_sec:.3f} '
                         f'-i "{safe_mpd}" -t {self.trim_duration_sec:.3f} '
-                        f'{fps_arg}{audio_flag} -avoid_negative_ts make_zero -y "{temp_mp4}"'
+                        f'{audio_flag} -avoid_negative_ts make_zero -y "{temp_mp4}"'
                     )
-                elif is_trim or repair_fallback:
+                elif is_trim or repair_fallback or bool(fps_arg):
                     bitrate = self.video_bitrate or "12M"
                     cut_start = f"-ss {self.trim_start_sec:.3f} " if is_trim else ""
                     cut_length = f"-t {self.trim_duration_sec:.3f} " if is_trim else ""
@@ -1366,15 +1386,16 @@ class RenderThread(QThread):
                     if self.mute_audio:
                         cmd = (
                             f'"{self.ffmpeg_exe}" {copy_input_fix}-i "{safe_mpd}" '
-                            f'{fps_arg}-c:v copy {copy_ts_fix}-an -y "{temp_mp4}"'
+                            f'-c:v copy {copy_ts_fix}-an -y "{temp_mp4}"'
                         )
                     else:
                         cmd = (
                             f'"{self.ffmpeg_exe}" {copy_input_fix}-i "{safe_mpd}" '
-                            f'{fps_arg}-c copy {copy_ts_fix}-y "{temp_mp4}"'
+                            f'-c copy {copy_ts_fix}-y "{temp_mp4}"'
                         )
             elif "Target File Size" in self.quality_text:
-                bitrate_val = int(self.video_bitrate.replace("k", ""))
+                bitrate_val = _bitrate_to_kbps(self.video_bitrate)
+                bitrate_k = f"{bitrate_val}k"
                 bufsize = f"{bitrate_val * 2}k"
                 if self.target_scale_h > 0:
                     scale_filter = f"scale=-2:min(ih\\,{self.target_scale_h})"
@@ -1383,7 +1404,7 @@ class RenderThread(QThread):
                 video = (
                     f'{device_args}{trim_args}-i "{safe_mpd}" '
                     f'-vf "{scale_filter}{upload}" {fps_arg}{v_extra}'
-                    f"-c:v {enc} -b:v {self.video_bitrate} -maxrate {self.video_bitrate} "
+                    f"-c:v {enc} -b:v {bitrate_k} -maxrate {bitrate_k} "
                     f"-bufsize {bufsize} {pix_args}"
                 )
                 if self.two_pass and pro.supports_two_pass(enc):
@@ -1417,11 +1438,19 @@ class RenderThread(QThread):
                         f'-vf "{scale_filter}{upload}" {fps_arg}{v_extra}'
                         f'-c:v {enc} {rate_args}{pix_args}{base_audio} -y "{temp_mp4}"'
                     )
+                elif bool(fps_arg):
+                    bitrate = self.video_bitrate or "12M"
+                    cmd = (
+                        f'"{self.ffmpeg_exe}" {device_args}{trim_args}-i "{safe_mpd}" '
+                        f'-vf "scale=trunc(iw/2)*2:trunc(ih/2)*2{upload}" {fps_arg}{v_extra}'
+                        f'-c:v {enc} -b:v {bitrate} {pix_args}{base_audio} -y "{temp_mp4}"'
+                    )
                 else:
                     needs_final_remux = True
+                    audio_flag = "-c:v copy -an" if self.mute_audio else "-c copy"
                     cmd = (
                         f'"{self.ffmpeg_exe}" {trim_args}-i "{safe_mpd}" '
-                        f'{fps_arg}-c copy {copy_ts_fix}-y "{temp_mp4}"'
+                        f'{audio_flag} {copy_ts_fix}-y "{temp_mp4}"'
                     )
 
             if is_mpd:
