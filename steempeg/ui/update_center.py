@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 
 from steempeg.ui.widgets import FlowLayout
 
-from steempeg.infra.paths import get_install_root, get_resource_path
+from steempeg.infra.paths import get_install_root
 from steempeg.ui.pro_appearance import themed_asset_path
 from steempeg.ui.icon_assets import (
     info_icon,
@@ -75,7 +75,7 @@ from steempeg.ui import ui_theme as ut
 from steempeg.ui.widgets.dialog_chrome import SteempegDialog
 from steempeg.ui.widgets.combo_chrome import settings_panel_stylesheet
 from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
-from steempeg.ui.message_dialog import steempeg_question
+from steempeg.ui.message_dialog import steempeg_question, steempeg_warning
 from steempeg.version import APP_VERSION_FLOAT, APP_VERSION_STR
 
 # Display order for platform availability icons next to a release version.
