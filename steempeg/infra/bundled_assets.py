@@ -164,6 +164,19 @@ _BASE_ASSETS = (
     "amdlogo.svg",
     "intellogo.png",
     "cpulogo.svg",
+    "lq_quality.svg",
+    "sd_quality.svg",
+    "hd_quality.svg",
+    "fhd_quality.svg",
+    "2k_quality.svg",
+    "3k_quality.svg",
+    "4k_quality.svg",
+    "5k_quality.svg",
+    "6k_quality.svg",
+    "7k_quality.svg",
+    "8k_quality.svg",
+    "9k_quality.svg",
+    "10k_quality.svg",
 )
 
 _HEALTH_ASSETS = tuple(sorted({*HEALTH_ICON_FILES.values(), WARNING_ICON_FILE}))
