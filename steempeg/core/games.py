@@ -13,7 +13,17 @@ import tempfile
 import requests
 from PIL import Image
 
-from steempeg.core.library_image_quality import IMAGE_QUALITIES, library_image_quality
+from steempeg.core.game_asset_prefs import (
+    custom_banner_path,
+    custom_icon_path,
+    get_game_banner_override,
+    get_game_icon_override,
+)
+from steempeg.core.library_image_quality import (
+    IMAGE_QUALITIES,
+    library_image_quality,
+    normalize_library_image_quality,
+)
 from steempeg.core.steam_paths import discover_steam_library_roots, get_steam_path
 
 _APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
@@ -131,10 +141,33 @@ def _profile_icon_path(cache_dir: str, app_id: str, quality: str) -> str:
     return os.path.join(cache_dir, "game_icons", quality, f"{app_id}.png")
 
 
-def game_icon_cache_path(cache_dir: str, app_id: str, *, fallback: bool = True) -> str:
-    path = _profile_icon_path(cache_dir, app_id, library_image_quality().key)
+def icon_path_for_quality(cache_dir: str, app_id: str, quality: str) -> str:
+    """Return the cached icon path for a specific tier (``low``/``medium``/``high``/``custom``)."""
+    q = str(quality or "").strip().lower()
+    if q == "custom":
+        return custom_icon_path(cache_dir, app_id)
+    return _profile_icon_path(cache_dir, str(app_id).strip(), normalize_library_image_quality(q))
+
+
+def game_icon_cache_path(
+    cache_dir: str,
+    app_id: str,
+    *,
+    fallback: bool = True,
+    quality: str | None = None,
+) -> str:
+    """Return cached icon path honoring per-game overrides unless *quality* is explicit."""
+    aid = str(app_id).strip()
+    if quality is not None:
+        return icon_path_for_quality(cache_dir, aid, quality)
+    override = get_game_icon_override(cache_dir, aid)
+    if override != "auto":
+        override_path = icon_path_for_quality(cache_dir, aid, override)
+        if os.path.isfile(override_path) or not fallback:
+            return override_path
+    path = _profile_icon_path(cache_dir, aid, library_image_quality().key)
     if fallback and not os.path.isfile(path):
-        legacy = os.path.join(cache_dir, f"{app_id}.jpg")
+        legacy = os.path.join(cache_dir, f"{aid}.jpg")
         if os.path.isfile(legacy):
             return legacy
     return path
@@ -253,19 +286,33 @@ def _atomic_save_image(image: Image.Image, dest_path: str, **save_kwargs) -> boo
                 pass
 
 
-def download_icon(app_id, cache_dir, timeout=5, *, prefer_network=False, allow_network=True):
-    """Cache the best available square Steam icon without enlarging its source."""
+def download_icon_for_quality(
+    app_id,
+    cache_dir,
+    quality_key: str,
+    *,
+    timeout=5,
+    prefer_network=False,
+    allow_network=True,
+):
+    """Cache the square Steam icon for an explicit quality tier without mutating global state."""
     app_id = str(app_id)
     if not app_id.isdigit():
         return False
 
-    quality = library_image_quality()
+    q_key = normalize_library_image_quality(quality_key)
+    quality = IMAGE_QUALITIES[q_key]
     edge = quality.icon_edge
-    dest_path = game_icon_cache_path(cache_dir, app_id, fallback=False)
-    candidates = _local_icon_paths(app_id)
+    dest_path = icon_path_for_quality(cache_dir, app_id, q_key)
+    local_candidates = _local_icon_paths(app_id)
+    candidates = list(local_candidates)
     if not prefer_network:
-        candidates.extend(_profile_icon_path(cache_dir, app_id, key) for key in IMAGE_QUALITIES)
-        candidates.append(os.path.join(cache_dir, f"{app_id}.jpg"))
+        if q_key == "low" and local_candidates:
+            # Keep Low faithful to the real original local Steam icon.
+            pass
+        else:
+            candidates.extend(_profile_icon_path(cache_dir, app_id, key) for key in IMAGE_QUALITIES)
+            candidates.append(os.path.join(cache_dir, f"{app_id}.jpg"))
     best = None
     for path in candidates:
         icon = _decode_icon(path)
@@ -306,6 +353,18 @@ def download_icon(app_id, cache_dir, timeout=5, *, prefer_network=False, allow_n
     return _atomic_save_image(best, dest_path, format="PNG")
 
 
+def download_icon(app_id, cache_dir, timeout=5, *, prefer_network=False, allow_network=True):
+    """Cache the best available square Steam icon without enlarging its source."""
+    return download_icon_for_quality(
+        app_id,
+        cache_dir,
+        library_image_quality().key,
+        timeout=timeout,
+        prefer_network=prefer_network,
+        allow_network=allow_network,
+    )
+
+
 def _local_banner_paths(app_id, steam_path=None) -> list[str]:
     """Return local Steam ``library_hero`` candidates (2x first, never blur/logo)."""
     app_id = str(app_id)
@@ -338,15 +397,37 @@ def _profile_banner_path(cache_dir: str, app_id: str, quality: str) -> str:
     return os.path.join(cache_dir, "game_banners", quality, f"{app_id}.jpg")
 
 
-def game_banner_cache_path(cache_dir: str, app_id: str, *, fallback: bool = True) -> str:
-    """Return cached banner path for the active quality, optionally falling back to other tiers."""
+def banner_path_for_quality(cache_dir: str, app_id: str, quality: str) -> str:
+    """Return cached banner path for a specific tier (``low``/``medium``/``high``/``custom``)."""
+    q = str(quality or "").strip().lower()
+    if q == "custom":
+        return custom_banner_path(cache_dir, app_id)
+    return _profile_banner_path(cache_dir, str(app_id).strip(), normalize_library_image_quality(q))
+
+
+def game_banner_cache_path(
+    cache_dir: str,
+    app_id: str,
+    *,
+    fallback: bool = True,
+    quality: str | None = None,
+) -> str:
+    """Return cached banner path honoring per-game overrides unless *quality* is explicit."""
+    aid = str(app_id).strip()
+    if quality is not None:
+        return banner_path_for_quality(cache_dir, aid, quality)
+    override = get_game_banner_override(cache_dir, aid)
+    if override != "auto":
+        override_path = banner_path_for_quality(cache_dir, aid, override)
+        if os.path.isfile(override_path) or not fallback:
+            return override_path
     active_key = library_image_quality().key
-    path = _profile_banner_path(cache_dir, app_id, active_key)
+    path = _profile_banner_path(cache_dir, aid, active_key)
     if fallback and not os.path.isfile(path):
         for key in IMAGE_QUALITIES:
             if key == active_key:
                 continue
-            alt = _profile_banner_path(cache_dir, app_id, key)
+            alt = _profile_banner_path(cache_dir, aid, key)
             if os.path.isfile(alt):
                 return alt
     return path
@@ -423,15 +504,24 @@ def _decode_banner(source) -> Image.Image | None:
         return None
 
 
-def download_banner(app_id, cache_dir, timeout=6, *, prefer_network=False, allow_network=True) -> bool:
-    """Cache the best available Steam ``library_hero`` banner scaled for the active quality."""
+def download_banner_for_quality(
+    app_id,
+    cache_dir,
+    quality_key: str,
+    *,
+    timeout=6,
+    prefer_network=False,
+    allow_network=True,
+) -> bool:
+    """Cache the Steam ``library_hero`` banner for an explicit quality tier."""
     app_id = str(app_id)
     if not app_id.isdigit():
         return False
 
-    quality = library_image_quality()
+    q_key = normalize_library_image_quality(quality_key)
+    quality = IMAGE_QUALITIES[q_key]
     target_w, target_h = quality.banner_width, quality.banner_height
-    dest_path = game_banner_cache_path(cache_dir, app_id, fallback=False)
+    dest_path = banner_path_for_quality(cache_dir, app_id, q_key)
 
     candidates = _local_banner_paths(app_id)
     if not prefer_network:
@@ -475,4 +565,16 @@ def download_banner(app_id, cache_dir, timeout=6, *, prefer_network=False, allow
         format="JPEG",
         quality=quality.banner_jpeg_quality,
         optimize=True,
+    )
+
+
+def download_banner(app_id, cache_dir, timeout=6, *, prefer_network=False, allow_network=True) -> bool:
+    """Cache the best available Steam ``library_hero`` banner scaled for the active quality."""
+    return download_banner_for_quality(
+        app_id,
+        cache_dir,
+        library_image_quality().key,
+        timeout=timeout,
+        prefer_network=prefer_network,
+        allow_network=allow_network,
     )
