@@ -8,6 +8,7 @@ from steempeg.core.dash import discovery
 from steempeg.core.trim_model import format_trim_ms, snapshot_from_settings
 from steempeg.infra.paths import format_display_path
 from steempeg.render.bitrate import format_video_mbps
+from steempeg.render.export_presets import _short_codec
 from steempeg.render.queue import RenderJob, RenderJobSettings
 from steempeg.render.quality_presets import is_direct_copy_text
 
@@ -93,21 +94,6 @@ def format_job_trim_details(settings: RenderJobSettings | None) -> str:
         f"#{idx} {format_trim_ms(seg.start_ms)} — {format_trim_ms(seg.end_ms)}"
         for idx, seg in enumerate(ordered, start=1)
     )
-
-
-def _short_codec(codec_text: str) -> str:
-    codec = (codec_text or "").strip()
-    if not codec:
-        return ""
-    if "H.265" in codec or "HEVC" in codec.upper():
-        return "H.265"
-    if "H.264" in codec or "AVC" in codec.upper():
-        return "H.264"
-    if codec.startswith("AV1"):
-        return "AV1"
-    if codec.startswith("VP9"):
-        return "VP9"
-    return codec.split()[0]
 
 
 def encoder_vendor_logo_key(encoder_codec: str = "", encoder_display: str = "") -> str | None:

@@ -1,15 +1,14 @@
 """Multi-Trim FFmpeg filter graph, stream probing, compatibility, and verification helpers.
 
 Pure Python (no Qt) module shared by ``RenderThread`` (universal ``filter_complex``
-Multi-Trim exports) and ``smart_renderer.hybrid_smart_renderer`` (stream-copy validation,
-frame-quantized Mode B audio alignment, and post-join verification).
+Multi-Trim exports) and ``smart_renderer.export_original_trimmed`` (stream-copy validation,
+frame-quantized audio alignment, and post-join verification).
 """
 from __future__ import annotations
 
 import json
 import math
 import os
-import re
 import subprocess
 import sys
 from fractions import Fraction
@@ -419,13 +418,6 @@ def probe_video_packets(
     }
 
 
-def _quote_cmd_arg(value: str) -> str:
-    val = str(value).replace('"', '\\"')
-    if any(ch in val for ch in (' ', '\t', ';', '[', ']', '(', ')', ',', '&', '|')) or not val:
-        return f'"{val}"'
-    return val
-
-
 def build_multi_trim_filter_complex(
     ranges: Sequence[tuple[float, float]],
     *,
@@ -771,11 +763,3 @@ def build_short_segment_codec_args(
 
     args += ["-video_track_timescale", "90000", "-tag:v", str(tag)]
     return args
-
-
-def fps_arg_from_text(fps_text: str) -> str:
-    """Parse ``-r N`` string when FPS is non-Original, else empty string."""
-    if not fps_text or "Original" in fps_text:
-        return ""
-    match = re.search(r"(\d+)", fps_text)
-    return f"-r {match.group(1)} " if match else ""
