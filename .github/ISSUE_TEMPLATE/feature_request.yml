@@ -1,0 +1,35 @@
+name: "✨ Feature Request"
+description: "Suggest a new feature or improvement for Steempeg."
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: "Summary & Motivation"
+      description: "What problem would this solve, or why would this feature be useful?"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Proposed Behavior / UI Idea"
+      description: "Describe how you imagine this working in Steempeg."
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: "Target Platforms"
+      options:
+        - label: "Windows"
+        - label: "Linux Desktop"
+        - label: "Steam Deck (SteamOS)"
+
+  - type: textarea
+    id: references
+    attributes:
+      label: "Mockups / References"
+      description: "Optional screenshots, sketches, or links to similar behavior in other apps."

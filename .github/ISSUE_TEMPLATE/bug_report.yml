@@ -1,0 +1,153 @@
+name: "🐛 Bug Report"
+description: "Report a bug, crash, playback glitch, or rendering failure in Steempeg."
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Before you submit (please read)
+        - **Update first:** Make sure you are on the [latest release](https://github.com/applejuicy23/steempeg/releases/latest).
+        - **Search duplicates:** Check open and closed issues before filing a new one.
+        - **One bug per issue:** Open separate issues for unrelated problems.
+        - **Attach both logs:** Issues without logs or clear reproduction details may be closed as incomplete.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Affected Area"
+      description: "Which part of Steempeg has the problem?"
+      options:
+        - "Rendering / Export (FFmpeg / Hardware Encoder / Queue)"
+        - "Playback / Timeline / Trimming (MPV / PyAV)"
+        - "Library / Clips / Detection / Tags & Notes"
+        - "UI / Layout / Scaling / Fullscreen / Themes"
+        - "Startup / Crash / Updates / Install"
+        - "Other"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: "Steempeg Version"
+      description: "Found in the title bar or **About** dialog (e.g. `v64`)."
+      placeholder: "v64"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: build_type
+    attributes:
+      label: "Build Type"
+      description: "How are you running Steempeg?"
+      options:
+        - "Windows Packaged (Steempeg.exe / Installer)"
+        - "Windows Portable"
+        - "Linux Portable / Pack"
+        - "Steam Deck (SteamOS)"
+        - "Bazzite Linux"
+        - "From source (python -m steempeg)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: "Operating System"
+      options:
+        - "Windows 11"
+        - "Windows 10"
+        - "SteamOS (Steam Deck)"
+        - "Bazzite Linux"
+        - "Linux (Arch / EndeavourOS / CachyOS / Manjaro)"
+        - "Linux (Fedora / Nobara)"
+        - "Linux (Ubuntu / Debian / Mint / Pop!_OS)"
+        - "Linux (Other)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: system_info
+    attributes:
+      label: "Hardware & Runtime Info"
+      description: "Paste the `--- SYSTEM ENVIRONMENT ---` block from the top of `steempeg_*.log`, OR open **About → ⓘ (Client Information) → Copy** and paste it here."
+      placeholder: |
+        OS: ...
+        CPU: ...
+        GPU: ...
+        RAM: ...
+        Display: ...
+        Steempeg: ...
+        Media: FFmpeg ... | FFprobe ... | PyAV ... | MPV ...
+        Runtime: Python ... | PySide6 ... | Qt ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "Problem Description"
+      description: "Clearly describe what happened and what you expected to happen instead."
+      placeholder: "What went wrong? What did you expect?"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Steps to Reproduce"
+      description: "List the exact steps and mention how often it happens (Always / Sometimes / Only specific clips or games)."
+      placeholder: |
+        1. Open Steempeg and select ...
+        2. Click ...
+        3. See error ...
+
+        Reproducibility: Always / Sometimes / Only specific clip
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Log Files (Required)"
+      description: |
+        Click **Logs → Open logs folder** inside Steempeg and drag-and-drop **BOTH** log files from the session where the bug occurred:
+        1. `steempeg_YYYYMMDD_HHMMSS.log` (App + FFmpeg)
+        2. `mpv_pyav_YYYYMMDD_HHMMSS.log` (MPV + PyAV)
+
+        If Steempeg fails to start, open `<Steempeg folder>/logs/` directly.
+      placeholder: "Drag and drop both .log files here (or explain why logs could not be generated)."
+    validations:
+      required: true
+
+  - type: textarea
+    id: media_and_screenshots
+    attributes:
+      label: "Screenshots / Video & Clip Details"
+      description: "Optional but very helpful: drag-and-drop screenshots or a short recording, plus clip details (game name, codec, resolution/FPS, Direct Copy vs Re-encode, healthy vs damaged/recovered clip)."
+      placeholder: |
+        Game / Clip info: ...
+        Render settings: ...
+        Screenshots / video: (drag and drop here)
+
+  - type: textarea
+    id: troubleshooting
+    attributes:
+      label: "What Have You Already Tried? / Workarounds"
+      description: "List anything you already tested (different encoder, toggling Re-encoding or Smart Renderer, changing hwdec, clearing cache, another clip) and any workaround that helped."
+      placeholder: |
+        - Tried: ...
+        - Workaround that helped (if any): ...
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "Submission Checklist"
+      options:
+        - label: "I am using the latest Steempeg release (or explained above why not)."
+          required: true
+        - label: "I searched existing open and closed issues to avoid duplicates."
+          required: true
+        - label: "I attached both `steempeg_*.log` and `mpv_pyav_*.log` (or explained why logs could not be generated)."
+          required: true
