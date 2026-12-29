@@ -74,3 +74,9 @@ github_changelogs_dump.txt
 
 # --- Local investigation notes ---
 mpvfullscreenguide.md
+
+# --- Local architecture atlas (generated locally, never pushed) ---
+docs/PROJECT_MAP.md
+docs/PROJECT_MAP.png
+docs/PROJECT_MAP.html
+scripts/build_project_map.py
