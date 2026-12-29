@@ -166,13 +166,16 @@ class NoteHoverCard(QFrame):
 
     def _apply_theme(self) -> None:
         p = ut.active_palette()
-        self._panel.setStyleSheet(f"""
+        ut.set_stylesheet_if_changed(
+            self._panel,
+            f"""
             QFrame#NoteHoverPanel {{
                 background-color: {p.tooltip_bg};
                 border: 1px solid {p.border_card};
                 border-radius: 10px;
             }}
-        """)
+        """,
+        )
 
     def owner(self) -> Optional[QWidget]:
         return self._owner
@@ -382,24 +385,31 @@ class NoteEditorPopup(QFrame):
             10 if compact else 12,
             8 if compact else 10,
         )
-        self._panel.setStyleSheet(f"""
+        ut.set_stylesheet_if_changed(
+            self._panel,
+            f"""
             QFrame#NoteEditorPanel {{
                 background-color: {p.bg_card};
                 border: 1px solid {p.border_card};
                 border-radius: 14px;
             }}
-        """)
-        self.lbl_title.setStyleSheet(
+        """,
+        )
+        ut.set_stylesheet_if_changed(
+            self.lbl_title,
             f"color: #efefef; font-family: {tok.FONT_APP}; "
             f"font-size: {12 if compact else 13}px; font-weight: 700; "
-            f"background: transparent; border: none;"
+            f"background: transparent; border: none;",
         )
-        self.lbl_subtitle.setStyleSheet(
+        ut.set_stylesheet_if_changed(
+            self.lbl_subtitle,
             f"color: #8f8f9c; font-family: {tok.FONT_APP}; "
             f"font-size: {10 if compact else 11}px; "
-            f"background: transparent; border: none;"
+            f"background: transparent; border: none;",
         )
-        self.editor.setStyleSheet(f"""
+        ut.set_stylesheet_if_changed(
+            self.editor,
+            f"""
             QPlainTextEdit#NoteEditorInput {{
                 background-color: {p.bg_elevated};
                 color: #ececec;
@@ -413,10 +423,12 @@ class NoteEditorPopup(QFrame):
             QPlainTextEdit#NoteEditorInput:focus {{
                 border: 1px solid #b29ae7;
             }}
-        """)
-        self.lbl_chars.setStyleSheet(
+        """,
+        )
+        ut.set_stylesheet_if_changed(
+            self.lbl_chars,
             f"color: #848490; font-family: {tok.FONT_APP}; font-size: 10px; "
-            f"background: transparent; border: none;"
+            f"background: transparent; border: none;",
         )
         sec_style = f"""
             QPushButton {{
@@ -455,9 +467,10 @@ class NoteEditorPopup(QFrame):
                 color: #ffb3b3;
             }}
         """
-        self.btn_cancel.setStyleSheet(sec_style)
-        self.btn_clear.setStyleSheet(clear_style)
-        self.btn_save.setStyleSheet(
+        ut.set_stylesheet_if_changed(self.btn_cancel, sec_style)
+        ut.set_stylesheet_if_changed(self.btn_clear, clear_style)
+        ut.set_stylesheet_if_changed(
+            self.btn_save,
             ut.tags_add_button_stylesheet(
                 font=11 if compact else 12,
                 pad_v=4 if compact else 5,
@@ -465,7 +478,7 @@ class NoteEditorPopup(QFrame):
                 min_h=20 if compact else 24,
                 radius=8,
                 border=1 if compact else 2,
-            )
+            ),
         )
         self.adjustSize()
 

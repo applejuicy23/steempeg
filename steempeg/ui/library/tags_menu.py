@@ -138,8 +138,8 @@ class _InlineColorPicker(QWidget):
         self._hex_edit.setText(self._current)
         self._hex_edit.blockSignals(False)
         for col, btn in self._swatch_btns.items():
-            btn.setStyleSheet(
-                _swatch_button_style(col, selected=(col == self._current), side=18)
+            ut.set_stylesheet_if_changed(
+                btn, _swatch_button_style(col, selected=(col == self._current), side=18)
             )
 
     def _select_preset(self, color: str) -> None:
@@ -155,8 +155,8 @@ class _InlineColorPicker(QWidget):
             if norm:
                 self._current = norm
                 for col, btn in self._swatch_btns.items():
-                    btn.setStyleSheet(
-                        _swatch_button_style(col, selected=(col == norm), side=18)
+                    ut.set_stylesheet_if_changed(
+                        btn, _swatch_button_style(col, selected=(col == norm), side=18)
                     )
                 self.color_picked.emit(norm)
 
@@ -278,19 +278,23 @@ class _TagRowWidget(QFrame):
         else:
             bg = p.button_secondary_bg
             border = p.border_card
-        self.setStyleSheet(f"""
+        ut.set_stylesheet_if_changed(
+            self,
+            f"""
             QFrame#TagRowFrame {{
                 background-color: {bg};
                 border: 1px solid {border};
                 border-radius: 10px;
             }}
-        """)
+        """,
+        )
 
     def _apply_filter_btn_style(self) -> None:
-        p = ut.active_palette()
         font_px = 11 if self._compact else 12
         fg = "#ffffff" if self._active else "#e0e0e0"
-        self.btn_filter.setStyleSheet(f"""
+        ut.set_stylesheet_if_changed(
+            self.btn_filter,
+            f"""
             QPushButton#TagRowFilterBtn {{
                 background: transparent;
                 border: none;
@@ -304,7 +308,8 @@ class _TagRowWidget(QFrame):
             QPushButton#TagRowFilterBtn:hover {{
                 color: #ffffff;
             }}
-        """)
+        """,
+        )
 
     def _mini_icon_btn_style(self) -> str:
         return f"""
@@ -625,16 +630,18 @@ class TagsMenu(QWidget):
         self._inner_layout.setContentsMargins(inner_m, inner_m, inner_m, inner_m)
         self._inner_layout.setSpacing(gap)
 
-        self.container.setStyleSheet(
-            ut.filter_menu_container_stylesheet(radius=pill_r + 2)
+        ut.set_stylesheet_if_changed(
+            self.container, ut.filter_menu_container_stylesheet(radius=pill_r + 2)
         )
         cap_style = ut.filter_menu_capsule_stylesheet(
             radius=pill_r, title_font=title_font
         )
         for cap in (self._create_capsule, self._list_capsule):
-            cap.setStyleSheet(cap_style)
+            ut.set_stylesheet_if_changed(cap, cap_style)
 
-        self.input_new_tag.setStyleSheet(_line_edit_style(compact=compact))
+        ut.set_stylesheet_if_changed(
+            self.input_new_tag, _line_edit_style(compact=compact)
+        )
         self._set_create_color(self._create_color)
 
         add_style = ut.tags_add_button_stylesheet(
@@ -645,8 +652,9 @@ class TagsMenu(QWidget):
             radius=8,
             border=1 if compact else 2,
         )
-        self.btn_add_tag.setStyleSheet(add_style)
-        self.btn_show_all.setStyleSheet(
+        ut.set_stylesheet_if_changed(self.btn_add_tag, add_style)
+        ut.set_stylesheet_if_changed(
+            self.btn_show_all,
             f"""
             QPushButton {{
                 background: transparent;
@@ -662,7 +670,7 @@ class TagsMenu(QWidget):
                 border-color: #b29ae7;
                 color: #ffffff;
             }}
-            """
+            """,
         )
 
     def refresh(

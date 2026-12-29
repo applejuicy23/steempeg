@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from steempeg.ui import design_tokens as tok
+from steempeg.ui import ui_theme as ut
 from steempeg.ui.ui_density import COMFORT, UiDensity
 
 LIBRARY_TAB_MIME = "application/x-steempeg-library-tab"
@@ -116,7 +117,10 @@ class LibraryTabWidget(QFrame):
         self.setMinimumWidth(text_w + close_w + d.tab_pad_l + pad_r + 6)
 
     def set_active(self, active: bool) -> None:
-        self._active = bool(active)
+        new_active = bool(active)
+        if getattr(self, "_active", None) is new_active:
+            return
+        self._active = new_active
         self._apply_style()
 
     def _emit_close(self) -> None:
@@ -124,13 +128,14 @@ class LibraryTabWidget(QFrame):
 
     def _apply_style(self) -> None:
         d = self._density
-        self.setStyleSheet(
+        ut.set_stylesheet_if_changed(
+            self,
             _tab_qss(
                 d.tab_font,
                 d.tab_radius,
                 active=self._active,
                 hover=self._hovered and not self._active,
-            )
+            ),
         )
 
     def enterEvent(self, event):
@@ -138,7 +143,7 @@ class LibraryTabWidget(QFrame):
         # force_app_cursor_resync() unsetCursor's the chain after Leave — restore hand.
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         if self._closable:
-            self._close.setStyleSheet(_CLOSE_VISIBLE)
+            ut.set_stylesheet_if_changed(self._close, _CLOSE_VISIBLE)
             self._close.setCursor(Qt.CursorShape.PointingHandCursor)
         self._apply_style()
         super().enterEvent(event)
@@ -146,7 +151,7 @@ class LibraryTabWidget(QFrame):
     def leaveEvent(self, event):
         self._hovered = False
         if self._closable:
-            self._close.setStyleSheet(_CLOSE_HIDDEN)
+            ut.set_stylesheet_if_changed(self._close, _CLOSE_HIDDEN)
         self._apply_style()
         super().leaveEvent(event)
 
@@ -159,7 +164,7 @@ class LibraryTabWidget(QFrame):
             _QApp.sendEvent(self, QEvent(QEvent.Type.Leave))
             self._hovered = False
             if self._closable:
-                self._close.setStyleSheet(_CLOSE_HIDDEN)
+                ut.set_stylesheet_if_changed(self._close, _CLOSE_HIDDEN)
             self._apply_style()
 
             def _resync_lights() -> None:

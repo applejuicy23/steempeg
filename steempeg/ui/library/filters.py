@@ -601,25 +601,6 @@ class FilterMenu(PillPaintDragMixin, QWidget):
             pass
         return self._filter_host_height()
 
-    def _filter_shell_is_small(self) -> bool:
-        """Deck / small-laptop class may use wide 3-col; big desks stay stacked."""
-        try:
-            from steempeg.ui.portable.sheets import portable_shell_is_deck_native
-
-            app = getattr(self, "app", None)
-            if portable_shell_is_deck_native(app=app):
-                return True
-        except Exception:
-            pass
-        w = self._filter_shell_width()
-        h = self._filter_shell_height()
-        # Wider/taller than Deck native → classic vertical filters (scroll OK).
-        if w > 1400 or (h > 0 and h > 900):
-            return False
-        if w <= 0:
-            return True
-        return w <= 1400 and (h <= 0 or h <= 900)
-
     def _filter_host_height(self) -> int:
         app = getattr(self, "app", None)
         pill = getattr(app, "btn_filter_pill", None) if app is not None else None
@@ -1040,20 +1021,17 @@ class FilterMenu(PillPaintDragMixin, QWidget):
         if getattr(self, "_bottom_layout", None) is not None:
             self._bottom_layout.setContentsMargins(0, 2, 0, 0)
 
-        self.container.setStyleSheet(
-            ut.filter_menu_container_stylesheet(radius=pill_r + 2)
+        ut.set_stylesheet_if_changed(
+            self.container, ut.filter_menu_container_stylesheet(radius=pill_r + 2)
         )
 
+        cap_qss = ut.filter_menu_capsule_stylesheet(radius=pill_r, title_font=title_font)
         for capsule in self.findChildren(QFrame, "CategoryCapsule"):
-            capsule.setStyleSheet(
-                ut.filter_menu_capsule_stylesheet(radius=pill_r, title_font=title_font)
-            )
+            ut.set_stylesheet_if_changed(capsule, cap_qss)
             lay = capsule.layout()
             if lay is not None:
                 lay.setContentsMargins(cap_m, cap_m, cap_m, cap_m)
                 lay.setSpacing(4 if compact else 8)
-
-        from steempeg.ui import ui_theme as ut
 
         self._PILL_BTN_STYLE = ut.filter_chip_button_stylesheet(
             font=font,
@@ -1074,7 +1052,7 @@ class FilterMenu(PillPaintDragMixin, QWidget):
                 getattr(self, "folders_container", None),
                 getattr(self, "tags_container", None),
             ):
-                btn.setStyleSheet(self._PILL_BTN_STYLE)
+                ut.set_stylesheet_if_changed(btn, self._PILL_BTN_STYLE)
 
         unified = ut.filter_action_button_stylesheet(
             font=font,
@@ -1089,8 +1067,8 @@ class FilterMenu(PillPaintDragMixin, QWidget):
             .replace("#6b5a8e", "#e05555")
             .replace("#b29ae7", "#ff7777")
         )
-        self.btn_clear.setStyleSheet(clear_style)
-        self.btn_apply.setStyleSheet(unified)
+        ut.set_stylesheet_if_changed(self.btn_clear, clear_style)
+        ut.set_stylesheet_if_changed(self.btn_apply, unified)
 
         # Date/time BlockCombo fields
         from steempeg.ui.widgets.block_combo import BlockCombo
@@ -1101,8 +1079,6 @@ class FilterMenu(PillPaintDragMixin, QWidget):
 
         bc_pad = "0px" if compact else "0px"
         bc_font = 11 if compact else 13
-        from steempeg.ui import ui_theme as ut
-
         if ut.get_ui_theme() != ut.UI_THEME_DEFAULT:
             bc = ut.combo_chrome_colors()
             field_bg, field_border = bc.field_bg, bc.field_border
@@ -1122,22 +1098,24 @@ class FilterMenu(PillPaintDragMixin, QWidget):
             combo.style_error = normal.replace(
                 f"border: 1px solid {field_border};", "border: 2px solid #ff4444;"
             )
-            combo.setStyleSheet(combo.style_normal if combo.is_valid() else combo.style_error)
+            ut.set_stylesheet_if_changed(
+                combo, combo.style_normal if combo.is_valid() else combo.style_error
+            )
             apply_dark_combo_popup(combo, dense=dense)
 
         dt_style = self._date_time_input_style_for(dense)
         if dt_style:
             cap_lbl = f"color: #888888; font-weight: bold; font-size: {10 if compact else 12}px;"
             for w in self.findChildren(QDateEdit):
-                w.setStyleSheet(dt_style)
+                ut.set_stylesheet_if_changed(w, dt_style)
                 w.setMaximumWidth(16777215)
             for w in self.findChildren(QTimeEdit):
-                w.setStyleSheet(dt_style)
+                ut.set_stylesheet_if_changed(w, dt_style)
                 w.setMaximumWidth(16777215)
             for lbl in self.findChildren(QLabel):
                 ss = lbl.styleSheet() or ""
                 if "#888888" in ss and "font-weight: bold" in ss:
-                    lbl.setStyleSheet(cap_lbl)
+                    ut.set_stylesheet_if_changed(lbl, cap_lbl)
 
         games_min = self._games_row_px()
         self._games_scroll.setMinimumHeight(games_min)
@@ -1978,6 +1956,8 @@ class FilterMenu(PillPaintDragMixin, QWidget):
             table.setUpdatesEnabled(True)
             if hasattr(self.app, "apply_sorting"):
                 self.app.apply_sorting()
+            elif hasattr(self.app, "apply_clips_sorting"):
+                self.app.apply_clips_sorting()
             elif hasattr(self.app, "fast_sync_grid"):
                 self.app.fast_sync_grid()
             if hasattr(self.app, "_update_library_count_label"):
@@ -2518,6 +2498,8 @@ class FilterMenu(PillPaintDragMixin, QWidget):
             self.app._restore_library_after_filter_change(scroll_top=False)
         elif hasattr(self.app, "apply_sorting"):
             self.app.apply_sorting()
+        elif hasattr(self.app, "apply_clips_sorting"):
+            self.app.apply_clips_sorting()
         elif hasattr(self.app, 'fast_sync_grid'):
             self.app.fast_sync_grid()
             if hasattr(self.app, "_sync_progressive_grid_filter_visibility"):

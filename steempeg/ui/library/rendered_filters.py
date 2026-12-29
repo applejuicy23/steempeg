@@ -192,13 +192,12 @@ class RenderedFilterMenu(PillPaintDragMixin, QWidget):
         if getattr(self, "_bottom_layout", None) is not None:
             self._bottom_layout.setContentsMargins(0, 6 if compact else 10, 0, 0)
 
-        self.container.setStyleSheet(
-            ut.filter_menu_container_stylesheet(radius=pill_r + 2)
+        ut.set_stylesheet_if_changed(
+            self.container, ut.filter_menu_container_stylesheet(radius=pill_r + 2)
         )
+        cap_qss = ut.filter_menu_capsule_stylesheet(radius=pill_r, title_font=title_font)
         for capsule in self.findChildren(QFrame, "CategoryCapsule"):
-            capsule.setStyleSheet(
-                ut.filter_menu_capsule_stylesheet(radius=pill_r, title_font=title_font)
-            )
+            ut.set_stylesheet_if_changed(capsule, cap_qss)
             lay = capsule.layout()
             if lay is not None:
                 lay.setContentsMargins(cap_m, cap_m, cap_m, cap_m)
@@ -216,7 +215,7 @@ class RenderedFilterMenu(PillPaintDragMixin, QWidget):
             if btn in (self.btn_clear, self.btn_apply):
                 continue
             if btn.isCheckable():
-                btn.setStyleSheet(self._PILL_BTN_STYLE)
+                ut.set_stylesheet_if_changed(btn, self._PILL_BTN_STYLE)
 
         unified = ut.filter_action_button_stylesheet(
             font=font,
@@ -231,8 +230,8 @@ class RenderedFilterMenu(PillPaintDragMixin, QWidget):
             .replace("#6b5a8e", "#e05555")
             .replace("#b29ae7", "#ff7777")
         )
-        self.btn_clear.setStyleSheet(clear_style)
-        self.btn_apply.setStyleSheet(unified)
+        ut.set_stylesheet_if_changed(self.btn_clear, clear_style)
+        ut.set_stylesheet_if_changed(self.btn_apply, unified)
 
     _PILL_BTN_STYLE = """
         QPushButton {

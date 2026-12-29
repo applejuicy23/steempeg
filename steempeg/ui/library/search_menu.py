@@ -129,22 +129,30 @@ class LibrarySearchPopup(QFrame):
         status_px = 10
         clear_sz = 20 if compact else 22
 
-        self._panel.setStyleSheet(f"""
+        ut.set_stylesheet_if_changed(
+            self._panel,
+            f"""
             QFrame#LibrarySearchPanel {{
                 background-color: {p.bg_card};
                 border: 1px solid {p.border_card};
                 border-radius: 14px;
             }}
-        """)
-        self._input_box.setStyleSheet(f"""
+        """,
+        )
+        ut.set_stylesheet_if_changed(
+            self._input_box,
+            f"""
             QFrame#LibrarySearchInputBox {{
                 background-color: {p.bg_elevated};
                 border: 1px solid {p.border_card};
                 border-radius: 9px;
             }}
-        """)
+        """,
+        )
         self._icon_lbl.setPixmap(build_search_icon(13, "#b8b8b8").pixmap(13, 13))
-        self.input_search.setStyleSheet(f"""
+        ut.set_stylesheet_if_changed(
+            self.input_search,
+            f"""
             QLineEdit#LibrarySearchInput {{
                 background: transparent;
                 border: none;
@@ -155,9 +163,12 @@ class LibrarySearchPopup(QFrame):
                 padding: 4px 0px;
                 selection-background-color: #6b5a8e;
             }}
-        """)
+        """,
+        )
         self.btn_clear.setFixedSize(clear_sz, clear_sz)
-        self.btn_clear.setStyleSheet(f"""
+        ut.set_stylesheet_if_changed(
+            self.btn_clear,
+            f"""
             QPushButton#LibrarySearchClearBtn {{
                 background: transparent;
                 border: none;
@@ -176,8 +187,11 @@ class LibrarySearchPopup(QFrame):
                 background-color: #3a324a;
                 color: #ffffff;
             }}
-        """)
-        self.lbl_status.setStyleSheet(f"""
+        """,
+        )
+        ut.set_stylesheet_if_changed(
+            self.lbl_status,
+            f"""
             QLabel#LibrarySearchStatus {{
                 background: transparent;
                 border: none;

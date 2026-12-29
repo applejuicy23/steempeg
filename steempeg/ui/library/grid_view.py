@@ -1125,7 +1125,7 @@ class ClipCard(qtw.QWidget):
         badge.setText(str(idx))
         qb = getattr(self, "_spec", None).queue_badge if getattr(self, "_spec", None) else 26
         th = getattr(self, "_th", 144)
-        badge.setStyleSheet(status_dot_style(color, size=qb))
+        _ut.set_stylesheet_if_changed(badge, status_dot_style(color, size=qb))
         # Bottom-left of the thumbnail, clear of the FG/CLIP tag on the right.
         inset = _overlay_inset(getattr(self, "_spec", None))
         badge.move(inset, th - qb - inset)
