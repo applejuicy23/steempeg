@@ -3,8 +3,8 @@
 Pure filesystem helpers - no Qt.
 """
 from steempeg.core.dash import repair
+from steempeg.core.dash.mpd import parse_duration_seconds
 import os
-import re
 
 
 def folder_size_bytes(path):
@@ -17,21 +17,6 @@ def folder_size_bytes(path):
             if not os.path.islink(fp):
                 total += os.path.getsize(fp)
     return total
-
-def parse_duration_seconds(mpd_content):
-    """Read the clip length in seconds from the mpd's mediaPresentationDuration.
-    Returns None if it is not present."""
-    m = re.search(
-        r'mediaPresentationDuration="PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?"',
-        mpd_content,
-    )
-    if not m:
-        return None
-    # raw values, they can be odd like 80 minutes and 0 hours
-    hours = int(m.group(1)) if m.group(1) else 0
-    minutes = int(m.group(2)) if m.group(2) else 0
-    seconds = float(m.group(3)) if m.group(3) else 0.0
-    return hours * 3600 + minutes * 60 + seconds
 
 
 def _append_mpd_for_folder(folder: str, mpd_paths: list, *, readonly: bool = False) -> bool:

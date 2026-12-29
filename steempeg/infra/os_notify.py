@@ -491,22 +491,3 @@ def notify_render_event(
         return False
     get_os_notifier(parent).show(title, body, kind=kind, play_sound=play_sound)
     return True
-
-
-def notify_new_clip(
-    title: str,
-    body: str,
-    clip_path: str,
-    *,
-    parent: QWidget | None = None,
-    play_sound: bool = True,
-) -> bool:
-    """Posts an OS toast whose click opens ``clip_path`` in the running app."""
-    get_os_notifier(parent).show(
-        title,
-        body,
-        kind=NotifyKind.SUCCESS,
-        play_sound=play_sound,
-        launch=new_clip_toast_launch(clip_path),
-    )
-    return True

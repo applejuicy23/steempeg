@@ -1115,19 +1115,6 @@ def _fetch_pages_release_rows(*, timeout: float) -> list[dict] | None:
     return cleaned
 
 
-def _fetch_releases_from_pages(*, timeout: float) -> list[ReleaseEntry] | None:
-    """Read the release list and notes published with the site.
-
-    Returns None when Pages has no catalog yet or the file cannot be read,
-    so the caller can fall back to the GitHub API.
-    """
-    rows = _fetch_pages_release_rows(timeout=timeout)
-    if not rows:
-        return None
-    releases = _entries_from_rows(rows)
-    return releases or None
-
-
 def _merge_asset_lists(site_assets: list | None, github_assets: list | None) -> list[dict]:
     """Union of two asset lists. A GitHub row with a download URL wins on a name clash."""
     by_name: dict[str, dict] = {}

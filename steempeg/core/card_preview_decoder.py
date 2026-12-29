@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import io
-import logging
 import os
 from pathlib import Path
 import pickle

@@ -37,15 +37,8 @@ def _thumb_key(file_path: str, mtime: float) -> str:
     ).hexdigest()[:20]
 
 
-def screenshot_thumb_path(cache_dir: str, file_path: str, mtime: float) -> str:
-    """Stable thumb path keyed by file path + mtime (seconds)."""
-    folder = os.path.join(cache_dir, THUMB_DIR)
-    os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, f"{_thumb_key(file_path, mtime)}.jpg")
-
-
 def screenshot_thumb_path_nostat(cache_dir: str, file_path: str, mtime: float) -> str:
-    """Same as ``screenshot_thumb_path`` but does not create the folder."""
+    """Stable thumb path keyed by file path + mtime (seconds), without creating the folder."""
     return os.path.join(cache_dir, THUMB_DIR, f"{_thumb_key(file_path, mtime)}.jpg")
 
 
