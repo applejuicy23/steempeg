@@ -66,6 +66,42 @@ class _ThumbnailLabel(qtw.QLabel):
         super().__init__(parent)
         self._reveal: Optional[qtc.QVariantAnimation] = None
         self._plate: Optional[qtg.QPixmap] = None
+        self._live_frame: Optional[qtg.QImage] = None
+        self._live_radii: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+        self._live_clip_key: Optional[tuple[int, int, tuple[float, float, float, float]]] = None
+        self._live_clip_path: Optional[qtg.QPainterPath] = None
+
+    def _ensure_live_clip_path(self) -> qtg.QPainterPath:
+        w, h = self.width(), self.height()
+        key = (w, h, self._live_radii)
+        if self._live_clip_path is None or self._live_clip_key != key:
+            tl, tr, br, bl = self._live_radii
+            self._live_clip_path = _asymmetric_round_rect(
+                float(w), float(h), tl, tr, br, bl, inset=1.0
+            )
+            self._live_clip_key = key
+        return self._live_clip_path
+
+    def set_live_frame(
+        self,
+        image: Optional[qtg.QImage],
+        radii: tuple[int, int, int, int] = (0, 0, 0, 0),
+    ) -> None:
+        if image is None or image.isNull():
+            had = self._live_frame is not None
+            self._live_frame = None
+            if had:
+                self.update()
+            return
+        self._live_frame = image
+        self._live_radii = tuple(float(r) for r in radii)
+        self.update()
+
+    def update_live_radii(self, radii: tuple[int, int, int, int]) -> None:
+        self._live_radii = tuple(float(r) for r in radii)
+        self._live_clip_key = None
+        if self._live_frame is not None:
+            self.update()
 
     def is_revealing(self) -> bool:
         return self._reveal is not None
@@ -102,6 +138,22 @@ class _ThumbnailLabel(qtw.QLabel):
         self.update()
 
     def paintEvent(self, event) -> None:
+        live = self._live_frame
+        if live is not None and not live.isNull():
+            w, h = float(self.width()), float(self.height())
+            if w > 0.0 and h > 0.0:
+                path = self._ensure_live_clip_path()
+                painter = qtg.QPainter(self)
+                painter.setRenderHint(qtg.QPainter.RenderHint.Antialiasing, True)
+                painter.setRenderHint(qtg.QPainter.RenderHint.SmoothPixmapTransform, True)
+                painter.setClipPath(path)
+                painter.fillPath(path, qtg.QColor(_clip_plate_color()))
+                painter.drawImage(
+                    qtc.QRectF(0.0, 0.0, w, h),
+                    live,
+                    qtc.QRectF(live.rect()),
+                )
+            return
         animation = self._reveal
         if animation is None:
             super().paintEvent(event)
@@ -370,12 +422,15 @@ class ClipCard(qtw.QWidget):
         queue_color: Optional[str] = None,
         on_left_click: Optional[Callable[[qtc.QMouseEvent], None]] = None,
         on_right_click: Optional[Callable[[qtc.QMouseEvent], None]] = None,
+        on_hover_preview_enter: Optional[Callable[["ClipCard"], None]] = None,
+        on_hover_preview_leave: Optional[Callable[["ClipCard"], None]] = None,
         card_size: Optional[str] = None,
         info_tip: Optional[str] = None,
         parent=None,
         *,
         thumb_image: qtg.QImage | None = None,
         tags: Sequence[tuple[str, str]] = (),
+        note: str = "",
     ):
         super().__init__(parent)
         from steempeg.ui.library.card_sizes import (
@@ -386,6 +441,9 @@ class ClipCard(qtw.QWidget):
         self.row_idx = row_idx
         self._on_left_click = on_left_click
         self._on_right_click = on_right_click
+        self._on_hover_preview_enter = on_hover_preview_enter
+        self._on_hover_preview_leave = on_hover_preview_leave
+        self._hover_preview_active = False
         self._selected = False
         self._hovered = False
         self._pressed = False
@@ -405,6 +463,7 @@ class ClipCard(qtw.QWidget):
         self._info_tip = (info_tip or "").strip()
         self._base_info_tip = self._info_tip
         self._tags: tuple[tuple[str, str], ...] = ()
+        self._note: str = ""
         self._tag_strip: Optional[TagStripMarquee] = None
         self._tag_dots: Optional[TagDotsWidget] = None
         self._left_footer_layout: Optional[qtw.QVBoxLayout] = None
@@ -514,6 +573,15 @@ class ClipCard(qtw.QWidget):
         self._queue_badge_timer: Optional[qtc.QTimer] = None
         self.set_queue_badge(queue_index, queue_color)
 
+        # Note indicator (bottom-left; shifts right beside queue badge when both show).
+        nb = 17 if self._spec.footer_mode == "info" else (20 if self._spec.footer_mode == "compact" else 22)
+        self.note_badge_label = qtw.QLabel(self.thumb_label)
+        self.note_badge_label.setFixedSize(nb, nb)
+        self.note_badge_label.setAlignment(qtc.Qt.AlignmentFlag.AlignCenter)
+        self.note_badge_label.setStyleSheet("background: transparent; border: none;")
+        self.note_badge_label.hide()
+        self._note_badge_px = nb
+
         text_widget = qtw.QWidget()
         self._footer_widget = text_widget
         text_widget.setStyleSheet(f"""
@@ -603,7 +671,7 @@ class ClipCard(qtw.QWidget):
                 text_layout.addWidget(tag_dots, 0, qtc.Qt.AlignmentFlag.AlignVCenter)
                 text_layout.addWidget(info_btn, 0, qtc.Qt.AlignmentFlag.AlignVCenter)
                 date_lbl.hide()
-                self.setToolTip(tip)
+                self._info_tip = tip
             else:
                 left_box = qtw.QWidget()
                 left_box.setStyleSheet("background: transparent; border: none;")
@@ -672,6 +740,110 @@ class ClipCard(qtw.QWidget):
             self.setMouseTracking(True)
         if tags:
             self.set_tags(tags)
+        if note:
+            self.set_note(note)
+
+    def _sync_metadata_tooltip(self) -> None:
+        parts: list[str] = []
+        if self._base_info_tip:
+            parts.append(self._base_info_tip)
+        if self._tags:
+            parts.append("Tags: " + ", ".join(name for name, _color in self._tags))
+        if self._note:
+            note_preview = self._note if len(self._note) <= 180 else self._note[:179].rstrip() + "…"
+            parts.append(f"Note: {note_preview}")
+        tip = "\n".join(parts)
+        self._info_tip = tip
+        self.setToolTip("")
+        if self._info_label is not None:
+            self._info_label.setToolTip(tip)
+
+    def set_hover_preview_frame(self, image: qtg.QImage) -> None:
+        """Render a live hover-preview frame inside the clipped thumbnail surface."""
+        if (
+            image is None
+            or image.isNull()
+            or self._pressed
+            or self._loading
+            or not self._hovered
+        ):
+            return
+        if self.thumb_label.is_revealing():
+            self.finish_thumbnail_reveal()
+        self._hover_preview_active = True
+        self.thumb_label.set_live_frame(image, self._radius_plan()["thumb"])
+
+    def stop_hover_preview(self) -> None:
+        """Drop any live hover-preview frame and restore the cached static poster."""
+        if not getattr(self, "_hover_preview_active", False):
+            return
+        self._hover_preview_active = False
+        self.thumb_label.set_live_frame(None)
+
+    def _notify_hover_preview_enter(self) -> None:
+        cb = getattr(self, "_on_hover_preview_enter", None)
+        if cb is None or self._pressed or self._loading or getattr(self, "_dim_dead", False):
+            return
+        cb(self)
+
+    def _notify_hover_preview_leave(self) -> None:
+        cb = getattr(self, "_on_hover_preview_leave", None)
+        if cb is not None:
+            cb(self)
+        else:
+            self.stop_hover_preview()
+
+    def note(self) -> str:
+        """Stored user note text attached to this card."""
+        return self._note
+
+    def set_note(self, text: str) -> None:
+        """Show/hide the bottom-left note badge and update hover/tooltip state."""
+        clean = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if clean == self._note:
+            return
+        self._note = clean
+        badge = getattr(self, "note_badge_label", None)
+        if badge is not None:
+            if clean:
+                from steempeg.ui.library.note_menu import build_note_badge_pixmap
+
+                dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+                px = int(getattr(self, "_note_badge_px", 20))
+                badge.setPixmap(build_note_badge_pixmap(px, dpr))
+                self._position_note_badge()
+                badge.show()
+                badge.raise_()
+            else:
+                from steempeg.ui.library.note_menu import hide_note_hover_card
+
+                hide_note_hover_card(owner=badge)
+                badge.hide()
+        self.setMouseTracking(bool(getattr(self, "_thumb_peek_enabled", False) or clean))
+        self._sync_metadata_tooltip()
+        self.update()
+
+    def _position_note_badge(self) -> None:
+        badge = getattr(self, "note_badge_label", None)
+        if badge is None:
+            return
+        inset = _overlay_inset(getattr(self, "_spec", None))
+        th = getattr(self, "_th", 144)
+        qbadge = getattr(self, "queue_index_badge", None)
+        x = inset
+        if qbadge is not None and not qbadge.isHidden():
+            x = inset + qbadge.width() + 4
+        y = th - badge.height() - inset
+        badge.move(x, y)
+        if self._note:
+            badge.raise_()
+
+    def _note_badge_hit(self, card_pos: qtc.QPoint) -> bool:
+        badge = getattr(self, "note_badge_label", None)
+        if not self._note or badge is None or not badge.isVisible():
+            return False
+        local = self.thumb_label.mapFrom(self, card_pos)
+        return badge.geometry().adjusted(-4, -4, 4, 4).contains(local)
 
     def tags(self) -> tuple[tuple[str, str], ...]:
         """Assigned ``[(name, hex_color), ...]`` tag badges shown on this card."""
@@ -700,16 +872,7 @@ class ClipCard(qtw.QWidget):
         if self._tag_dots is not None:
             self._tag_dots.set_tags(cleaned)
             self._tag_dots.setVisible(bool(cleaned))
-        if cleaned:
-            summary = "Tags: " + ", ".join(name for name, _color in cleaned)
-            tip = f"{self._base_info_tip}\n{summary}".strip() if self._base_info_tip else summary
-        else:
-            tip = self._base_info_tip
-        self._info_tip = tip
-        if self._spec.footer_mode == "info" or cleaned:
-            self.setToolTip(tip)
-        if self._info_label is not None:
-            self._info_label.setToolTip(tip)
+        self._sync_metadata_tooltip()
         if self._footer_widget is not None and self._footer_widget.layout() is not None:
             self._footer_widget.layout().activate()
         self.update()
@@ -800,6 +963,8 @@ class ClipCard(qtw.QWidget):
         overlay = getattr(self, "_load_overlay", None)
         if overlay is not None:
             overlay.set_clip_radii(ttl, ttr, tbr, tbl)
+        if getattr(self, "_hover_preview_active", False):
+            self.thumb_label.update_live_radii((ttl, ttr, tbr, tbl))
         self._refresh_clipped_thumb()
 
     def _refresh_clipped_thumb(self) -> None:
@@ -933,6 +1098,7 @@ class ClipCard(qtw.QWidget):
             self._stop_queue_badge_cycle()
             self._queue_badge_entries = []
             badge.hide()
+            self._position_note_badge()
             return
 
         prev = getattr(self, "_queue_badge_entries", None) or []
@@ -965,6 +1131,7 @@ class ClipCard(qtw.QWidget):
         badge.move(inset, th - qb - inset)
         badge.show()
         badge.raise_()
+        self._position_note_badge()
 
     def _ensure_queue_badge_cycle(self) -> None:
         timer = getattr(self, "_queue_badge_timer", None)
@@ -1002,6 +1169,7 @@ class ClipCard(qtw.QWidget):
         if overlay is None:
             return
         if self._loading:
+            self._notify_hover_preview_leave()
             # During press animation the thumbnail parent is temporarily hidden.
             # Prepare the live overlay now; it appears when the animation restores
             # the children, without cancelling a held click or snapping the scale.
@@ -1151,6 +1319,7 @@ class ClipCard(qtw.QWidget):
 
     def clear_chrome_hover(self) -> None:
         """Drop hover / thumb-peek chrome (tab switch, selection clear)."""
+        self._notify_hover_preview_leave()
         dirty = bool(self._hovered)
         self._hovered = False
         if getattr(self, "_thumb_peek_enabled", False):
@@ -1167,6 +1336,11 @@ class ClipCard(qtw.QWidget):
                 overlay.setGeometry(rect)
 
     def hideEvent(self, event) -> None:  # noqa: N802
+        badge = getattr(self, "note_badge_label", None)
+        if badge is not None:
+            from steempeg.ui.library.note_menu import hide_note_hover_card
+
+            hide_note_hover_card(owner=badge)
         if self._pressed:
             self._finish_press()
         self.finish_reveals()
@@ -1214,10 +1388,17 @@ class ClipCard(qtw.QWidget):
         if getattr(self, "_thumb_peek_enabled", False):
             pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
             self._set_thumb_hover(self.thumb_label.geometry().contains(pos))
+        self._notify_hover_preview_enter()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
         self._hovered = False
+        self._notify_hover_preview_leave()
+        badge = getattr(self, "note_badge_label", None)
+        if badge is not None:
+            from steempeg.ui.library.note_menu import hide_note_hover_card
+
+            hide_note_hover_card(owner=badge)
         # With grabMouse (press-scale), leaving the tile must not cancel the press —
         # release still arrives on this widget (same as ScreenshotPhoto).
         if self._pressed and self.mouseGrabber() is not self:
@@ -1236,8 +1417,19 @@ class ClipCard(qtw.QWidget):
                 self._animate_press_to(float(CARD_PRESS_SCALE) if inside else 1.0)
             event.accept()
             return
+        pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+        if self._note:
+            from steempeg.ui.library.note_menu import (
+                hide_note_hover_card,
+                show_note_hover_card,
+            )
+
+            badge = self.note_badge_label
+            if self._note_badge_hit(pos):
+                show_note_hover_card(badge, self._note)
+            else:
+                hide_note_hover_card(owner=badge)
         if getattr(self, "_thumb_peek_enabled", False):
-            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
             self._set_thumb_hover(self.thumb_label.geometry().contains(pos))
         super().mouseMoveEvent(event)
 
@@ -1263,6 +1455,7 @@ class ClipCard(qtw.QWidget):
             "badge_label",
             "health_dot",
             "queue_index_badge",
+            "note_badge_label",
             "status_badge_label",
         ):
             w = getattr(self, attr, None)
@@ -1400,6 +1593,12 @@ class ClipCard(qtw.QWidget):
         repaint_widget_margin(self)
 
     def mousePressEvent(self, event: qtc.QMouseEvent) -> None:
+        self._notify_hover_preview_leave()
+        badge = getattr(self, "note_badge_label", None)
+        if badge is not None:
+            from steempeg.ui.library.note_menu import hide_note_hover_card
+
+            hide_note_hover_card(owner=badge)
         if event.button() == qtc.Qt.MouseButton.RightButton and self._on_right_click is not None:
             self._on_right_click(event)
             event.accept()
