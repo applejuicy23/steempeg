@@ -183,7 +183,7 @@ def warmup_about_assets() -> None:
     try:
         t0 = time.perf_counter()
         from steempeg.infra.client_info import client_platform
-        from steempeg.ui.icon_assets import info_icon, load_pixmap
+        from steempeg.ui.icon_assets import info_icon, load_icon, load_pixmap
         from steempeg.ui.icon_utils import app_logo_pixmap
         from steempeg.ui.kofi_dialog import kofi_cup_pixmap, register_bundled_fredoka
 
@@ -687,6 +687,10 @@ class LifecycleMixin:
             sniper = getattr(self.custom_timeline.canvas, 'sniper', None)
             if sniper:
                 sniper.kill_worker()
+        card_hover_preview = getattr(self, '_card_hover_preview', None)
+        if card_hover_preview is not None:
+            card_hover_preview.shutdown()
+            self._card_hover_preview = None
                 
         # 2. Killing the frozen FFmpeg
         try:
@@ -783,6 +787,10 @@ class LifecycleMixin:
             sniper = getattr(self.custom_timeline.canvas, 'sniper', None)
             if sniper:
                 sniper.kill_worker()
+        card_hover_preview = getattr(self, '_card_hover_preview', None)
+        if card_hover_preview is not None:
+            card_hover_preview.shutdown()
+            self._card_hover_preview = None
         if hasattr(self, 'player') and self.player:
             try:
                 self.player.command('stop')
@@ -971,6 +979,14 @@ class LifecycleMixin:
             return
         webbrowser.open(resolve_kofi_url())
 
+    def open_github_issues_link(self):
+        """Open GitHub Issues in the default browser (used by About)."""
+        import webbrowser
+
+        from steempeg.infra.reports import GITHUB_ISSUES_URL
+
+        webbrowser.open(GITHUB_ISSUES_URL)
+
     def show_marker_settings(self):
         """Marker classes / CS2 pack / per-ID icon overrides."""
         from steempeg.ui.marker_settings_dialog import show_marker_settings_dialog
@@ -1123,7 +1139,7 @@ class LifecycleMixin:
 
         from steempeg.infra.client_info import client_platform
         from steempeg.ui.client_info_dialog import show_client_info_dialog
-        from steempeg.ui.icon_assets import info_icon, load_pixmap
+        from steempeg.ui.icon_assets import info_icon, load_icon, load_pixmap
         from steempeg.ui.icon_utils import app_logo_pixmap, apply_square_icon
 
         plat = client_platform()
@@ -1344,15 +1360,18 @@ class LifecycleMixin:
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
         btn_row.addStretch(1)
-        btn_report = QPushButton("🐛  Report a bug")
-        btn_report.setObjectName("AboutReportBtn")
-        btn_report.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_report.clicked.connect(self.show_report_dialog)
+        btn_issues = QPushButton(" GitHub Issues")
+        btn_issues.setObjectName("AboutGithubIssuesBtn")
+        btn_issues.setIcon(load_icon("github.jpg", 16))
+        btn_issues.setIconSize(QSize(16, 16))
+        btn_issues.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_issues.setToolTip("Open GitHub Issues to report a bug or request a feature")
+        btn_issues.clicked.connect(self.open_github_issues_link)
 
         btn_close = QPushButton("Close")
         btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_close.clicked.connect(dialog.accept)
-        btn_row.addWidget(btn_report)
+        btn_row.addWidget(btn_issues)
         if not load_hide_kofi(settings):
             from steempeg.ui.kofi_dialog import KofiSupportButton
 
@@ -1509,20 +1528,17 @@ class LifecycleMixin:
         menu.setStyleSheet(ut.logs_menu_stylesheet())
 
         action_app = menu.addAction("📄  App + FFmpeg logs")
-        action_mpv = menu.addAction("🎬  MPV player log")
+        action_mpv = menu.addAction("🎬  MPV + PyAV log")
         action_folder = menu.addAction("📂  Open logs folder")
         menu.addSeparator()
         action_clear_logs = menu.addAction("🧹  Clear old logs…")
         action_clear_cache = menu.addAction("🗑️  Clear cache…")
-        menu.addSeparator()
-        action_report = menu.addAction("🐛  Report a bug…")
 
         action_app.triggered.connect(self.open_current_log)
         action_mpv.triggered.connect(self.open_mpv_log)
         action_folder.triggered.connect(self.open_logs_folder)
         action_clear_logs.triggered.connect(self.confirm_clear_logs)
         action_clear_cache.triggered.connect(self.confirm_clear_cache)
-        action_report.triggered.connect(self.show_report_dialog)
 
         self.ui.btn_logs.setMenu(menu)
         self._logs_menu = menu
@@ -1558,9 +1574,9 @@ class LifecycleMixin:
         path = getattr(self, 'current_mpv_log_file', None)
         if path and os.path.exists(path):
             paths.open_in_file_manager(path)
-            logging.info("Opened MPV log: %s", path)
+            logging.info("Opened MPV + PyAV log: %s", path)
         else:
-            steempeg_warning(self.ui, "Logs", "MPV log file not found for this session.")
+            steempeg_warning(self.ui, "Logs", "MPV + PyAV log file not found for this session.")
 
     def confirm_clear_logs(self):
         logs_dir = getattr(self, 'logs_dir', None)

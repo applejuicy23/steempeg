@@ -20,10 +20,11 @@ from steempeg.core.preview_decoder import (
     HEIGHT as _SNIPER_H, WIDTH as _SNIPER_W, frame_rgb, preview_process,
 )
 from steempeg.core.rendered_media import resolve_ffmpeg_exe
-from steempeg.infra.logging import ffmpeg_cli_loglevel
+from steempeg.infra.logging import ffmpeg_cli_loglevel, get_media_logger
 from steempeg.infra import timeline_preview_cache as tpc
 
 _log = logging.getLogger(__name__)
+_media_log = get_media_logger()
 
 _SNIPER_CACHE_MAX = 160
 # Full-strip batch thumbs are only worth generating for the first N seconds of a clip.
@@ -537,8 +538,8 @@ class PreviewSniperWorker(QThread):
             chunk_path = _chunk_path_for(chunk_num)
 
         if not self._is_usable_media_file(init_path) or not self._is_usable_media_file(chunk_path):
-            _log.debug(
-                "Sniper PyAV miss sec=%s chunk=%s (init=%s chunk=%s missing)",
+            _media_log.debug(
+                "[PyAV/timeline] Sniper miss sec=%s chunk=%s (init=%s chunk=%s missing)",
                 sec, chunk_num, os.path.basename(init_path), os.path.basename(chunk_path),
             )
             return None
@@ -588,20 +589,20 @@ class PreviewSniperWorker(QThread):
             container.close()
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             if pixmap is not None and not pixmap.isNull():
-                _log.info(
-                    "Sniper PyAV ok sec=%s chunk=%s (%.0fms)",
+                _media_log.info(
+                    "[PyAV/timeline] Sniper ok sec=%s chunk=%s (%.0fms)",
                     sec, chunk_num, elapsed_ms,
                 )
                 return pixmap
-            _log.info(
-                "Sniper PyAV miss sec=%s chunk=%s (%.0fms, no frame)",
+            _media_log.info(
+                "[PyAV/timeline] Sniper miss sec=%s chunk=%s (%.0fms, no frame)",
                 sec, chunk_num, elapsed_ms,
             )
             return None
         except Exception as exc:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            _log.info(
-                "Sniper PyAV error sec=%s chunk=%s (%.0fms): %s",
+            _media_log.warning(
+                "[PyAV/timeline] Sniper error sec=%s chunk=%s (%.0fms): %s",
                 sec, chunk_num, elapsed_ms, exc,
             )
             return None
@@ -635,20 +636,20 @@ class PreviewSniperWorker(QThread):
                 break
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             if pixmap is not None and not pixmap.isNull():
-                _log.info(
-                    "Sniper PyAV file ok sec=%s (%.0fms) file=%s",
+                _media_log.info(
+                    "[PyAV/timeline] Sniper file ok sec=%s (%.0fms) file=%s",
                     sec, elapsed_ms, os.path.basename(media_path),
                 )
                 return pixmap
-            _log.info(
-                "Sniper PyAV file miss sec=%s (%.0fms) file=%s",
+            _media_log.info(
+                "[PyAV/timeline] Sniper file miss sec=%s (%.0fms) file=%s",
                 sec, elapsed_ms, os.path.basename(media_path),
             )
             return None
         except Exception as exc:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            _log.info(
-                "Sniper PyAV file error sec=%s (%.0fms) file=%s: %s",
+            _media_log.warning(
+                "[PyAV/timeline] Sniper file error sec=%s (%.0fms) file=%s: %s",
                 sec, elapsed_ms, os.path.basename(media_path), exc,
             )
             return None

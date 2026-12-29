@@ -19,6 +19,11 @@ if __name__ == "__main__":
 
         serve_stdio()
         _sys.exit(0)
+    if "--card-preview-worker" in _sys.argv[1:]:
+        from steempeg.core.card_preview_decoder import serve_stdio
+
+        serve_stdio()
+        _sys.exit(0)
 
 from time import perf_counter as _startup_perf_counter
 _STARTUP_ENTRY = _startup_perf_counter()
@@ -28,7 +33,15 @@ from steempeg.ui import design_tokens as tok
 from steempeg.ui.ui_theme import set_stylesheet_if_changed as _theme_style
 from steempeg.ui.pro_appearance import apply_pro_appearance, playback_transport_icon, themed_asset_path
 from steempeg.ui.main_window import MainWindow
-from steempeg.infra.logging import global_exception_handler, setup_logging, session_timestamp, mpv_log_path, prune_old_logs
+from steempeg.infra.logging import (
+    global_exception_handler,
+    log_startup_environment,
+    make_mpv_log_handler,
+    prune_old_logs,
+    session_timestamp,
+    setup_logging,
+    setup_media_logging,
+)
 from steempeg.infra import paths
 from steempeg.ui.player.surface import MPVWrapper
 from steempeg.ui.player.fullscreen import FullscreenEventFilter
@@ -83,6 +96,7 @@ from steempeg.ui.widgets import (
     AnimatedRenderBar,
     ElidedLabel,
     FilterPillButton,
+    SearchPillButton,
     TagsPillButton,
 )
 
@@ -681,12 +695,15 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 configure_runtime_prefs,
                 load_app_log_level,
                 load_media_cache_limit_gb,
+                load_mpv_log_level,
                 resolve_screenshots_folder,
             )
 
             app_level = load_app_log_level(early_settings)
+            mpv_level = load_mpv_log_level(early_settings)
         except Exception:
             app_level = "debug"
+            mpv_level = "info"
             configure_runtime_prefs = None  # type: ignore
             load_media_cache_limit_gb = None  # type: ignore
             resolve_screenshots_folder = None  # type: ignore
@@ -695,7 +712,9 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             self.logs_dir, APP_VERSION_STR, self._session_ts, level=app_level
         )
         _launch_splash_progress(32, "Loading preferences…")
-        self.current_mpv_log_file = mpv_log_path(self.logs_dir, self._session_ts)
+        self.current_mpv_log_file = setup_media_logging(
+            self.logs_dir, APP_VERSION_STR, self._session_ts, level=mpv_level
+        )
         prune_old_logs(
             self.logs_dir,
             keep_paths=(self.current_log_file, self.current_mpv_log_file),
@@ -806,6 +825,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             load_timeline_strip_size_from_settings(_settings0)
             load_player_boost_from_settings(_settings0)
             from steempeg.ui.settings_prefs import (
+                load_clip_card_hover_preview,
                 load_desktop_shell_tools_in_title_bar,
                 load_queue_hover,
                 load_shell_side_layout,
@@ -813,6 +833,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
             load_shell_side_layout(_settings0)
             load_queue_hover(_settings0)
+            load_clip_card_hover_preview(_settings0)
             load_desktop_shell_tools_in_title_bar(_settings0)
             from steempeg.ui.settings_prefs import (
                 KEY_PERMANENT_EXPORT_FOLDER,
@@ -1091,17 +1112,26 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             self.toggle_style_inactive = self.view_mode_chrome.toggle_style_inactive
             self.view_mode_chrome.add_to_layout(top_pill_layout)
 
-            # BREATHABLE FILTER PAD + TAGS CHIP
+            # BREATHABLE FILTER PAD + SEARCH + TAGS CHIPS
+            self.btn_search_pill = SearchPillButton()
+            self.btn_search_pill.clicked.connect(self.show_search_menu)
             self.btn_tags_pill = TagsPillButton()
             self.btn_tags_pill.clicked.connect(self.show_tags_menu)
             self.btn_filter_pill = FilterPillButton()
-            
+
             # Creating the menu and setting up the click handler!
             self.filter_menu = FilterMenu(self.ui)
             self.btn_filter_pill.clicked.connect(self.show_filter_menu)
-            
+
+            top_pill_layout.addWidget(self.btn_search_pill)
             top_pill_layout.addWidget(self.btn_tags_pill)
             top_pill_layout.addWidget(self.btn_filter_pill)
+
+            from PySide6.QtGui import QKeySequence, QShortcut
+
+            self._library_search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self.ui)
+            self._library_search_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            self._library_search_shortcut.activated.connect(self._on_library_search_shortcut)
 
             top_bar_layout.addWidget(mega_top_pill)
 
@@ -1287,6 +1317,12 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             group_layout.addSpacing(14)
             self._sort_label_spacing_idx = group_layout.count() - 1
             group_layout.addWidget(self.combo_sort)
+            search_btn = getattr(self, "btn_search_pill", None)
+            if search_btn is not None:
+                if layout.indexOf(search_btn) >= 0:
+                    layout.takeAt(layout.indexOf(search_btn))
+                group_layout.addSpacing(4)
+                group_layout.addWidget(search_btn)
             tags_btn = getattr(self, "btn_tags_pill", None)
             if tags_btn is not None:
                 if layout.indexOf(tags_btn) >= 0:
@@ -3074,6 +3110,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 self._refresh_player_footer_chrome(_COMFORT)
                 self.custom_timeline.pause_requested.connect(self.on_timeline_press)
                 self.custom_timeline.seek_requested.connect(self.on_timeline_seek)
+                self.custom_timeline.playhead_time_changed.connect(self.on_timeline_playhead_moved)
                 self.custom_timeline.resume_requested.connect(self.on_timeline_release)
                 self.custom_timeline.trim_changed.connect(self.on_trim_changed)
                 self.custom_timeline.trim_state_changed.connect(self.on_trim_state_changed)
@@ -3148,7 +3185,7 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                 "panscan": 1.0,
                 "keepaspect": "no",
                 "keep_open": "yes",
-                "log_file": mpv_log_path_str,
+                "log_handler": make_mpv_log_handler("MPV"),
                 "loglevel": current_mpv_loglevel(),
                 "wid": int(self.mpv_screen.winId()),
                 "vo": "gpu",
@@ -3176,6 +3213,46 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             logging.info("Linux mpv: lazy create (no libmpv until first play)")
             self._init_preview_quality()
         self._install_mpv_geometry_hooks()
+
+        # Log copy-paste-ready environment header off the UI thread (read Qt metrics here).
+        try:
+            _screen = QApplication.primaryScreen()
+            if _screen is not None:
+                _sg = _screen.geometry()
+                _dpr = _screen.devicePixelRatio()
+                _disp_summary = f"{_sg.width()}x{_sg.height()} @ {_dpr:.2f}x"
+            else:
+                _disp_summary = ""
+            _qt_scale = os.environ.get("QT_SCALE_FACTOR", "").strip()
+            if _qt_scale:
+                _disp_summary = (
+                    f"{_disp_summary} (QT_SCALE_FACTOR={_qt_scale})"
+                    if _disp_summary
+                    else f"QT_SCALE_FACTOR={_qt_scale}"
+                )
+            _mpv_ver = (
+                self._client_info_mpv_version()
+                if hasattr(self, "_client_info_mpv_version")
+                else ""
+            ) or ("Lazy (Linux)" if sys.platform.startswith("linux") else "")
+            _shell_mode = "portable" if getattr(self, "_portable_shell", False) else "desktop"
+
+            def _write_startup_env() -> None:
+                log_startup_environment(
+                    mpv_version=_mpv_ver,
+                    display_summary=_disp_summary,
+                    shell_mode=_shell_mode,
+                )
+
+            import threading
+
+            threading.Thread(
+                target=_write_startup_env,
+                name="startup-env-log",
+                daemon=True,
+            ).start()
+        except Exception:
+            logging.debug("Could not schedule startup environment log", exc_info=True)
 
         # --- FULLSCREEN SYSTEM INITIALIZATION ---
         self.is_fullscreen = False
@@ -3424,6 +3501,29 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
         
         _splash_spin()
         QApplication.instance().applicationStateChanged.connect(self.hide_hud_on_minimize)
+        QApplication.instance().applicationStateChanged.connect(
+            self._on_app_state_stop_card_preview
+        )
+
+    def _card_hover_preview_controller(self):
+        """Lazily create the shared ClipCard hover-to-play preview controller."""
+        controller = getattr(self, "_card_hover_preview", None)
+        if controller is None:
+            from steempeg.ui.library.card_hover_preview import CardHoverPreviewController
+
+            controller = CardHoverPreviewController(self)
+            self._card_hover_preview = controller
+        return controller
+
+    def stop_clip_card_hover_preview(self) -> None:
+        """Stop any pending or active ClipCard hover-to-play preview."""
+        controller = getattr(self, "_card_hover_preview", None)
+        if controller is not None:
+            controller.stop_all()
+
+    def _on_app_state_stop_card_preview(self, state) -> None:
+        if state != Qt.ApplicationState.ApplicationActive:
+            self.stop_clip_card_hover_preview()
 
     def set_player_header_clip_controls_visible(self, visible: bool) -> None:
         """Show divider + close chip when a clip is open in the player."""
@@ -4463,6 +4563,10 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
         self._apply_library_add_button_theme(dense)
 
+        search_btn = getattr(self, "btn_search_pill", None)
+        if search_btn is not None and hasattr(search_btn, "apply_density"):
+            search_btn.apply_density(dense)
+
         tags_btn = getattr(self, "btn_tags_pill", None)
         if tags_btn is not None and hasattr(tags_btn, "apply_density"):
             tags_btn.apply_density(dense)
@@ -4476,6 +4580,8 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
             "rendered_filter_menu",
             "screenshots_filter_menu",
             "tags_menu",
+            "search_menu",
+            "note_menu",
         ):
             menu = getattr(self, menu_attr, None)
             if menu is not None and hasattr(menu, "apply_density"):
@@ -5219,6 +5325,8 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
 
     def _schedule_live_interface_scale_save(self, scale) -> None:
         """Persist Qt Live scale changes without hitting disk mid-resize."""
+        if getattr(self, "_suppress_live_scale_save", False):
+            return
         from steempeg.ui.settings_prefs import normalize_interface_scale
 
         percent = normalize_interface_scale(int(getattr(scale, "percent", 0) or 0))
@@ -6429,6 +6537,10 @@ class SteempegApp(RenderedLibraryMixin, LifecycleMixin, SplitterRulesMixin, Play
                     self.btn_view_grid.setStyleSheet(self.toggle_style_active)
                     self.btn_view_list.setStyleSheet(self.toggle_style_inactive)
 
+        search_btn = getattr(self, "btn_search_pill", None)
+        if search_btn is not None and hasattr(search_btn, "apply_density"):
+            search_btn.apply_density(dense)
+
         tags_btn = getattr(self, "btn_tags_pill", None)
         if tags_btn is not None and hasattr(tags_btn, "apply_density"):
             tags_btn.apply_density(dense)
@@ -7146,9 +7258,7 @@ def main():
     scale_steps = tuple(value for value, _ in INTERFACE_SCALE_LABELS if value)
     if sys.platform == "linux":
         app.native_scale_for_session = args.experimental_native_scale
-    if sys.platform in ("win32", "linux") and (
-        args.experimental_native_scale or load_experimental_native_scale(settings)
-    ):
+    if sys.platform in ("win32", "linux"):
         from steempeg.ui.windows_native_scale import install_native_scale
 
         app.native_interface_scale = install_native_scale(app, startup_scale, scale_steps)

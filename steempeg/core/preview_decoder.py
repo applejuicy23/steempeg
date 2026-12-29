@@ -11,6 +11,11 @@ import subprocess
 import sys
 import threading
 
+from steempeg.infra.logging import (
+    MEDIA_LOG_ENV_VAR,
+    append_subprocess_media_log,
+    get_media_logger,
+)
 from steempeg.infra.paths import is_frozen_build, running_executable
 
 WIDTH, HEIGHT = 192, 108
@@ -18,7 +23,7 @@ _HEADER = struct.Struct("<I")
 _IDLE_TIMEOUT_SEC = 60.0
 _DECODE_TIMEOUT_SEC = 4.0
 _MAX_RESPONSE_BYTES = WIDTH * HEIGHT * 3
-_log = logging.getLogger(__name__)
+_log = get_media_logger()
 
 
 def frame_rgb(frame) -> bytes:
@@ -105,7 +110,19 @@ def serve_stdio() -> None:
     out = os.fdopen(reply_fd, "wb", buffering=0)
     inp = sys.stdin.buffer if sys.stdin is not None else os.fdopen(0, "rb", closefd=False)
 
+    media_log = os.environ.get(MEDIA_LOG_ENV_VAR)
     import av
+
+    try:
+        av.logging.set_level(av.logging.ERROR)
+    except Exception:
+        pass
+    append_subprocess_media_log(
+        media_log,
+        "PyAV/timeline-worker",
+        "INFO",
+        f"Worker started (PyAV {getattr(av, '__version__', '?')})",
+    )
 
     idle_timer: threading.Timer | None = None
 
@@ -131,8 +148,20 @@ def serve_stdio() -> None:
             try:
                 request = pickle.loads(payload)
                 pixels = _read_frame(av, *request)
-            except Exception:
+            except Exception as exc:
                 # Unsupported streams and broken chunks use the FFmpeg fallback.
+                src_name = ""
+                try:
+                    if isinstance(request, tuple) and request:
+                        src_name = os.path.basename(str(request[0] or ""))
+                except Exception:
+                    pass
+                append_subprocess_media_log(
+                    media_log,
+                    "PyAV/timeline-worker",
+                    "WARNING",
+                    f"Decode error ({src_name or 'unknown'}): {exc}",
+                )
                 pixels = b""
             try:
                 out.write(_HEADER.pack(len(pixels)) + pixels)
@@ -237,7 +266,7 @@ class _PreviewProcess:
                 self._start()
             except (OSError, RuntimeError):
                 self._stop()
-                _log.debug("Preview process unavailable", exc_info=True)
+                _log.debug("[PyAV/timeline] Preview process unavailable", exc_info=True)
 
     def decode(self, path, init, sec, interval):
         with self._lock:
@@ -262,7 +291,7 @@ class _PreviewProcess:
                 return data if len(data) == _MAX_RESPONSE_BYTES else None
             except (EOFError, OSError, RuntimeError, queue.Empty, TimeoutError):
                 self._stop()
-                _log.debug("Preview process failed", exc_info=True)
+                _log.debug("[PyAV/timeline] Preview process failed", exc_info=True)
                 return None
 
 

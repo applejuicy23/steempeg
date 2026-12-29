@@ -332,6 +332,26 @@ def _resolve_pyside_version(pyside_mod=None, qtcore_mod=None) -> str:
     return "Unknown"
 
 
+def _resolve_pyav_version() -> str:
+    """Resolve PyAV version via metadata first so Windows Qt never loads av DLLs."""
+    try:
+        import importlib.metadata
+
+        meta_ver = str(importlib.metadata.version("av") or "").strip()
+        if meta_ver:
+            return meta_ver
+    except Exception:
+        pass
+    if sys.platform != "win32":
+        try:
+            import av
+
+            return str(getattr(av, "__version__", "") or "Unknown")
+        except Exception:
+            return "Not found"
+    return "Not found"
+
+
 @functools.lru_cache(maxsize=1)
 def _static_sections() -> tuple[
     list[tuple[str, str]],
@@ -359,12 +379,7 @@ def _static_sections() -> tuple[
         ("Build", "Packaged" if is_frozen_build() else "Source"),
     ]
 
-    try:
-        import av
-
-        pyav_ver = str(getattr(av, "__version__", "") or "Unknown")
-    except Exception:
-        pyav_ver = "Not found"
+    pyav_ver = _resolve_pyav_version()
 
     media_static_rows = [
         ("FFmpeg", _tool_version(resolve_ffmpeg_exe())),
@@ -404,6 +419,60 @@ def collect_client_info(
         ("Media engine", [*media_rows, ("MPV", mpv_text)]),
         ("Runtime", list(rt_rows)),
     ]
+
+
+def collect_startup_env_lines(
+    *,
+    mpv_version: str = "",
+    display_summary: str = "",
+    shell_mode: str = "",
+) -> list[str]:
+    """Build a concise, copy-paste-ready environment header for startup logs."""
+    try:
+        sys_rows, app_rows, media_rows, rt_rows = _static_sections()
+    except Exception:
+        return [
+            f"Steempeg: v{APP_VERSION_STR} | Build: "
+            f"{'Packaged' if is_frozen_build() else 'Source'} | "
+            f"Shell: {(shell_mode or 'desktop').strip()}",
+            f"OS: {_system_os_summary()}",
+        ]
+
+    sys_map = dict(sys_rows)
+    app_map = dict(app_rows)
+    media_map = dict(media_rows)
+    rt_map = dict(rt_rows)
+
+    os_val = sys_map.get("OS", "Unknown")
+    arch_val = sys_map.get("Architecture", "Unknown")
+    lines = [
+        f"OS: {os_val} [{arch_val}]",
+        f"CPU: {sys_map.get('CPU', 'Unknown')}",
+        f"GPU: {sys_map.get('GPU', 'Unknown')}",
+        f"RAM: {sys_map.get('RAM', 'Unknown')}",
+    ]
+    disp = (display_summary or "").strip()
+    if disp:
+        lines.append(f"Display: {disp}")
+    lines.append(
+        f"Steempeg: {app_map.get('Version', f'v{APP_VERSION_STR}')} | "
+        f"Build: {app_map.get('Build', 'Unknown')} | "
+        f"Channel: {app_map.get('Update channel', 'Unknown')} | "
+        f"Shell: {(shell_mode or 'desktop').strip()}"
+    )
+    mpv_text = (mpv_version or "").strip() or "Not loaded"
+    lines.append(
+        f"Media: FFmpeg {media_map.get('FFmpeg', 'Not found')} | "
+        f"FFprobe {media_map.get('FFprobe', 'Not found')} | "
+        f"PyAV {media_map.get('PyAV', 'Not found')} | "
+        f"MPV {mpv_text}"
+    )
+    lines.append(
+        f"Runtime: Python {rt_map.get('Python', 'Unknown')} | "
+        f"PySide6 {rt_map.get('PySide6', 'Unknown')} | "
+        f"Qt {rt_map.get('Qt', 'Unknown')}"
+    )
+    return lines
 
 
 def format_client_info_text(

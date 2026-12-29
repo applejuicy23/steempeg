@@ -2588,6 +2588,19 @@ def about_dialog_stylesheet(*, pro: bool | None = None) -> str:
         font-style: italic;
     }}
 """ + about_secondary_button_stylesheet() + f"""
+    QPushButton#AboutGithubIssuesBtn {{
+        background-color: #24292f;
+        border: 1px solid #444c56;
+        color: #ffffff;
+        padding: 6px 18px;
+    }}
+    QPushButton#AboutGithubIssuesBtn:hover {{
+        background-color: #32383f;
+        border: 1px solid #6e7681;
+    }}
+    QPushButton#AboutGithubIssuesBtn:pressed {{
+        background-color: #1b1f23;
+    }}
     QPushButton#AboutReportBtn {{
         background-color: {c["danger_bg"]};
         border: 1px solid {c["danger_border"]};

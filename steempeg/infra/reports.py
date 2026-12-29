@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt
 from steempeg.version import APP_VERSION_STR
 
 
-GITHUB_ISSUES_URL = "https://github.com/applejuicy23/steempeg/issues/new"
+GITHUB_ISSUES_URL = "https://github.com/applejuicy23/steempeg/issues/new/choose"
 
 
 def collect_context(app):

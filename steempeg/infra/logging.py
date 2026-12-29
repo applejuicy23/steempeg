@@ -1,8 +1,30 @@
-"""Application-wide logging: setup, pruning, and the global exception hook."""
+"""Application-wide logging: App + FFmpeg log, MPV + PyAV media log, pruning, and crash hook."""
+from __future__ import annotations
+
 import logging
 import os
+import threading
 import traceback
 from datetime import datetime
+
+LOG_FILE_PREFIXES = ("steempeg_", "mpv_engine_", "mpv_pyav_")
+MEDIA_LOGGER_NAME = "steempeg.media"
+MEDIA_LOG_ENV_VAR = "STEEMPEG_MEDIA_LOG"
+
+_MEDIA_LOG_LOCK = threading.Lock()
+_media_log_file: str | None = None
+
+_MPV_LOG_LEVEL_MAP = {
+    "fatal": logging.CRITICAL,
+    "error": logging.ERROR,
+    "warn": logging.WARNING,
+    "warning": logging.WARNING,
+    "info": logging.INFO,
+    "status": logging.INFO,
+    "v": logging.DEBUG,
+    "debug": logging.DEBUG,
+    "trace": logging.DEBUG,
+}
 
 
 def global_exception_handler(exc_type, exc_value, exc_traceback):
@@ -15,7 +37,7 @@ def global_exception_handler(exc_type, exc_value, exc_traceback):
 
 
 def session_timestamp():
-    """Shared stamp for steempeg + mpv log files in the same run."""
+    """Shared stamp for steempeg + mpv_pyav log files in the same run."""
     return datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
@@ -33,12 +55,22 @@ def ffmpeg_cli_loglevel() -> str:
     return _ffmpeg_cli_level or "error"
 
 
+def _media_level_to_python(level: object | None) -> int:
+    if isinstance(level, int):
+        return level
+    name = str(level or "info").strip().lower()
+    if name in ("no", "none", "off", "quiet"):
+        return logging.CRITICAL + 10
+    return _MPV_LOG_LEVEL_MAP.get(name, logging.INFO)
+
+
 def setup_logging(logs_dir, version_str, session_ts=None, level=None):
-    """Configure file logging for a run and return the path of the created log file.
+    """Configure file logging for App + FFmpeg and return the created log file path.
 
     *level* may be a ``logging`` int or a name (``debug`` / ``info`` / …).
     Defaults to DEBUG when omitted.
     """
+    os.makedirs(logs_dir, exist_ok=True)
     if session_ts is None:
         session_ts = session_timestamp()
     log_filename = os.path.join(logs_dir, f"steempeg_{session_ts}.log")
@@ -64,16 +96,145 @@ def setup_logging(logs_dir, version_str, session_ts=None, level=None):
         force=True,
     )
     logging.info("=" * 40)
-    logging.info(f"STEEMPEG {version_str} RUNNING")
+    logging.info(f"STEEMPEG {version_str} RUNNING (APP + FFMPEG)")
     logging.info(f"Session log: {log_filename}")
     logging.info("=" * 40)
     return log_filename
 
 
 def mpv_log_path(logs_dir, session_ts=None):
+    """Return the shared MPV + PyAV media-engine log path for a session."""
     if session_ts is None:
         session_ts = session_timestamp()
-    return os.path.join(logs_dir, f"mpv_engine_{session_ts}.log")
+    return os.path.join(logs_dir, f"mpv_pyav_{session_ts}.log")
+
+
+media_log_path = mpv_log_path
+
+
+def get_media_logger() -> logging.Logger:
+    """Return the dedicated logger for MPV + PyAV media-engine events."""
+    return logging.getLogger(MEDIA_LOGGER_NAME)
+
+
+def get_media_log_path() -> str | None:
+    """Return the active MPV + PyAV log file path for this process, if configured."""
+    return _media_log_file
+
+
+def set_media_log_level(level: str | None) -> None:
+    """Update the MPV + PyAV logger level live."""
+    get_media_logger().setLevel(_media_level_to_python(level))
+
+
+def setup_media_logging(logs_dir, version_str, session_ts=None, level="info") -> str:
+    """Configure dedicated MPV + PyAV file logging and expose path to worker subprocesses."""
+    global _media_log_file
+    os.makedirs(logs_dir, exist_ok=True)
+    path = mpv_log_path(logs_dir, session_ts)
+    logger = get_media_logger()
+    logger.propagate = False
+    for handler in list(logger.handlers):
+        logger.removeHandler(handler)
+        try:
+            handler.close()
+        except OSError:
+            pass
+    handler = logging.FileHandler(path, mode="a", encoding="utf-8")
+    handler.setFormatter(
+        logging.Formatter("[%(asctime)s] [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
+    )
+    logger.addHandler(handler)
+    logger.setLevel(_media_level_to_python(level))
+    _media_log_file = path
+    os.environ[MEDIA_LOG_ENV_VAR] = path
+    logger.info("=" * 40)
+    logger.info("STEEMPEG %s MEDIA ENGINE LOG (MPV + PyAV)", version_str)
+    logger.info("Session log: %s", path)
+    logger.info("=" * 40)
+    return path
+
+
+def make_mpv_log_handler(tag: str = "MPV"):
+    """Return a python-mpv ``log_handler`` callback routing messages to ``mpv_pyav_*.log``."""
+    safe_tag = (tag or "MPV").strip() or "MPV"
+
+    def _handler(loglevel, component, message):
+        try:
+            lvl_name = str(loglevel or "info").strip().lower()
+            py_level = _MPV_LOG_LEVEL_MAP.get(lvl_name, logging.INFO)
+            comp = str(component or "core").strip() or "core"
+            text = str(message or "")
+            if not text:
+                return
+            logger = get_media_logger()
+            for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+                cleaned = line.rstrip()
+                if cleaned:
+                    logger.log(py_level, "[%s/%s] %s", safe_tag, comp, cleaned)
+        except Exception:  # noqa: BLE001 — never crash MPVEventHandlerThread
+            pass
+
+    return _handler
+
+
+def append_subprocess_media_log(
+    log_path: str | None,
+    tag: str,
+    level: str,
+    message: str,
+) -> None:
+    """Append formatted lines from an isolated PyAV worker process to the media log."""
+    if not log_path:
+        return
+    try:
+        stamp = datetime.now().strftime("%H:%M:%S")
+        lvl = str(level or "INFO").strip().upper() or "INFO"
+        safe_tag = str(tag or "PyAV").strip() or "PyAV"
+        text = str(message or "").replace("\r\n", "\n").replace("\r", "\n")
+        lines = [line.rstrip() for line in text.split("\n") if line.strip()]
+        if not lines:
+            return
+        block = "".join(f"[{stamp}] [{lvl}] [{safe_tag}] {line}\n" for line in lines)
+        with _MEDIA_LOG_LOCK:
+            with open(log_path, "a", encoding="utf-8", errors="replace") as fh:
+                fh.write(block)
+    except OSError:
+        pass
+
+
+def log_startup_environment(
+    *,
+    mpv_version: str = "",
+    display_summary: str = "",
+    shell_mode: str = "",
+) -> None:
+    """Write a copy-paste-ready system & runtime environment block to both session logs."""
+    try:
+        from steempeg.infra.client_info import collect_startup_env_lines
+
+        lines = collect_startup_env_lines(
+            mpv_version=mpv_version,
+            display_summary=display_summary,
+            shell_mode=shell_mode,
+        )
+    except Exception:
+        logging.debug("Failed to collect startup environment lines", exc_info=True)
+        return
+
+    header = "--- SYSTEM ENVIRONMENT ---"
+    footer = "--------------------------"
+    logging.info(header)
+    for line in lines:
+        logging.info("%s", line)
+    logging.info(footer)
+
+    media_logger = get_media_logger()
+    if media_logger.handlers:
+        media_logger.info(header)
+        for line in lines:
+            media_logger.info("%s", line)
+        media_logger.info(footer)
 
 
 def _dir_stats(path):
@@ -110,7 +271,7 @@ def prune_old_logs(logs_dir, keep_paths=(), max_files=40):
     keep = {os.path.normcase(os.path.abspath(p)) for p in keep_paths if p}
     candidates = []
     for name in os.listdir(logs_dir):
-        if not (name.startswith("steempeg_") or name.startswith("mpv_engine_")):
+        if not name.startswith(LOG_FILE_PREFIXES):
             continue
         if not name.endswith(".log"):
             continue
@@ -141,14 +302,14 @@ def prune_old_logs(logs_dir, keep_paths=(), max_files=40):
 
 
 def clear_log_files(logs_dir, keep_paths=()):
-    """Remove all steempeg_/mpv_engine_ logs except paths in keep_paths."""
+    """Remove all steempeg_/mpv_engine_/mpv_pyav_ logs except paths in keep_paths."""
     if not os.path.isdir(logs_dir):
         return 0, 0
     keep = {os.path.normcase(os.path.abspath(p)) for p in keep_paths if p}
     removed = 0
     freed = 0
     for name in os.listdir(logs_dir):
-        if not (name.startswith("steempeg_") or name.startswith("mpv_engine_")):
+        if not name.startswith(LOG_FILE_PREFIXES):
             continue
         if not name.endswith(".log"):
             continue
