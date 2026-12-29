@@ -211,7 +211,8 @@ class TagsWidgetAndMenuTests(unittest.TestCase):
         card_big.set_tags([("Boss", "#f06565"), ("Clutch", "#4cd97b")])
         self.assertFalse(card_big._tag_strip.isHidden())
         self.assertEqual(card_big._left_footer_layout.contentsMargins().bottom(), 5)
-        self.assertIn("Tags: Boss, Clutch", card_big.toolTip())
+        self.assertEqual(card_big.toolTip(), "")
+        self.assertEqual([t[0] for t in card_big._tag_strip._tags], ["Boss", "Clutch"])
         card_big.set_tags([])
         self.assertTrue(card_big._tag_strip.isHidden())
         self.assertEqual(card_big._left_footer_layout.contentsMargins().bottom(), 2)
@@ -221,7 +222,8 @@ class TagsWidgetAndMenuTests(unittest.TestCase):
             self.assertTrue(card._tag_dots.isHidden())
             card.set_tags([("Funny", "#e6c84c")])
             self.assertFalse(card._tag_dots.isHidden())
-            self.assertIn("Tags: Funny", card.toolTip())
+            self.assertEqual(card.toolTip(), "")
+            self.assertEqual([t[0] for t in card._tag_dots._tags], ["Funny"])
 
         for size in ("big", "medium", "small"):
             photo = ScreenshotPhoto(
