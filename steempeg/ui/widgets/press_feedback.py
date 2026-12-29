@@ -19,6 +19,7 @@ from PySide6.QtGui import QIcon, QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
+    QComboBox,
     QGraphicsEffect,
     QPushButton,
     QStyle,
@@ -83,8 +84,14 @@ class _FractionalDpiFringeGuard(QObject):
 
     def eventFilter(self, watched, event):  # noqa: N802
         et = event.type()
-        if et in (QEvent.Type.Leave, QEvent.Type.HoverLeave):
-            if isinstance(watched, QAbstractButton) and _is_fractional_dpr(watched):
+        if et in (QEvent.Type.Leave, QEvent.Type.HoverLeave, QEvent.Type.FocusOut):
+            if isinstance(watched, QComboBox):
+                repaint_widget_margin(watched, pad=3)
+            elif (
+                et in (QEvent.Type.Leave, QEvent.Type.HoverLeave)
+                and isinstance(watched, QAbstractButton)
+                and _is_fractional_dpr(watched)
+            ):
                 repaint_widget_margin(watched, pad=2)
         elif et in (QEvent.Type.WindowActivate, QEvent.Type.WindowDeactivate):
             if isinstance(watched, QWidget) and watched.isWindow() and _is_fractional_dpr(watched):
@@ -110,6 +117,7 @@ def ensure_fractional_dpi_fringe_guard(app=None) -> _FractionalDpiFringeGuard | 
         guard,
         QEvent.Type.Leave,
         QEvent.Type.HoverLeave,
+        QEvent.Type.FocusOut,
         QEvent.Type.WindowActivate,
         QEvent.Type.WindowDeactivate,
     )

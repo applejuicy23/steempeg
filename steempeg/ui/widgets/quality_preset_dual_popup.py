@@ -68,6 +68,10 @@ def _dual_list_stylesheet() -> str:
     """
 
 
+_HEADER_H = 22
+_COL_SPACING = 2
+
+
 def _row_outer_height() -> int:
     """Approximate painted height of one Bitrate-style combo row."""
     d = _active_dense()
@@ -111,8 +115,8 @@ class QualityPresetDualPopup(QFrame):
         root.addWidget(self._left["host"], 1)
         root.addWidget(self._right["host"], 1)
 
-        self._left["list"].itemClicked.connect(self._on_pick)
-        self._right["list"].itemClicked.connect(self._on_pick)
+        self._left["list"].viewport().installEventFilter(self)
+        self._right["list"].viewport().installEventFilter(self)
         self._deck_column = "left"
 
 
@@ -120,13 +124,80 @@ class QualityPresetDualPopup(QFrame):
         if state != Qt.ApplicationState.ApplicationActive:
             self.hide()
 
+    def _item_at_global(
+        self, global_pos: QPoint
+    ) -> tuple[QListWidget | None, QListWidgetItem | None]:
+        for key in ("left", "right"):
+            lst = self._left["list"] if key == "left" else self._right["list"]
+            vp = lst.viewport()
+            if vp is None:
+                continue
+            local = vp.mapFromGlobal(global_pos)
+            if vp.rect().contains(local):
+                item = lst.itemAt(local)
+                if item is not None:
+                    return lst, item
+        return None, None
+
+    def _highlight_at_global(self, global_pos: QPoint) -> None:
+        lst, item = self._item_at_global(global_pos)
+        if lst is None or item is None:
+            return
+        other = self._right["list"] if lst is self._left["list"] else self._left["list"]
+        if other.currentRow() != -1:
+            other.setCurrentRow(-1)
+        if lst.currentItem() is not item:
+            lst.setCurrentItem(item)
+        self._deck_column = "left" if lst is self._left["list"] else "right"
+
     def eventFilter(self, obj, event):  # noqa: N802
+        combo = getattr(self, "_combo", None)
+        owner = getattr(self, "_owner", None)
+        if combo is None or owner is None:
+            return False
+        if self.isVisible():
+            et = event.type()
+            if et in (
+                QEvent.Type.MouseButtonPress,
+                QEvent.Type.MouseMove,
+                QEvent.Type.MouseButtonRelease,
+            ):
+                left_vp = self._left["list"].viewport()
+                right_vp = self._right["list"].viewport()
+                if obj in (left_vp, right_vp):
+                    gpos = (
+                        event.globalPosition().toPoint()
+                        if hasattr(event, "globalPosition")
+                        else event.globalPos()
+                    )
+                    if (
+                        et == QEvent.Type.MouseButtonPress
+                        and event.button() == Qt.MouseButton.LeftButton
+                    ):
+                        self._highlight_at_global(gpos)
+                        event.accept()
+                        return True
+                    if et == QEvent.Type.MouseMove and (
+                        event.buttons() & Qt.MouseButton.LeftButton
+                    ):
+                        self._highlight_at_global(gpos)
+                        event.accept()
+                        return True
+                    if (
+                        et == QEvent.Type.MouseButtonRelease
+                        and event.button() == Qt.MouseButton.LeftButton
+                    ):
+                        _lst, item = self._item_at_global(gpos)
+                        if item is not None:
+                            self._on_pick(item)
+                        event.accept()
+                        return True
         if (
             self.isVisible()
             and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick)
             and event.button() == Qt.MouseButton.LeftButton
-            and self._combo.rect().contains(
-                self._combo.mapFromGlobal(event.globalPosition().toPoint())
+            and combo.rect().contains(
+                combo.mapFromGlobal(event.globalPosition().toPoint())
             )
         ):
             # Native popup routing can send the opener press to its window,
@@ -134,14 +205,14 @@ class QualityPresetDualPopup(QFrame):
             self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
             stamp = event.timestamp()
             if stamp:
-                self._combo._steempeg_quality_handled_press = (stamp, event.button())
+                combo._steempeg_quality_handled_press = (stamp, event.button())
             self.hide()
             event.accept()
             return True
-        if obj in (self._combo, self._owner):
+        if obj in (combo, owner):
             if event.type() in (QEvent.Type.Hide, QEvent.Type.Close):
                 self.hide()
-            elif event.type() == QEvent.Type.WindowStateChange and self._owner.isMinimized():
+            elif event.type() == QEvent.Type.WindowStateChange and owner.isMinimized():
                 self.hide()
         return False
 
@@ -169,11 +240,29 @@ class QualityPresetDualPopup(QFrame):
             return
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event):  # noqa: N802
+        if self.isVisible() and (event.buttons() & Qt.MouseButton.LeftButton):
+            gpos = event.globalPosition().toPoint()
+            self._highlight_at_global(gpos)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        if self.isVisible() and event.button() == Qt.MouseButton.LeftButton:
+            gpos = event.globalPosition().toPoint()
+            _lst, item = self._item_at_global(gpos)
+            if item is not None:
+                self._on_pick(item)
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
     def _make_column(self, title: str) -> dict:
         host = QWidget()
         lay = QVBoxLayout(host)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(2)
+        lay.setSpacing(_COL_SPACING)
 
         # Match Final Render Details caption font (tok.FONT_APP / 14px bold / purple).
         ph = _active_dense().combo_popup_item_pad_h
@@ -186,10 +275,11 @@ class QualityPresetDualPopup(QFrame):
             f"QLabel {{ color: {_SECTION_FG.name()}; background: transparent;"
             f" font-family: {tok.FONT_APP}; font-size: 14px; font-weight: bold; }}"
         )
-        hdr.setFixedHeight(22)
+        hdr.setFixedHeight(_HEADER_H)
 
         lst = QListWidget()
         lst.setStyleSheet(_dual_list_stylesheet())
+        lst.setIconSize(QSize(16, 16))
         lst.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lst.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lst.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -285,28 +375,38 @@ class QualityPresetDualPopup(QFrame):
         combo = self._combo
         col_w = max(260, combo.width())
         width = col_w * 2 + 28
-        left_n = self._left["list"].count()
-        right_n = self._right["list"].count()
+        left_list = self._left["list"]
+        right_list = self._right["list"]
+        left_n = left_list.count()
+        right_n = right_list.count()
         rows = max(left_n, right_n, 1)
-        row_h = _row_outer_height()
-        # Header 18 + spacing 2 + rows — fit Bitrate-sized pills, no scroll.
-        content_h = 18 + 2 + rows * row_h
+        left_hint = left_list.sizeHintForRow(0) if left_n > 0 else 0
+        right_hint = right_list.sizeHintForRow(0) if right_n > 0 else 0
+        eff_row_h = max(_row_outer_height(), left_hint, right_hint)
+        # Ensure the bottom item border and margin are never clipped.
+        list_h = rows * eff_row_h + 6
+        content_h = _HEADER_H + _COL_SPACING + list_h
         d = _active_dense()
         pad = max(2, d.combo_popup_item_pad_v - 2)
-        height = content_h + (pad + 2) + (pad + 4) + 4
+        chrome_h = (pad + 2) + (pad + 4) + 4
+        full_height = content_h + chrome_h
+        height = full_height
 
         screen = combo.screen()
         if screen is not None:
             geo = screen.availableGeometry()
-            height = min(height, max(180, geo.height() - 48))
-            need_scroll = content_h + 14 > height
-            policy = (
-                Qt.ScrollBarPolicy.ScrollBarAsNeeded
-                if need_scroll
-                else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-            )
-            self._left["list"].setVerticalScrollBarPolicy(policy)
-            self._right["list"].setVerticalScrollBarPolicy(policy)
+            height = min(full_height, max(180, geo.height() - 48))
+        need_scroll = full_height > height
+        policy = (
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+            if need_scroll
+            else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        left_list.setVerticalScrollBarPolicy(policy)
+        right_list.setVerticalScrollBarPolicy(policy)
+        avail_list_h = max(eff_row_h, height - chrome_h - _HEADER_H - _COL_SPACING)
+        left_list.setFixedHeight(avail_list_h)
+        right_list.setFixedHeight(avail_list_h)
 
         self.resize(width, height)
 

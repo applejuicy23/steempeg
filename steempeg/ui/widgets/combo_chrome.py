@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QComboBox, QStyledItemDelegate
 
@@ -63,6 +63,64 @@ class WideContentsComboBox(QComboBox):
             if container.width() < needed:
                 container.resize(needed, container.height())
         view.setMinimumWidth(needed)
+
+    def hidePopup(self) -> None:
+        super().hidePopup()
+        from steempeg.ui.widgets.press_feedback import repaint_widget_margin
+
+        repaint_widget_margin(self, pad=3)
+
+
+class _ComboDragReleaseFilter(QObject):
+    """Commit press-drag-release selections on dark QComboBox popups."""
+
+    def __init__(self, combo: QComboBox, view) -> None:
+        super().__init__(view)
+        self._combo = combo
+        self._view = view
+        self._press_row: int | None = None
+
+    def _valid_index_at(self, pos):
+        idx = self._view.indexAt(pos)
+        if not idx.isValid():
+            return None
+        flags = idx.flags()
+        if not (flags & Qt.ItemFlag.ItemIsEnabled):
+            return None
+        meta = idx.data(Qt.ItemDataRole.UserRole)
+        if isinstance(meta, dict) and meta.get("kind") == "header":
+            return None
+        return idx
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        et = event.type()
+        if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            idx = self._valid_index_at(pos)
+            self._press_row = idx.row() if idx is not None else None
+            return False
+        if et == QEvent.Type.MouseMove and (event.buttons() & Qt.MouseButton.LeftButton):
+            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            idx = self._valid_index_at(pos)
+            if idx is not None and self._view.currentIndex() != idx:
+                self._view.setCurrentIndex(idx)
+            return False
+        if et == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+            press_row = self._press_row
+            self._press_row = None
+            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            idx = self._valid_index_at(pos)
+            if idx is not None and press_row is not None and idx.row() != press_row:
+                row = idx.row()
+                self._combo.setCurrentIndex(row)
+                try:
+                    self._combo.activated.emit(row)
+                except Exception:
+                    pass
+                self._combo.hidePopup()
+                return True
+            return False
+        return False
 
 
 def install_wide_contents_combo_popup(combo: QComboBox | None) -> None:
@@ -241,6 +299,11 @@ def apply_dark_combo_popup(
         pal.setColor(group, QPalette.ColorRole.BrightText, sel_fg)
     view.setPalette(pal)
     view.setAutoFillBackground(True)
+    vp = view.viewport()
+    if vp is not None and getattr(combo, "_steempeg_drag_release_filter", None) is None:
+        drag_filter = _ComboDragReleaseFilter(combo, view)
+        vp.installEventFilter(drag_filter)
+        combo._steempeg_drag_release_filter = drag_filter
 
 
 # Default comfort popup (backward-compatible import for static QSS builders).
