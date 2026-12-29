@@ -554,16 +554,16 @@ def snapshot_settings_from_ui(
     fps = ui.combo_fps.currentText() if hasattr(ui, "combo_fps") else ""
     bitrate = ui.combo_bitrate.currentText() if hasattr(ui, "combo_bitrate") else ""
     codec_raw = ui.combo_codec.currentText() if hasattr(ui, "combo_codec") else ""
+    container_format = (
+        ui.combo_container.currentText() if hasattr(ui, "combo_container") else "MP4"
+    )
     saved = getattr(app, "_saved_real_encoder", None)
     encoder_display, encoder_codec = _real_encoder_from_combo(ui, saved)
     encoder_codec = resolve_video_encoder(
         codec_raw,
         str(encoder_codec),
         "AV1" in codec_raw and capabilities.av1_encoder_available(),
-    )
-
-    container_format = (
-        ui.combo_container.currentText() if hasattr(ui, "combo_container") else "MP4"
+        container=container_format,
     )
     output_preset = (
         ui.combo_output_preset.currentText() if hasattr(ui, "combo_output_preset") else "Custom"
@@ -1385,6 +1385,7 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
             s.codec_text,
             s.encoder_codec,
             "AV1" in s.codec_text and capabilities.av1_encoder_available(),
+            container=s.container_format,
         )
 
     from steempeg.core.trim_model import snapshot_from_settings

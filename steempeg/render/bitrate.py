@@ -5,6 +5,7 @@ calls plan_bitrate(), and shows the result. This is the "ironclad" math that kee
 FFmpeg from overshooting the requested size.
 """
 from dataclasses import dataclass
+import math
 
 
 def format_video_mbps(mbps: float, *, with_unit: bool = True) -> str:
@@ -82,6 +83,14 @@ class BitratePlan:
     label: str          # human-readable quality note
 
 
+def estimate_source_mb(duration_s: float, orig_video_mbps: float, audio_kbps: int = 0) -> int:
+    """Estimate the maximum target size (MiB) matching ``plan_bitrate``'s video+audio budget."""
+    if duration_s <= 0:
+        return 1
+    total_kbps = float(orig_video_mbps) * 1000.0 + max(0, int(audio_kbps))
+    return max(1, int(total_kbps / _SAFETY * float(duration_s) / 8192.0))
+
+
 def plan_bitrate(duration_s, orig_video_mbps, target_mb, audio_kbps, fps,
                  is_lossless=False, is_custom=False, native_height=0):
     """Pick a safe video bitrate (and downscale) to fit `target_mb`.
@@ -93,7 +102,7 @@ def plan_bitrate(duration_s, orig_video_mbps, target_mb, audio_kbps, fps,
     if duration_s <= 0:
         return None
 
-    orig_mb = max(1, int(orig_video_mbps * duration_s / 8))
+    orig_mb = estimate_source_mb(duration_s, orig_video_mbps, audio_kbps)
 
     # Clamp the requested size to the chosen mode.
     if is_custom:
@@ -124,5 +133,11 @@ def plan_bitrate(duration_s, orig_video_mbps, target_mb, audio_kbps, fps,
         height, color, label = -1, "#00ff00", "Lossless (Quality as original)"
     else:
         height, color, label = estimate_quality(native_height, effective / 1000.0)
+        min_possible_mb = int(
+            math.ceil((_MIN_VIDEO_KBPS + max(0, int(audio_kbps))) * float(duration_s) / 8192.0)
+        )
+        if min_possible_mb > target_mb:
+            label = f"{label} · Audio needs ~{min_possible_mb} MB min"
+            color = "#ff8800"
 
     return BitratePlan(target_mb, video_kbps, height, color, label)
