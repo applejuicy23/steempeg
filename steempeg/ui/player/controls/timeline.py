@@ -424,6 +424,7 @@ class TimelineCanvas(QWidget):
 
     pause_requested = Signal()        
     seek_requested = Signal(int)      
+    playhead_time_changed = Signal(int)
     resume_requested = Signal()
     trim_changed = Signal(int, int)
     trim_state_changed = Signal(object)
@@ -2027,6 +2028,18 @@ class TimelineCanvas(QWidget):
         self._seek_hold_until = max(self._seek_hold_until, now + 0.5)
         self._seek_hold_last_vlc_ms = None
         self.vlc_last_update_time = now
+
+    def is_user_holding_playhead(self) -> bool:
+        """True while dragging the playhead or waiting for a user seek to land."""
+        if self.drag_state == "playhead":
+            return True
+        if time.time() < float(getattr(self, "user_seek_lock_time", 0.0) or 0.0):
+            return True
+        return bool(
+            getattr(self, "_seek_hold_active", False)
+            and getattr(self, "_seek_hold_user_initiated", False)
+            and time.perf_counter() < float(getattr(self, "_seek_hold_until", 0.0) or 0.0)
+        )
 
     def set_vlc_time(self, vlc_ms, is_playing, *, at_eof: bool = False):
         was_playing = self.is_playing
@@ -3696,6 +3709,7 @@ class TimelineCanvas(QWidget):
         self.visual_ms = self._clamp_playhead(self.x_to_ms(mouse_x))
         self.target_ms = self.visual_ms
         self.vlc_last_update_time = now
+        self.playhead_time_changed.emit(int(self.visual_ms))
         self.update()
         self._refresh_overview_playhead_marker()
         if immediate_seek:
@@ -3714,6 +3728,7 @@ class TimelineCanvas(QWidget):
         self.target_ms = self.visual_ms
         self.vlc_last_update_time = time.perf_counter()
         self.user_seek_lock_time = time.time() + 0.15
+        self.playhead_time_changed.emit(int(self.visual_ms))
         if seek:
             self._begin_seek_hold(self.visual_ms)
             self._request_playhead_seek()
@@ -4059,6 +4074,7 @@ class CustomTimelineWidget(QScrollArea):
     interface_scale_changed = Signal(object)
     pause_requested = Signal()        
     seek_requested = Signal(int)      
+    playhead_time_changed = Signal(int)
     resume_requested = Signal()
     trim_changed = Signal(int, int)
     trim_state_changed = Signal(object)
@@ -4093,6 +4109,7 @@ class CustomTimelineWidget(QScrollArea):
         
         self.canvas.pause_requested.connect(self.pause_requested.emit)
         self.canvas.seek_requested.connect(self.seek_requested.emit)
+        self.canvas.playhead_time_changed.connect(self.playhead_time_changed.emit)
         self.canvas.resume_requested.connect(self.resume_requested.emit)
         self.canvas.trim_changed.connect(self.trim_changed.emit)
         self.canvas.trim_controller.state_changed.connect(self.trim_state_changed.emit)

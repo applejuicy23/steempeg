@@ -617,6 +617,7 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         self._timeline.screenshot_preview_requested.connect(self._show_screenshot_preview)
         self._timeline.pause_requested.connect(self._on_timeline_press)
         self._timeline.seek_requested.connect(self._on_timeline_seek)
+        self._timeline.playhead_time_changed.connect(self._on_timeline_playhead_moved)
         self._timeline.resume_requested.connect(self._on_timeline_release)
         lay.addWidget(self._timeline)
 
@@ -997,7 +998,8 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         """Builds a libmpv instance embedded in this window's video surface."""
         import mpv
 
-        from steempeg.ui.settings_prefs import current_hwdec_preview
+        from steempeg.infra.logging import make_mpv_log_handler
+        from steempeg.ui.settings_prefs import current_hwdec_preview, current_mpv_loglevel
 
         if hasattr(self._mpv_wrapper, "prepare_native_embed"):
             self._mpv_wrapper.prepare_native_embed()
@@ -1005,6 +1007,8 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
             "panscan": 1.0,
             "keepaspect": "no",
             "keep_open": "yes",
+            "log_handler": make_mpv_log_handler("MPV/express"),
+            "loglevel": current_mpv_loglevel(),
             "wid": int(self._mpv_wrapper.mpv_screen.winId()),
             "vo": "gpu",
             "hwdec": current_hwdec_preview(),
@@ -1029,6 +1033,13 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
                 logging.debug("Express player: noactivate failed", exc_info=True)
         return player
 
+    def _on_timeline_playhead_moved(self, position_ms: int) -> None:
+        """Update the time readout immediately while dragging or jumping."""
+        dur_ms = int(self._duration_ms or getattr(self._timeline.canvas, "duration_ms", 0) or 0)
+        text = f"{format_player_time(position_ms)} / {format_player_time(dur_ms)}"
+        if self._time_label.text() != text:
+            self._time_label.setText(text)
+
     def _sync_from_player(self) -> None:
         """Feeds mpv time / duration / pause into the timeline, time label and play icon."""
         player = self._player
@@ -1037,6 +1048,8 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
         try:
             # A seek can still be decoding while time_pos reports the old frame.
             if player.seeking:
+                if self._timeline.canvas.is_user_holding_playhead():
+                    self._on_timeline_playhead_moved(int(self._timeline.canvas.visual_ms))
                 return
             duration = player.duration
             position = player.time_pos
@@ -1065,9 +1078,14 @@ class ExpressPlayerWindow(VideoSurfaceInput, QWidget):
             self._replay_deadline = None
             self._timeline.force_jump(position_ms, seek=False)
         self._timeline.set_vlc_time(position_ms, playing)
-        self._time_label.setText(
-            f"{format_player_time(position_ms)} / {format_player_time(self._duration_ms)}"
+        display_ms = (
+            self._timeline.canvas.visual_ms
+            if self._timeline.canvas.is_user_holding_playhead()
+            else position_ms
         )
+        text = f"{format_player_time(display_ms)} / {format_player_time(self._duration_ms)}"
+        if self._time_label.text() != text:
+            self._time_label.setText(text)
         icon = "icon_pause.png" if playing else "icon_play.png"
         if self._btn_play.property("glyph") != icon:
             self._btn_play.setProperty("glyph", icon)

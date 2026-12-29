@@ -38,6 +38,7 @@ class RenderedMediaPlayerWindow(ExpressPlayerWindow):
         self._timeline.canvas.multi_trim_enabled = False
         self._timeline.pause_requested.connect(self._on_timeline_press)
         self._timeline.seek_requested.connect(self._on_timeline_seek)
+        self._timeline.playhead_time_changed.connect(self._on_timeline_playhead_moved)
         self._timeline.resume_requested.connect(self._on_timeline_release)
         layout.addWidget(self._timeline)
 

@@ -5,6 +5,7 @@ volume and speed, the timeline and trim controls, fullscreen/theatre mode,
 screenshots and markers. They run on the application instance and reach its widgets
 and player through self.
 """
+from steempeg.infra.logging import get_media_logger, make_mpv_log_handler
 from steempeg.ui import design_tokens as tok
 import logging
 import os
@@ -271,8 +272,7 @@ class PlayerMixin(VideoSurfaceInput):
                         opts["gpu_context"] = (
                             os.environ.get("STEEMPEG_GPU_CONTEXT") or "x11egl"
                         ).strip() or "x11egl"
-                    if log_path:
-                        opts["log_file"] = log_path
+                    opts["log_handler"] = make_mpv_log_handler("MPV")
                     if mode == "embed":
                         opts["wid"] = wid
                     else:
@@ -280,6 +280,16 @@ class PlayerMixin(VideoSurfaceInput):
                         opts["title"] = "Steempeg Player"
                     try:
                         self.player = _mpv.MPV(**opts)
+                        try:
+                            get_media_logger().info(
+                                "MPV initialized: version=%s vo=%s mode=%s hwdec=%s",
+                                getattr(self.player, "mpv_version", "") or "unknown",
+                                vo,
+                                mode,
+                                hwdec,
+                            )
+                        except Exception:
+                            pass
                         logging.info(
                             "Linux mpv created: vo=%s mode=%s hwdec=%s "
                             "(requested=%s reason=%s) brew_mesa=%s",
@@ -3386,6 +3396,40 @@ class PlayerMixin(VideoSurfaceInput):
         except Exception:
             self.was_playing_before_drag = False
 
+    def _update_time_label(self, current_ms: float, duration_ms: float) -> None:
+        """Update footer ``label_time`` immediately when the formatted text changes."""
+        if not hasattr(self.ui, "label_time"):
+            return
+        max_ms = 48 * 3600 * 1000
+        dur_ms = max(0, min(int(duration_ms), max_ms))
+
+        def format_time(ms):
+            ms = max(0, min(int(ms), max_ms))
+            s = ms // 1000
+            h = s // 3600
+            m = (s % 3600) // 60
+            s = s % 60
+            if h > 0:
+                return f"{h:02d}:{m:02d}:{s:02d}"
+            return f"{m:02d}:{s:02d}"
+
+        new_time_text = f"{format_time(current_ms)} / {format_time(dur_ms)}"
+        if self.ui.label_time.text() != new_time_text:
+            self.ui.label_time.setText(new_time_text)
+            row = getattr(self, "_footer_controls_row", None)
+            if row is not None and hasattr(row, "refresh_center"):
+                row.refresh_center()
+
+    def on_timeline_playhead_moved(self, position_ms: int) -> None:
+        """Mirror playhead drag / jump onto ``label_time`` with zero MPV lag."""
+        canvas = getattr(getattr(self, "custom_timeline", None), "canvas", None)
+        duration_ms = int(getattr(canvas, "duration_ms", 0) or 0)
+        if duration_ms <= 0 and hasattr(self, "_playback_duration_sec"):
+            dur_sec = self._playback_duration_sec()
+            if dur_sec is not None and dur_sec > 0:
+                duration_ms = int(dur_sec * 1000)
+        self._update_time_label(position_ms, duration_ms)
+
     def on_timeline_seek(self, position_ms):
         """ Commands MPV to jump. """
         if not hasattr(self, 'custom_timeline') or not self.custom_timeline.isEnabled():
@@ -5530,6 +5574,13 @@ class PlayerMixin(VideoSurfaceInput):
                 canvas = getattr(getattr(self, "custom_timeline", None), "canvas", None)
                 if canvas is not None and hasattr(canvas, "notify_player_seeking"):
                     canvas.notify_player_seeking()
+                if (
+                    canvas is not None
+                    and hasattr(canvas, "is_user_holding_playhead")
+                    and canvas.is_user_holding_playhead()
+                    and getattr(canvas, "duration_ms", 0) > 0
+                ):
+                    self._update_time_label(canvas.visual_ms, canvas.duration_ms)
                 return
             at_end = bool(self.player.eof_reached)
             if ignoring_stale and at_end:
@@ -5717,20 +5768,17 @@ class PlayerMixin(VideoSurfaceInput):
             self._update_playback_loading_state()
 
             # --- UPDATE TEXT TIMERS (00:00 / 00:00) ---
-
-            # Update the main timer label
-            # Check if your specific UI label exists and update it ONLY if the text changed!
-            if hasattr(self.ui, 'label_time'):
-                current_str = format_time(current_ms)
-                total_str = format_time(duration_ms)
-                new_time_text = f"{current_str} / {total_str}"
-                
-                # Prevent UI lag by updating text only once per second
-                if self.ui.label_time.text() != new_time_text:
-                    self.ui.label_time.setText(new_time_text)
-                    row = getattr(self, "_footer_controls_row", None)
-                    if row is not None and hasattr(row, "refresh_center"):
-                        row.refresh_center()
+            # Keep showing the playhead position while scrubbing or waiting for a seek.
+            display_ms = (
+                float(canvas.visual_ms)
+                if (
+                    canvas is not None
+                    and hasattr(canvas, "is_user_holding_playhead")
+                    and canvas.is_user_holding_playhead()
+                )
+                else current_ms
+            )
+            self._update_time_label(display_ms, duration_ms)
         except Exception:
             pass # Ignore random missing property errors during video switching
 
