@@ -5,6 +5,7 @@ from steempeg.ui.widgets.elided_label import ElidedLabel
 from steempeg.ui.widgets.filter_pill_button import FilterPillButton
 from steempeg.ui.widgets.flow_layout import FlowLayout
 from steempeg.ui.widgets.overflow_marquee import OverflowMarqueeLabel
+from steempeg.ui.widgets.search_pill_button import SearchPillButton
 from steempeg.ui.widgets.smart_slider_filter import SmartSliderFilter
 from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
 from steempeg.ui.widgets.tags_pill_button import TagsPillButton
@@ -23,6 +24,7 @@ __all__ = [
     "FilterPillButton",
     "FlowLayout",
     "OverflowMarqueeLabel",
+    "SearchPillButton",
     "SmartSliderFilter",
     "SteempegCheckBox",
     "TagsPillButton",

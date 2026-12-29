@@ -511,7 +511,13 @@ class RenderedLibraryMixin:
         if group is not None:
             widgets.append(group)
         else:
-            for attr in ("_lbl_sorting", "combo_sort", "btn_tags_pill", "btn_filter_pill"):
+            for attr in (
+                "_lbl_sorting",
+                "combo_sort",
+                "btn_search_pill",
+                "btn_tags_pill",
+                "btn_filter_pill",
+            ):
                 w = getattr(self, attr, None)
                 if w is not None:
                     widgets.append(w)
@@ -1023,6 +1029,8 @@ class RenderedLibraryMixin:
             self._set_library_chrome_controls_visible(True)
         old_mode = getattr(self, "_library_panel_mode", "clips")
         if old_mode != mode:
+            if hasattr(self, "stop_clip_card_hover_preview"):
+                self.stop_clip_card_hover_preview()
             if old_mode in ("clips", "rendered", "screenshots"):
                 self._stash_library_tab_selection(old_mode)
                 self._stash_sort_for_panel(old_mode)
@@ -2623,6 +2631,11 @@ class RenderedLibraryMixin:
                 if hasattr(self, "item_tag_badges")
                 else ()
             ),
+            note=(
+                self.item_note_text("screenshots", path)
+                if hasattr(self, "item_note_text")
+                else ""
+            ),
             on_left_click=lambda ev, grid_item=item: self._screenshot_grid_select_item(
                 grid_item, ev
             ),
@@ -3752,6 +3765,8 @@ class RenderedLibraryMixin:
             related.menuAction().setEnabled(available)
         if hasattr(self, "_populate_tags_submenu"):
             self._populate_tags_submenu(menu, "screenshots", paths)
+        if hasattr(self, "_populate_note_menu_action"):
+            self._populate_note_menu_action(menu, "screenshots", paths)
 
     def _library_clip_refs_for_screenshot_link(self) -> list:
         """Clips Manager rows as ``LibraryClipRef`` for screenshot → clip matching."""
@@ -5137,6 +5152,30 @@ class RenderedLibraryMixin:
                 "screenshots", file_path, tags
             ):
                 return True
+        search_q = (
+            self._search_query_for_scope("screenshots")
+            if hasattr(self, "_search_query_for_scope")
+            else ""
+        )
+        if search_q:
+            tag_store = getattr(self, "tag_store", None)
+            basename = os.path.basename(file_path) if file_path else ""
+            if tag_store is not None:
+                if not tag_store.item_matches_search(
+                    "screenshots",
+                    file_path,
+                    search_q,
+                    title=game_name,
+                    extra_texts=[t for t in (basename, source) if t],
+                ):
+                    return True
+            else:
+                low_q = search_q.casefold()
+                if (
+                    low_q not in (game_name or "").casefold()
+                    and low_q not in basename.casefold()
+                ):
+                    return True
         return False
 
     def _remap_screenshots_filter_game_names(self) -> None:
@@ -5165,7 +5204,12 @@ class RenderedLibraryMixin:
         games = getattr(self, "_screenshots_filter_games", None)
         folders = getattr(self, "_screenshots_filter_folders", None)
         tags = getattr(self, "_screenshots_filter_tags", None)
-        if games is None and folders is None and tags is None:
+        search_q = (
+            self._search_query_for_scope("screenshots")
+            if hasattr(self, "_search_query_for_scope")
+            else ""
+        )
+        if games is None and folders is None and tags is None and not search_q:
             if getattr(self, "_screenshots_filters_were_active", False):
                 grid.setUpdatesEnabled(False)
                 try:
@@ -5968,12 +6012,31 @@ class RenderedLibraryMixin:
                 grid_item, ev
             ),
             on_right_click=lambda ev, grid_item=item: self._handle_rendered_grid_card_context_menu(grid_item, ev),
+            on_hover_preview_enter=(
+                (lambda card, p=file_path: self._card_hover_preview_controller().on_card_enter(card, p))
+                if file_path
+                and os.path.splitext(file_path)[1].lower() in RENDERED_VIDEO_EXTS
+                and hasattr(self, "_card_hover_preview_controller")
+                else None
+            ),
+            on_hover_preview_leave=(
+                (lambda card: self._card_hover_preview_controller().on_card_leave(card))
+                if file_path
+                and os.path.splitext(file_path)[1].lower() in RENDERED_VIDEO_EXTS
+                and hasattr(self, "_card_hover_preview_controller")
+                else None
+            ),
             card_size=getattr(self, "_rendered_card_size", None),
             info_tip=f"{display_title}\n{footer}".strip(),
             tags=(
                 self.item_tag_badges("rendered", file_path)
                 if hasattr(self, "item_tag_badges")
                 else ()
+            ),
+            note=(
+                self.item_note_text("rendered", file_path)
+                if hasattr(self, "item_note_text")
+                else ""
             ),
         )
         self.grid_rendered.setItemWidget(item, card)
@@ -5998,6 +6061,8 @@ class RenderedLibraryMixin:
         self._rendered_viewport_hooks_installed = True
 
     def _on_rendered_scroll(self, *_args) -> None:
+        if hasattr(self, "stop_clip_card_hover_preview"):
+            self.stop_clip_card_hover_preview()
         if not getattr(self, "_rendered_viewport_lazy", True):
             return
         self._rendered_scroll_active = True
@@ -6146,7 +6211,11 @@ class RenderedLibraryMixin:
         self._schedule_rendered_idle_fill(delay_ms=_RENDERED_IDLE_FILL_START_MS)
 
     def _row_hidden_by_rendered_filters(
-        self, game_name: str, type_label: str, file_path: str = ""
+        self,
+        game_name: str,
+        type_label: str,
+        file_path: str = "",
+        display_title: str = "",
     ) -> bool:
         if self._rendered_filter_games is not None and game_name not in self._rendered_filter_games:
             return True
@@ -6159,6 +6228,32 @@ class RenderedLibraryMixin:
                 "rendered", file_path, tags
             ):
                 return True
+        search_q = (
+            self._search_query_for_scope("rendered")
+            if hasattr(self, "_search_query_for_scope")
+            else ""
+        )
+        if search_q:
+            tag_store = getattr(self, "tag_store", None)
+            basename = os.path.basename(file_path) if file_path else ""
+            title = display_title or game_name
+            if tag_store is not None:
+                if not tag_store.item_matches_search(
+                    "rendered",
+                    file_path,
+                    search_q,
+                    title=title,
+                    extra_texts=[t for t in (game_name, basename, type_label) if t],
+                ):
+                    return True
+            else:
+                low_q = search_q.casefold()
+                if (
+                    low_q not in title.casefold()
+                    and low_q not in (game_name or "").casefold()
+                    and low_q not in basename.casefold()
+                ):
+                    return True
         return False
 
     def _apply_rendered_filters(self):
@@ -6170,10 +6265,14 @@ class RenderedLibraryMixin:
             game_name = name_item.data(_RENDERED_GAME_FILTER_ROLE) if name_item else "Unknown"
             type_label = type_item.data(_RENDERED_TYPE_FILTER_ROLE) if type_item else ""
             fpath = str(name_item.data(Qt.ItemDataRole.UserRole) or "") if name_item else ""
+            disp_title = name_item.text().strip() if name_item else ""
             self.table_rendered.setRowHidden(
                 row,
                 self._row_hidden_by_rendered_filters(
-                    str(game_name or "Unknown"), str(type_label or ""), fpath
+                    str(game_name or "Unknown"),
+                    str(type_label or ""),
+                    fpath,
+                    display_title=disp_title,
                 ),
             )
         self.build_rendered_grid()
@@ -7077,6 +7176,8 @@ class RenderedLibraryMixin:
             sources.menuAction().setEnabled(available)
         if hasattr(self, "_populate_tags_submenu"):
             self._populate_tags_submenu(menu, "rendered", file_paths)
+        if hasattr(self, "_populate_note_menu_action"):
+            self._populate_note_menu_action(menu, "rendered", file_paths)
         action_delete = menu.addAction(
             "🗑️ Delete file" if count == 1 else f"🗑️ Delete files ({count})"
         )
@@ -7250,6 +7351,8 @@ class RenderedLibraryMixin:
         QTimer.singleShot(0, window.open_clip)
 
     def _handle_rendered_grid_card_context_menu(self, item, event) -> None:
+        if hasattr(self, "stop_clip_card_hover_preview"):
+            self.stop_clip_card_hover_preview()
         # RMB only opens the menu (multi-select is Ctrl/Alt/Shift+LMB).
         viewport_pos = self.grid_rendered.viewport().mapFromGlobal(
             event.globalPosition().toPoint()

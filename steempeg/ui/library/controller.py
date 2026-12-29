@@ -2785,6 +2785,7 @@ class LibraryMixin:
             menu.aboutToHide.connect(self._on_library_context_hidden)
 
         self._populate_tags_submenu(menu, "clips", clip_paths)
+        self._populate_note_menu_action(menu, "clips", clip_paths)
 
         menu.addSeparator()
         action_open = menu.addAction("📂 Open in folder")
@@ -3387,6 +3388,8 @@ class LibraryMixin:
         # filtered / top-row card when the hit lands on chrome, gap, or badge.
         if not self._clips_library_accepts_selection():
             return
+        if hasattr(self, "stop_clip_card_hover_preview"):
+            self.stop_clip_card_hover_preview()
         clip_paths = self._context_menu_clip_paths_from_grid_item(item)
         if not clip_paths:
             viewport_pos = self.grid_clips.viewport().mapFromGlobal(
@@ -4772,6 +4775,8 @@ class LibraryMixin:
                     "clips", clip_path, set(saved.get("tags") or [])
                 ):
                     return False
+        if not self._clip_row_matches_search(row):
+            return False
 
         min_date = saved.get("min_date")
         max_date = saved.get("max_date")
@@ -4832,12 +4837,16 @@ class LibraryMixin:
         self._heal_stale_saved_library_filters()
         saved = getattr(self, "saved_filter_state", None)
         active = bool(saved and saved.get("active"))
+        search_q = self._search_query_for_scope("clips")
 
         table.setUpdatesEnabled(False)
         try:
-            if not active:
+            if not active and not search_q:
                 for row in range(table.rowCount()):
                     table.setRowHidden(row, False)
+            elif not active and search_q:
+                for row in range(table.rowCount()):
+                    table.setRowHidden(row, not self._clip_row_matches_search(row, search_q))
             elif saved.get("match_none"):
                 for row in range(table.rowCount()):
                     table.setRowHidden(row, True)
@@ -5116,6 +5125,324 @@ class LibraryMixin:
             except RuntimeError:
                 pass
         self.sync_tags_pill_badge()
+        self.sync_search_pill_state()
+
+    def _ensure_library_search_queries(self) -> dict[str, str]:
+        queries = getattr(self, "_library_search_queries", None)
+        if not isinstance(queries, dict):
+            queries = {"clips": "", "rendered": "", "screenshots": ""}
+            self._library_search_queries = queries
+        return queries
+
+    def _search_query_for_scope(self, scope: str | None = None) -> str:
+        key = scope if scope in ("clips", "rendered", "screenshots") else self._current_tag_scope()
+        return str(self._ensure_library_search_queries().get(key) or "").strip()
+
+    def item_note_text(self, scope: str, path: str) -> str:
+        """Return stored note text for one item in ``scope``."""
+        store = getattr(self, "tag_store", None)
+        if store is None or not path:
+            return ""
+        try:
+            return store.note_for_item(scope, path)
+        except Exception:
+            return ""
+
+    def _clip_row_matches_search(self, row: int, query: str | None = None) -> bool:
+        q = self._search_query_for_scope("clips") if query is None else str(query or "").strip()
+        if not q:
+            return True
+        table = getattr(getattr(self, "ui", None), "table_clips", None)
+        if table is None:
+            return True
+        item_game = table.item(row, 0)
+        if item_game is None:
+            return False
+        title = item_game.text().strip()
+        clip_path = str(item_game.data(Qt.ItemDataRole.UserRole) or "")
+        basename = os.path.basename(clip_path) if clip_path else ""
+        store = getattr(self, "tag_store", None)
+        if store is not None:
+            return store.item_matches_search(
+                "clips",
+                clip_path,
+                q,
+                title=title,
+                extra_texts=[basename] if basename else (),
+            )
+        low_q = q.casefold()
+        return low_q in title.casefold() or low_q in basename.casefold()
+
+    def sync_search_pill_state(self) -> None:
+        """Highlight the Search pill whenever the open library tab has a query."""
+        pill = getattr(self, "btn_search_pill", None)
+        if pill is None or not hasattr(pill, "set_search_active"):
+            return
+        q = self._search_query_for_scope(self._current_tag_scope())
+        try:
+            pill.set_search_active(bool(q), q)
+        except RuntimeError:
+            pass
+
+    def _scope_match_counts(self, scope: str) -> tuple[int, int]:
+        if scope == "rendered":
+            table = getattr(self, "table_rendered", None)
+            if table is None:
+                return (0, 0)
+            total = table.rowCount()
+            visible = sum(1 for r in range(total) if not table.isRowHidden(r))
+            return (visible, total)
+        if scope == "screenshots":
+            grid = getattr(self, "grid_screenshots", None)
+            if grid is None:
+                return (0, 0)
+            total = grid.count()
+            visible = sum(
+                1 for i in range(total) if grid.item(i) is not None and not grid.item(i).isHidden()
+            )
+            return (visible, total)
+        table = getattr(getattr(self, "ui", None), "table_clips", None)
+        if table is None:
+            return (0, 0)
+        total = table.rowCount()
+        visible = sum(1 for r in range(total) if not table.isRowHidden(r))
+        return (visible, total)
+
+    def _position_search_menu(self) -> None:
+        menu = getattr(self, "search_menu", None)
+        anchor = (
+            getattr(self, "btn_search_pill", None)
+            or getattr(self, "btn_tags_pill", None)
+            or getattr(self, "btn_filter_pill", None)
+        )
+        if menu is None or anchor is None:
+            return
+        bottom_left = anchor.mapToGlobal(QPoint(0, anchor.height()))
+        x_shift = menu.width() - anchor.width()
+        menu_y = bottom_left.y() + 5
+        menu_x = bottom_left.x() - x_shift + 10
+        from PySide6.QtGui import QGuiApplication
+
+        screen = QGuiApplication.screenAt(bottom_left) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            menu_x = max(avail.left() + 4, min(menu_x, avail.right() - menu.width() - 4))
+            if menu_y + menu.height() > avail.bottom() - 4:
+                menu_y = max(avail.top() + 4, bottom_left.y() - anchor.height() - menu.height() - 5)
+        menu.move(menu_x, menu_y)
+
+    def _on_search_query_changed(self, text: str) -> None:
+        scope = self._current_tag_scope()
+        queries = self._ensure_library_search_queries()
+        new_q = str(text or "")
+        if queries.get(scope, "") == new_q:
+            matched, total = self._scope_match_counts(scope)
+            menu = getattr(self, "search_menu", None)
+            if menu is not None:
+                menu.update_match_count(scope, matched, total)
+            self.sync_search_pill_state()
+            return
+        queries[scope] = new_q
+        if scope == "rendered":
+            if hasattr(self, "_apply_rendered_filters"):
+                self._apply_rendered_filters()
+        elif scope == "screenshots":
+            if hasattr(self, "_apply_screenshots_filters"):
+                self._apply_screenshots_filters()
+        else:
+            if hasattr(self, "run_filter_with_card_fade"):
+                self.run_filter_with_card_fade(
+                    lambda: self.reapply_saved_library_filters(scroll_top=True)
+                )
+            elif hasattr(self, "reapply_saved_library_filters"):
+                self.reapply_saved_library_filters(scroll_top=True)
+        matched, total = self._scope_match_counts(scope)
+        menu = getattr(self, "search_menu", None)
+        if menu is not None:
+            menu.update_match_count(scope, matched, total)
+        self.sync_search_pill_state()
+
+    def _on_library_search_shortcut(self) -> None:
+        if getattr(self, "is_fullscreen", False):
+            return
+        btn = getattr(self, "btn_search_pill", None)
+        if btn is None or not btn.isVisible():
+            return
+        self.show_search_menu()
+
+    def show_search_menu(self) -> None:
+        from steempeg.ui.library.search_menu import LibrarySearchPopup
+
+        if (
+            not hasattr(self, "btn_search_pill")
+            and not hasattr(self, "btn_tags_pill")
+            and not hasattr(self, "btn_filter_pill")
+        ):
+            return
+        menu = getattr(self, "search_menu", None)
+        if menu is None:
+            menu = LibrarySearchPopup(self.ui)
+            menu.query_changed.connect(self._on_search_query_changed)
+            self.search_menu = menu
+        dense = (
+            self._filter_menu_density()
+            if hasattr(self, "_filter_menu_density")
+            else getattr(self, "_ui_density", None)
+        )
+        if dense is not None:
+            menu.apply_density(dense)
+        scope = self._current_tag_scope()
+        query = self._ensure_library_search_queries().get(scope, "")
+        matched, total = self._scope_match_counts(scope)
+        menu.set_scope_state(scope, query, matched, total)
+        self._position_search_menu()
+        pill = getattr(self, "btn_search_pill", None)
+        if pill is not None and hasattr(pill, "track_filter_popup"):
+            pill.track_filter_popup(menu)
+        menu.show()
+        menu.input_search.setFocus()
+        menu.input_search.selectAll()
+        QTimer.singleShot(0, self._position_search_menu)
+
+    def _refresh_cards_notes_for_scope(self, scope: str, paths=None) -> None:
+        from steempeg.core.library_tags import normalize_tag_item_key
+
+        filter_keys = (
+            {normalize_tag_item_key(scope, p) for p in paths if p}
+            if paths is not None
+            else None
+        )
+        if scope == "rendered":
+            grid = getattr(self, "grid_rendered", None)
+            if grid is None:
+                return
+            for i in range(grid.count()):
+                item = grid.item(i)
+                if item is None:
+                    continue
+                card = grid.itemWidget(item)
+                if not isinstance(card, ClipCard):
+                    continue
+                fpath = str(item.data(Qt.ItemDataRole.UserRole + 1) or "")
+                if not fpath:
+                    continue
+                if filter_keys is not None and normalize_tag_item_key(scope, fpath) not in filter_keys:
+                    continue
+                card.set_note(self.item_note_text("rendered", fpath))
+        elif scope == "screenshots":
+            grid = getattr(self, "grid_screenshots", None)
+            if grid is None:
+                return
+            from steempeg.ui.library.screenshot_photo import ScreenshotPhoto
+
+            for i in range(grid.count()):
+                item = grid.item(i)
+                if item is None:
+                    continue
+                photo = grid.itemWidget(item)
+                if not isinstance(photo, ScreenshotPhoto):
+                    continue
+                fpath = str(item.data(Qt.ItemDataRole.UserRole) or "")
+                if not fpath:
+                    continue
+                if filter_keys is not None and normalize_tag_item_key(scope, fpath) not in filter_keys:
+                    continue
+                photo.set_note(self.item_note_text("screenshots", fpath))
+        else:
+            grid = getattr(self, "grid_clips", None)
+            if grid is None:
+                return
+            for i in range(grid.count()):
+                item = grid.item(i)
+                if item is None:
+                    continue
+                card = grid.itemWidget(item)
+                if not isinstance(card, ClipCard):
+                    continue
+                clip_path = str(item.data(Qt.ItemDataRole.UserRole + 1) or "")
+                if not clip_path:
+                    table = getattr(getattr(self, "ui", None), "table_clips", None)
+                    row = item.data(Qt.ItemDataRole.UserRole)
+                    if table is not None and isinstance(row, int):
+                        cell = table.item(row, 0)
+                        if cell is not None:
+                            clip_path = str(cell.data(Qt.ItemDataRole.UserRole) or "")
+                if not clip_path:
+                    continue
+                if filter_keys is not None and normalize_tag_item_key(scope, clip_path) not in filter_keys:
+                    continue
+                card.set_note(self.item_note_text("clips", clip_path))
+
+    def _populate_note_menu_action(self, menu, scope: str, item_paths: list[str]) -> None:
+        store = getattr(self, "tag_store", None)
+        if store is None or not item_paths:
+            return
+        paths = list(item_paths)
+        has_existing = len(paths) == 1 and store.has_note(scope, paths[0])
+        label = "📝 Edit Note…" if has_existing else "📝 Add Note…"
+        action = menu.addAction(label)
+        action.triggered.connect(
+            lambda _c=False, sc=scope, ps=paths: QTimer.singleShot(
+                0, lambda: self.show_note_editor(sc, ps)
+            )
+        )
+
+    def show_note_editor(self, scope: str, item_paths: list[str]) -> None:
+        from PySide6.QtGui import QCursor, QGuiApplication
+        from steempeg.ui.library.note_menu import NoteEditorPopup
+
+        store = getattr(self, "tag_store", None)
+        if store is None or not item_paths:
+            return
+        paths = [str(p) for p in item_paths if p]
+        if not paths:
+            return
+        notes = [store.note_for_item(scope, p) for p in paths]
+        initial = notes[0] if len(set(notes)) == 1 else ""
+        title = os.path.basename(paths[0].rstrip("\\/")) if len(paths) == 1 else ""
+
+        menu = getattr(self, "note_menu", None)
+        if menu is None:
+            parent = getattr(self, "ui", None)
+            menu = NoteEditorPopup(parent)
+            self.note_menu = menu
+        try:
+            menu.note_saved.disconnect()
+        except (TypeError, RuntimeError):
+            pass
+
+        def _commit_note(text: str, sc: str = scope, ps: list[str] = paths) -> None:
+            store.set_note_on_items(sc, ps, text)
+            self._refresh_cards_notes_for_scope(sc, ps)
+            if self._search_query_for_scope(sc):
+                if sc == "rendered" and hasattr(self, "_apply_rendered_filters"):
+                    self._apply_rendered_filters()
+                elif sc == "screenshots" and hasattr(self, "_apply_screenshots_filters"):
+                    self._apply_screenshots_filters()
+                elif hasattr(self, "reapply_saved_library_filters"):
+                    self.reapply_saved_library_filters(scroll_top=False)
+
+        menu.note_saved.connect(_commit_note)
+        dense = (
+            self._filter_menu_density()
+            if hasattr(self, "_filter_menu_density")
+            else getattr(self, "_ui_density", None)
+        )
+        if dense is not None:
+            menu.apply_density(dense)
+        menu.open_for(title, initial, item_count=len(paths))
+
+        cursor_pos = QCursor.pos()
+        x = cursor_pos.x() - menu.width() // 2
+        y = cursor_pos.y() + 8
+        screen = QGuiApplication.screenAt(cursor_pos) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            x = max(avail.left() + 6, min(x, avail.right() - menu.width() - 6))
+            y = max(avail.top() + 6, min(y, avail.bottom() - menu.height() - 6))
+        menu.move(x, y)
+        menu.show()
+        menu.editor.setFocus()
 
     def item_tag_badges(self, scope: str, path: str) -> list[tuple[str, str]]:
         """Return ``[(name, hex_color), ...]`` badges for a library item."""
@@ -5996,6 +6323,16 @@ class LibraryMixin:
             round_icon=is_unknown_clip,
             on_left_click=lambda ev, grid_item=item: self._defer_grid_select_item(grid_item, ev),
             on_right_click=lambda ev, grid_item=item: self._handle_grid_card_context_menu(grid_item, ev),
+            on_hover_preview_enter=(
+                (lambda card, p=clip_path: self._card_hover_preview_controller().on_card_enter(card, p))
+                if clip_path and hasattr(self, "_card_hover_preview_controller")
+                else None
+            ),
+            on_hover_preview_leave=(
+                (lambda card: self._card_hover_preview_controller().on_card_leave(card))
+                if clip_path and hasattr(self, "_card_hover_preview_controller")
+                else None
+            ),
             card_size=getattr(self, "_clips_card_size", None),
             info_tip=f"{title.strip()}\n{footer_right}".strip(),
             thumb_image=thumb_image,
@@ -6003,6 +6340,11 @@ class LibraryMixin:
                 self.item_tag_badges("clips", clip_path)
                 if hasattr(self, "item_tag_badges")
                 else ()
+            ),
+            note=(
+                self.item_note_text("clips", clip_path)
+                if hasattr(self, "item_note_text")
+                else ""
             ),
         )
         from steempeg.services.new_clip_trace import trace
@@ -7095,11 +7437,16 @@ class LibraryMixin:
                 self._insert_scanned_clip_row(row)
 
             saved = getattr(self, "saved_filter_state", None)
-            if isinstance(saved, dict) and saved.get("active"):
-                match_none = bool(saved.get("match_none"))
+            search_q = self._search_query_for_scope("clips")
+            if (isinstance(saved, dict) and saved.get("active")) or search_q:
+                active = isinstance(saved, dict) and bool(saved.get("active"))
+                match_none = active and bool(saved.get("match_none"))
                 for r in range(table.rowCount()):
-                    if not match_none and self._library_filter_row_matches(r, saved):
-                        continue
+                    if not match_none:
+                        if active and self._library_filter_row_matches(r, saved):
+                            continue
+                        if not active and self._clip_row_matches_search(r, search_q):
+                            continue
                     table.setRowHidden(r, True)
                     if grid is not None and r < grid.count():
                         gitem = grid.item(r)
@@ -7253,9 +7600,15 @@ class LibraryMixin:
                 self._progressive_new_rows_added = True
             # Hide new non-matches (placeholders only — no ClipCards yet).
             saved = getattr(self, "saved_filter_state", None)
-            if table.rowCount() > start_row and isinstance(saved, dict) and saved.get("active"):
+            search_q = self._search_query_for_scope("clips")
+            if table.rowCount() > start_row and (
+                (isinstance(saved, dict) and saved.get("active")) or search_q
+            ):
+                active = isinstance(saved, dict) and bool(saved.get("active"))
                 for r in range(start_row, table.rowCount()):
-                    if self._library_filter_row_matches(r, saved):
+                    if active and self._library_filter_row_matches(r, saved):
+                        continue
+                    if not active and self._clip_row_matches_search(r, search_q):
                         continue
                     table.setRowHidden(r, True)
                     g = getattr(self, "grid_clips", None)
@@ -7347,17 +7700,26 @@ class LibraryMixin:
         startup_trace("progressive_post_settle:begin")
         with startup_span("progressive_post_settle_hide"):
             saved = getattr(self, "saved_filter_state", None)
+            search_q = self._search_query_for_scope("clips")
             table = getattr(getattr(self, "ui", None), "table_clips", None)
-            if table is not None and isinstance(saved, dict) and saved.get("active"):
+            if table is not None and (
+                (isinstance(saved, dict) and saved.get("active")) or search_q
+            ):
+                active = isinstance(saved, dict) and bool(saved.get("active"))
                 table.setUpdatesEnabled(False)
                 try:
-                    if saved.get("match_none"):
+                    if active and saved.get("match_none"):
                         for row in range(table.rowCount()):
                             table.setRowHidden(row, True)
-                    else:
+                    elif active:
                         for row in range(table.rowCount()):
                             table.setRowHidden(
                                 row, not self._library_filter_row_matches(row, saved)
+                            )
+                    else:
+                        for row in range(table.rowCount()):
+                            table.setRowHidden(
+                                row, not self._clip_row_matches_search(row, search_q)
                             )
                 finally:
                     table.setUpdatesEnabled(True)
@@ -7398,6 +7760,8 @@ class LibraryMixin:
             self.update_status_indicator("Ready", "ready")
 
     def _on_clips_scroll(self, *_args) -> None:
+        if hasattr(self, "stop_clip_card_hover_preview"):
+            self.stop_clip_card_hover_preview()
         self._schedule_clip_card_edge_sync()
         grid = self.grid_clips
         offset = grid.verticalOffset()
@@ -8259,6 +8623,8 @@ class LibraryMixin:
         if hasattr(self, "grid_clips"):
             self._grid_anchor_item = None
             self._grid_anchor_index = -1
+            if hasattr(self, "stop_clip_card_hover_preview"):
+                self.stop_clip_card_hover_preview()
             self.grid_clips.clear()
 
         self._sync_library_scrollbars(force_hide=True)
@@ -8415,6 +8781,8 @@ class LibraryMixin:
         self._grid_anchor_item = None
         self._grid_anchor_index = -1
         self._clips_visual_selected_rows = set()
+        if hasattr(self, "stop_clip_card_hover_preview"):
+            self.stop_clip_card_hover_preview()
         self.grid_clips.clear()
 
         for row in range(self.ui.table_clips.rowCount()):

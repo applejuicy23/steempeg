@@ -193,6 +193,7 @@ class ScreenshotPhoto(QWidget):
         on_drag_over: Optional[Callable[[QPoint], None]] = None,
         source: str = "steempeg",
         tags: tuple[tuple[str, str], ...] | list[tuple[str, str]] = (),
+        note: str = "",
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -205,6 +206,7 @@ class ScreenshotPhoto(QWidget):
         self._info_tip = (info_tip or "").strip()
         self._base_info_tip = self._info_tip
         self._tags: tuple[tuple[str, str], ...] = ()
+        self._note: str = ""
         self._tag_dots: TagDotsWidget | None = None
         self._source = self._normalize_source(source)
         self._spec = screenshot_card_size_spec(card_size)
@@ -246,6 +248,8 @@ class ScreenshotPhoto(QWidget):
             self.set_game_icon(game_icon_path)
         if tags:
             self.set_tags(tags)
+        if note:
+            self.set_note(note)
 
     def _load_info_glyph(self) -> None:
         try:
@@ -346,6 +350,53 @@ class ScreenshotPhoto(QWidget):
             if self._tag_dots.isVisible() != want_dots:
                 self._tag_dots.setVisible(want_dots)
 
+    def _sync_metadata_tooltip(self) -> None:
+        parts: list[str] = []
+        if self._base_info_tip:
+            parts.append(self._base_info_tip)
+        if self._tags:
+            parts.append("Tags: " + ", ".join(name for name, _color in self._tags))
+        if self._note:
+            note_preview = self._note if len(self._note) <= 180 else self._note[:179].rstrip() + "…"
+            parts.append(f"Note: {note_preview}")
+        tip = "\n".join(parts)
+        self._info_tip = tip
+        if self._spec.footer_mode == "info" or self._tags or self._note:
+            self.setToolTip(tip)
+        if self._info_btn is not None:
+            self._info_btn.setToolTip(tip)
+
+    def note(self) -> str:
+        """Stored user note text attached to this screenshot card."""
+        return self._note
+
+    def set_note(self, text: str) -> None:
+        """Update stored note text, badge visibility, and tooltip."""
+        clean = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if clean == self._note:
+            return
+        self._note = clean
+        if not clean:
+            from steempeg.ui.library.note_menu import hide_note_hover_card
+
+            hide_note_hover_card(owner=self)
+        self._sync_metadata_tooltip()
+        self.update()
+
+    def _note_badge_size(self) -> int:
+        if self._spec.footer_mode == "info":
+            return 16
+        if self._spec.footer_mode == "compact":
+            return 18
+        return 20
+
+    def _note_badge_rect(self) -> QRectF:
+        nb = float(self._note_badge_size())
+        inset = 6.0
+        img_top = 1.5
+        img_left = 1.5
+        return QRectF(img_left + inset, img_top + float(self._img_h) - nb - inset, nb, nb)
+
     def tags(self) -> tuple[tuple[str, str], ...]:
         """Assigned ``[(name, hex_color), ...]`` tag badges shown on this card."""
         return self._tags
@@ -359,16 +410,7 @@ class ScreenshotPhoto(QWidget):
         if cleaned == self._tags:
             return
         self._tags = cleaned
-        if cleaned:
-            summary = "Tags: " + ", ".join(name for name, _color in cleaned)
-            tip = f"{self._base_info_tip}\n{summary}".strip() if self._base_info_tip else summary
-        else:
-            tip = self._base_info_tip
-        self._info_tip = tip
-        if self._spec.footer_mode == "info" or cleaned:
-            self.setToolTip(tip)
-        if self._info_btn is not None:
-            self._info_btn.setToolTip(tip)
+        self._sync_metadata_tooltip()
         if self._spec.footer_mode == "info":
             self._layout_info_footer_widgets()
         self.update()
@@ -579,6 +621,10 @@ class ScreenshotPhoto(QWidget):
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hovered = False
+        if self._note:
+            from steempeg.ui.library.note_menu import hide_note_hover_card
+
+            hide_note_hover_card(owner=self)
         # With grabMouse (paint-drag / press-scale), leaving the tile must not
         # cancel the press — release still arrives on this widget.
         if self._pressed and self.mouseGrabber() is not self:
@@ -588,6 +634,10 @@ class ScreenshotPhoto(QWidget):
         super().leaveEvent(event)
 
     def hideEvent(self, event) -> None:  # noqa: N802
+        if self._note:
+            from steempeg.ui.library.note_menu import hide_note_hover_card
+
+            hide_note_hover_card(owner=self)
         if getattr(self, "_thumb_fade_anim", None) is not None:
             self._stop_thumb_fade()
         if self._pressed:
@@ -595,6 +645,10 @@ class ScreenshotPhoto(QWidget):
         super().hideEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._note:
+            from steempeg.ui.library.note_menu import hide_note_hover_card
+
+            hide_note_hover_card(owner=self)
         if event.button() == Qt.MouseButton.RightButton and self._on_right_click:
             self._on_right_click(event)
             event.accept()
@@ -629,6 +683,19 @@ class ScreenshotPhoto(QWidget):
                 self._animate_to(float(CARD_PRESS_SCALE) if inside else 1.0)
             event.accept()
             return
+        if self._note:
+            from steempeg.ui.library.note_menu import (
+                hide_note_hover_card,
+                show_note_hover_card,
+            )
+
+            badge_rect = self._note_badge_rect()
+            if badge_rect.adjusted(-4.0, -4.0, 4.0, 4.0).contains(event.position()):
+                global_tl = self.mapToGlobal(badge_rect.toRect().topLeft())
+                anchor = QRect(global_tl, badge_rect.toRect().size())
+                show_note_hover_card(self, self._note, anchor_global_rect=anchor)
+            else:
+                hide_note_hover_card(owner=self)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
@@ -754,6 +821,14 @@ class ScreenshotPhoto(QWidget):
         if self._spec.footer_mode == "info" and not self._icon.isNull():
             inset = 6
             p.drawPixmap(int(img.left()) + inset, int(img.top()) + inset, self._icon)
+        if self._note:
+            from steempeg.ui.library.note_menu import build_note_badge_pixmap
+
+            nb = self._note_badge_size()
+            dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+            badge_pix = build_note_badge_pixmap(nb, dpr)
+            rect = self._note_badge_rect()
+            p.drawPixmap(int(round(rect.left())), int(round(rect.top())), badge_pix)
         p.restore()
 
         # --- ClipCard footer ---

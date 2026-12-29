@@ -37,6 +37,7 @@ TAG_COLOR_PRESETS: tuple[str, ...] = (
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _CLIP_DIR_PREFIXES = ("clip_", "bg_", "fg_")
 _SCHEMA_VERSION = 1
+MAX_NOTE_LENGTH = 500
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,104 @@ class TagDef:
     id: str
     name: str
     color: str
+
+
+@dataclass(frozen=True)
+class ParsedLibrarySearch:
+    """Structured representation of a library search query."""
+
+    terms: tuple[str, ...] = ()
+    include_tags: tuple[str, ...] = ()
+    exclude_tags: tuple[str, ...] = ()
+    require_note: bool | None = None
+    require_tagged: bool | None = None
+
+    @property
+    def is_empty(self) -> bool:
+        return (
+            not self.terms
+            and not self.include_tags
+            and not self.exclude_tags
+            and self.require_note is None
+            and self.require_tagged is None
+        )
+
+
+def _tokenize_search_query(query: str) -> list[str]:
+    """Split ``query`` into tokens preserving quoted segments without failing on unclosed quotes."""
+    raw = str(query or "")
+    tokens: list[str] = []
+    buf: list[str] = []
+    in_quotes = False
+    for ch in raw:
+        if ch == '"':
+            in_quotes = not in_quotes
+            continue
+        if ch.isspace() and not in_quotes:
+            if buf:
+                tokens.append("".join(buf))
+                buf = []
+            continue
+        buf.append(ch)
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
+
+
+def parse_library_search_query(query: str) -> ParsedLibrarySearch:
+    """Parse plain search words plus Discord-style ``tag:``, ``-tag:``, ``has:note``, ``is:untagged``."""
+    terms: list[str] = []
+    include_tags: list[str] = []
+    exclude_tags: list[str] = []
+    require_note: bool | None = None
+    require_tagged: bool | None = None
+
+    for tok in _tokenize_search_query(query):
+        cleaned = tok.strip()
+        if not cleaned:
+            continue
+        low = cleaned.casefold()
+        if low.startswith("tag:") and len(cleaned) > 4:
+            val = cleaned[4:].strip().casefold()
+            if val:
+                include_tags.append(val)
+            continue
+        if low.startswith("-tag:") and len(cleaned) > 5:
+            val = cleaned[5:].strip().casefold()
+            if val:
+                exclude_tags.append(val)
+            continue
+        if low in ("has:note", "is:noted"):
+            require_note = True
+            continue
+        if low in ("-has:note", "no:note"):
+            require_note = False
+            continue
+        if low in ("is:untagged", "-has:tag"):
+            require_tagged = False
+            continue
+        if low in ("has:tag", "is:tagged"):
+            require_tagged = True
+            continue
+        terms.append(low)
+
+    return ParsedLibrarySearch(
+        terms=tuple(terms),
+        include_tags=tuple(include_tags),
+        exclude_tags=tuple(exclude_tags),
+        require_note=require_note,
+        require_tagged=require_tagged,
+    )
+
+
+def _normalize_note_text(text: str | None) -> str:
+    """Normalize line endings, trim outer whitespace, and cap note length."""
+    if text is None:
+        return ""
+    norm = str(text).replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(norm) > MAX_NOTE_LENGTH:
+        norm = norm[:MAX_NOTE_LENGTH].rstrip()
+    return norm
 
 
 def normalize_hex_color(color: str | None, *, fallback: str = "#b29ae7") -> str:
@@ -94,6 +193,7 @@ class LibraryTagStore:
         self._assignments: dict[str, dict[str, list[str]]] = {
             scope: {} for scope in TAG_SCOPES
         }
+        self._notes: dict[str, dict[str, str]] = {scope: {} for scope in TAG_SCOPES}
         if self._path:
             self.load()
 
@@ -102,10 +202,11 @@ class LibraryTagStore:
         return self._path
 
     def load(self) -> None:
-        """Load tags and assignments from disk, ignoring corrupt or unknown entries."""
+        """Load tags, assignments, and notes from disk, ignoring corrupt or unknown entries."""
         self._tags = []
         self._tags_by_id = {}
         self._assignments = {scope: {} for scope in TAG_SCOPES}
+        self._notes = {scope: {} for scope in TAG_SCOPES}
         if not self._path or not os.path.isfile(self._path):
             return
         data = cache.read_json(self._path, default=None)
@@ -156,8 +257,24 @@ class LibraryTagStore:
                         cleaned[key] = valid_ids
                 self._assignments[scope] = cleaned
 
+        raw_notes = data.get("notes")
+        if isinstance(raw_notes, dict):
+            for scope in TAG_SCOPES:
+                scope_notes = raw_notes.get(scope)
+                if not isinstance(scope_notes, dict):
+                    continue
+                cleaned_notes: dict[str, str] = {}
+                for raw_key, raw_text in scope_notes.items():
+                    key = str(raw_key or "").strip()
+                    if not key or not isinstance(raw_text, str):
+                        continue
+                    note = _normalize_note_text(raw_text)
+                    if note:
+                        cleaned_notes[key] = note
+                self._notes[scope] = cleaned_notes
+
     def save(self) -> bool:
-        """Persist current tags and assignments atomically when backed by a file."""
+        """Persist current tags, assignments, and notes atomically when backed by a file."""
         if not self._path:
             return True
         payload = {
@@ -168,6 +285,9 @@ class LibraryTagStore:
             ],
             "assignments": {
                 scope: dict(self._assignments[scope]) for scope in TAG_SCOPES
+            },
+            "notes": {
+                scope: dict(self._notes[scope]) for scope in TAG_SCOPES
             },
         }
         return cache.write_json(self._path, payload)
@@ -403,3 +523,109 @@ class LibraryTagStore:
         if not item_ids:
             return UNTAGGED_FILTER_KEY in selected_tag_ids
         return bool(set(item_ids) & selected_tag_ids)
+
+    def note_for_item(self, scope: str, path: str) -> str:
+        """Return stored note text for one item, or empty string if absent."""
+        valid_scope = _validate_scope(scope)
+        key = normalize_tag_item_key(valid_scope, path)
+        if not key:
+            return ""
+        return self._notes[valid_scope].get(key, "")
+
+    def has_note(self, scope: str, path: str) -> bool:
+        """Whether the given item currently has a non-empty note."""
+        return bool(self.note_for_item(scope, path))
+
+    def set_note_on_items(
+        self, scope: str, paths: Iterable[str], text: str
+    ) -> bool:
+        """Set (or clear if empty) the note text on one or more items; saves once."""
+        valid_scope = _validate_scope(scope)
+        note = _normalize_note_text(text)
+        scope_map = self._notes[valid_scope]
+        changed = False
+        for path in paths:
+            key = normalize_tag_item_key(valid_scope, path)
+            if not key:
+                continue
+            prev = scope_map.get(key, "")
+            if note:
+                if prev != note:
+                    scope_map[key] = note
+                    changed = True
+            else:
+                if key in scope_map:
+                    del scope_map[key]
+                    changed = True
+        if changed:
+            self.save()
+        return changed
+
+    def clear_note_on_items(self, scope: str, paths: Iterable[str]) -> bool:
+        """Remove notes from all given items; saves once if anything changed."""
+        return self.set_note_on_items(scope, paths, "")
+
+    def note_count_for_scope(self, scope: str, item_paths: Iterable[str]) -> int:
+        """Count how many unique items in ``item_paths`` have a stored note."""
+        valid_scope = _validate_scope(scope)
+        scope_map = self._notes[valid_scope]
+        seen_keys: set[str] = set()
+        count = 0
+        for path in item_paths:
+            key = normalize_tag_item_key(valid_scope, path)
+            if not key or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            if scope_map.get(key):
+                count += 1
+        return count
+
+    def item_matches_search(
+        self,
+        scope: str,
+        path: str,
+        query: str | ParsedLibrarySearch,
+        *,
+        title: str = "",
+        extra_texts: Iterable[str] = (),
+    ) -> bool:
+        """Evaluate a plain/operator search query against title, tags, note, and extra text."""
+        parsed = (
+            query
+            if isinstance(query, ParsedLibrarySearch)
+            else parse_library_search_query(query)
+        )
+        if parsed.is_empty:
+            return True
+
+        valid_scope = _validate_scope(scope)
+        note = self.note_for_item(valid_scope, path)
+        if parsed.require_note is True and not note:
+            return False
+        if parsed.require_note is False and note:
+            return False
+
+        tags = self.tags_for_item(valid_scope, path)
+        if parsed.require_tagged is True and not tags:
+            return False
+        if parsed.require_tagged is False and tags:
+            return False
+
+        tag_names_cf = [tag.name.casefold() for tag in tags]
+        for inc in parsed.include_tags:
+            if not any(inc in tname for tname in tag_names_cf):
+                return False
+        for exc in parsed.exclude_tags:
+            if any(exc in tname for tname in tag_names_cf):
+                return False
+
+        if parsed.terms:
+            haystack_parts = [str(title or "").casefold()]
+            haystack_parts.extend(str(txt or "").casefold() for txt in extra_texts if txt)
+            haystack_parts.extend(tag_names_cf)
+            if note:
+                haystack_parts.append(note.casefold())
+            for term in parsed.terms:
+                if not any(term in part for part in haystack_parts):
+                    return False
+        return True

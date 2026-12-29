@@ -2496,6 +2496,10 @@ class FilterMenu(PillPaintDragMixin, QWidget):
                         if r_dur > max_dur:
                             show = False
 
+                if show and hasattr(self.app, "_clip_row_matches_search"):
+                    if not self.app._clip_row_matches_search(row):
+                        show = False
+
                 table.setRowHidden(row, not show)
                 if show: visible_count += 1
 
