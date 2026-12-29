@@ -156,7 +156,3 @@ class RenderCompleteDialog(SteempegDialog):
 
     def choice(self) -> RenderCompleteChoice:
         return self._choice
-
-    def clear_queue(self) -> bool:
-        """Compatibility for older callers; completed queue entries always clear."""
-        return True

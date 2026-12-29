@@ -3,7 +3,6 @@ from __future__ import annotations
 
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QComboBox,
     QApplication,

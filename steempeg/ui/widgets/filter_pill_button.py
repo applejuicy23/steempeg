@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QPainter
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter
 from PySide6.QtWidgets import QPushButton, QWidget
 
 from steempeg.ui.pro_appearance import accent_qcolor
 
-from steempeg.infra.paths import get_resource_path
 from steempeg.ui.design_tokens import ACCENT_PRIMARY
 from steempeg.ui.icon_assets import load_icon
 from steempeg.ui.ui_density import COMFORT, UiDensity

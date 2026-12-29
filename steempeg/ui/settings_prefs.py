@@ -968,14 +968,6 @@ def load_shell_pane_percents(settings: dict | None) -> tuple[int, int, int]:
     return normalize_shell_pane_percents(blob)
 
 
-def saved_shell_pane_percents(settings: dict | None) -> tuple[int, int, int] | None:
-    """Returns stored pane percentages, or None when the user has never set them."""
-    data = settings or {}
-    if KEY_SHELL_PANE_PERCENTS not in data:
-        return None
-    return normalize_shell_pane_percents(data.get(KEY_SHELL_PANE_PERCENTS))
-
-
 def read_shell_pane_percents(settings: dict | None) -> tuple[int, int, int] | None:
     """Return the stored triple without scaling it back to 100.
 

@@ -142,15 +142,6 @@ HTBOTTOMLEFT = 16
 HTBOTTOMRIGHT = 17
 
 
-class _RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", ctypes.c_long),
-        ("top", ctypes.c_long),
-        ("right", ctypes.c_long),
-        ("bottom", ctypes.c_long),
-    ]
-
-
 class _NCCALCSIZE_PARAMS(ctypes.Structure):
     _fields_ = [
         ("rgrc", _RECT * 3),

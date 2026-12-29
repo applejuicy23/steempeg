@@ -220,16 +220,6 @@ def shell_pane_widths(app) -> tuple[int, int, int] | None:
     )
 
 
-def snapshot_shell_pane_percents(app) -> tuple[int, int, int]:
-    """Read the live three-pane layout as percentages that sum to 100."""
-    from steempeg.ui.settings_prefs import normalize_shell_pane_percents
-
-    widths = shell_pane_widths(app)
-    if widths is None or sum(widths) <= 0:
-        return normalize_shell_pane_percents(None)
-    return normalize_shell_pane_percents(widths)
-
-
 def _shell_span(app) -> tuple[int, int]:
     """Return (window width, splitter width) for the desktop shell."""
     ui = getattr(app, "ui", None)

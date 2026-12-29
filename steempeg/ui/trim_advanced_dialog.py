@@ -96,13 +96,6 @@ def _field_label_qss() -> str:
     )
 
 
-def _section_qss() -> str:
-    return (
-        f"color: {tok.TEXT_TITLE}; font-size: 14px; font-weight: bold; "
-        f"background: transparent; border: none; font-family: {tok.FONT_APP};"
-    )
-
-
 def _ta_pixmap(kind: str, size: int = 14, color: str = "#d8d8d8") -> QPixmap:
     """Paint a crisp 2x-DPR monochrome vector icon for Trim Advanced controls."""
     dpr = 2.0
