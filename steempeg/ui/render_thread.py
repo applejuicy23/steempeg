@@ -140,11 +140,13 @@ class RenderThread(QThread):
         process_priority="normal",
         smart_renderer=True,
         deep_verify=False,
+        encoder_device_id="",
     ):
         super().__init__()
         self.process_priority = process_priority
         self.smart_renderer = smart_renderer
         self.deep_verify = bool(deep_verify)
+        self.encoder_device_id = str(encoder_device_id or "").strip()
         self._gpu_decode_enabled = bool(gpu_decode)
         self._nvdec_probed = False
         self._nvdec_color_suffix = ""
@@ -935,17 +937,9 @@ class RenderThread(QThread):
         self.produced_output_durations = []
         creation_flags = 0x08000000 if os.name == "nt" else 0
         _, ext = os.path.splitext(self.output_file)
-        encoder = self.selected_encoder
-        device_args = ""
-        upload = ""
-        software_encoder = vaapi_software_encoder(encoder)
-        if software_encoder and not self.audio_only and not self._is_original_video_export():
-            device = vaapi_device(encoder, self.ffmpeg_exe)
-            if device:
-                device_args = f'-vaapi_device "{device}" '
-                upload = ",format=nv12,hwupload"
-            else:
-                encoder = software_encoder
+        encoder, device_args, upload, _gpu_args = self._resolve_encoder_device_setup(
+            self.selected_encoder
+        )
 
         is_original = self._is_original_video_export()
         use_edgecut = is_original and self._can_use_mp4_original_edgecut()
@@ -1157,6 +1151,10 @@ class RenderThread(QThread):
                 or video_encoder_extra_args(encoder, self.encode_speed)
             )
             v_extra += pro.tune_args(encoder, self.tune) + pro.keyint_args(self.keyint_frames)
+            _enc_chk, _dev_chk, _upl_chk, gpu_enc_args = self._resolve_encoder_device_setup(
+                encoder
+            )
+            v_extra = f"{gpu_enc_args}{v_extra}"
             pix_args = pro.ten_bit_args(encoder) if self.ten_bit else ""
             inputs_str = " ".join(
                 build_multi_trim_input_args(
@@ -1325,6 +1323,8 @@ class RenderThread(QThread):
                 or video_encoder_extra_args(enc, self.encode_speed)
             )
             v_extra += pro.tune_args(enc, self.tune) + pro.keyint_args(self.keyint_frames)
+            _enc_chk, _dev_chk, _upl_chk, gpu_enc_args = self._resolve_encoder_device_setup(enc)
+            v_extra = f"{gpu_enc_args}{v_extra}"
             pix_args = pro.ten_bit_args(enc) if self.ten_bit else ""
             pre_cmds: list[str] = []
 
@@ -1491,6 +1491,31 @@ class RenderThread(QThread):
         )
         return True
 
+    def _resolve_encoder_device_setup(self, encoder: str) -> tuple[str, str, str, str]:
+        """Resolve ``(encoder, pre_input_device_args, upload_filter, encoder_gpu_args)``."""
+        from steempeg.core.hw_devices import ffmpeg_encoder_device_args
+
+        pre_args, enc_gpu_args, explicit_vaapi = ffmpeg_encoder_device_args(
+            encoder, self.encoder_device_id
+        )
+        device_args = pre_args
+        upload = ""
+        software_encoder = vaapi_software_encoder(encoder)
+        if software_encoder and not self.audio_only and not self._is_original_video_export():
+            device = explicit_vaapi or vaapi_device(encoder, self.ffmpeg_exe)
+            if device:
+                device_args = f'-vaapi_device "{device}" '
+                upload = ",format=nv12,hwupload"
+                logging.info("VAAPI export selected: %s on %s", encoder, device)
+            else:
+                logging.warning(
+                    "VAAPI device unavailable for %s; using %s", encoder, software_encoder
+                )
+                encoder = software_encoder
+                device_args = ""
+                enc_gpu_args = ""
+        return encoder, device_args, upload, enc_gpu_args
+
     def _run_export(self, encoder: str, *, repair_fallback=False) -> None:
         self._assert_output_distinct_from_sources()
         temp_files = []
@@ -1502,18 +1527,7 @@ class RenderThread(QThread):
         watch_original_copy = not repair_fallback and self._smart_renderer_active()
         try:
             creation_flags = 0x08000000 if sys.platform == "win32" else 0
-            device_args = ""
-            upload = ""
-            software_encoder = vaapi_software_encoder(encoder)
-            if software_encoder and not self.audio_only and not self._is_original_video_export():
-                device = vaapi_device(encoder, self.ffmpeg_exe)
-                if device:
-                    device_args = f'-vaapi_device "{device}" '
-                    upload = ",format=nv12,hwupload"
-                    logging.info("VAAPI export selected: %s on %s", encoder, device)
-                else:
-                    logging.warning("VAAPI device unavailable for %s; using %s", encoder, software_encoder)
-                    encoder = software_encoder
+            encoder, device_args, upload, _gpu_args = self._resolve_encoder_device_setup(encoder)
             # Get the target extension (.mp4, .mp3, .aac) from the final output file
             _, ext = os.path.splitext(self.output_file)
 

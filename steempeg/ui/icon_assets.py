@@ -969,7 +969,11 @@ def _dash_button_glyph_icon(
 
 @lru_cache(maxsize=64)
 def _dash_button_tinted_icon(
-    name: str, size: int = 18, *, height_ratio: float = _DASH_HEIGHT_RATIO
+    name: str,
+    size: int = 18,
+    *,
+    height_ratio: float = _DASH_HEIGHT_RATIO,
+    max_width_ratio: float = _DASH_MAX_WIDTH_RATIO,
 ) -> QIcon:
     """HiDPI monochrome SVG/PNG tinted #ffffff/#555555 at uniform dash size."""
     master = _master_rgba_pixmap(name, 128)
@@ -982,6 +986,7 @@ def _dash_button_tinted_icon(
             size,
             dpr=dpr,
             height_ratio=height_ratio,
+            max_width_ratio=max_width_ratio,
             tint_color="#ffffff",
         )
         disabled = _dash_normalized_pixmap(
@@ -989,6 +994,7 @@ def _dash_button_tinted_icon(
             size,
             dpr=dpr,
             height_ratio=height_ratio,
+            max_width_ratio=max_width_ratio,
             tint_color="#555555",
         )
         if normal.isNull():
@@ -1477,6 +1483,34 @@ def dash_preset_mode_pixmap(
     return tinted_pixmap(asset, color, size, dpr=_resolve_health_dpr(dpr))
 
 
+def dash_summary_preset_pixmap(
+    after_sep: str | None,
+    size: int = 15,
+    *,
+    color: str = "#ffffff",
+    dpr: float | None = None,
+) -> QPixmap:
+    """Return Direct/Original icon or compact resolution badge for the dash summary."""
+    from steempeg.render.quality_presets import parse_quality_height
+
+    text = (after_sep or "").lstrip()
+    if not text:
+        return QPixmap()
+    if text.startswith("Direct"):
+        return dash_preset_mode_pixmap("direct", size, color=color, dpr=dpr)
+    if text.startswith("Original"):
+        return dash_preset_mode_pixmap("original", size, color=color, dpr=dpr)
+    if text.startswith(
+        ("AUDIO ONLY", "Target", "Audio", "AAC", "MP3", "FLAC", "WAV", "Opus", "Copy")
+    ):
+        return QPixmap()
+    head = text.split(",", 1)[0].split("•", 1)[0].strip()
+    height = parse_quality_height(head)
+    if height > 0:
+        return resolution_badge_pixmap(height, size, color=color, dpr=dpr)
+    return QPixmap()
+
+
 def _load_height_fitted_pixmap(
     filename: str,
     target_h: int,
@@ -1604,3 +1638,191 @@ def encoder_combo_icon(
     result = QPixmap.fromImage(canvas)
     result.setDevicePixelRatio(eff_dpr)
     return QIcon(result)
+
+
+_RES_BADGE_CACHE: dict[tuple[str, int, str, float], QPixmap] = {}
+
+
+_RESOLUTION_BADGE_ASSETS: dict[str, str] = {
+    "LQ": "lq_quality.svg",
+    "SD": "sd_quality.svg",
+    "HD": "hd_quality.svg",
+    "FHD": "fhd_quality.svg",
+    "2K": "2k_quality.svg",
+    "3K": "3k_quality.svg",
+    "4K": "4k_quality.svg",
+    "5K": "5k_quality.svg",
+    "6K": "6k_quality.svg",
+    "7K": "7k_quality.svg",
+    "8K": "8k_quality.svg",
+    "9K": "9k_quality.svg",
+    "10K": "10k_quality.svg",
+}
+
+
+def resolution_badge_token(height: int) -> str:
+    """Return short Google Material tier label for a vertical pixel height."""
+    h = int(height or 0)
+    if h <= 0:
+        return ""
+    if h <= 360:
+        return "LQ"
+    if h <= 480:
+        return "SD"
+    if h <= 720:
+        return "HD"
+    if h <= 1080:
+        return "FHD"
+    if h <= 1440:
+        return "2K"
+    if h <= 1800:
+        return "3K"
+    if h <= 2160:
+        return "4K"
+    if h <= 2880:
+        return "5K"
+    if h <= 3384:
+        return "6K"
+    if h <= 3840:
+        return "7K"
+    if h <= 4320:
+        return "8K"
+    if h <= 4860:
+        return "9K"
+    if h <= 5760:
+        return "10K"
+    return "★"
+
+
+def resolution_badge_asset(height: int) -> str:
+    """Return the bundled SVG filename for a vertical pixel height, or empty for ``★``."""
+    return _RESOLUTION_BADGE_ASSETS.get(resolution_badge_token(height), "")
+
+
+def _draw_star_in_rect(painter: QPainter, rect: QRectF, color: QColor) -> None:
+    """Draw a crisp 5-point vector star centered inside ``rect``."""
+    import math
+
+    cx = rect.center().x()
+    cy = rect.center().y()
+    outer_r = min(rect.width(), rect.height()) * 0.36
+    inner_r = outer_r * 0.44
+    path = QPainterPath()
+    for i in range(10):
+        angle = -math.pi / 2.0 + i * (math.pi / 5.0)
+        rad = outer_r if (i % 2 == 0) else inner_r
+        pt = QPointF(cx + math.cos(angle) * rad, cy + math.sin(angle) * rad)
+        if i == 0:
+            path.moveTo(pt)
+        else:
+            path.lineTo(pt)
+    path.closeSubpath()
+    painter.save()
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(color)
+    painter.drawPath(path)
+    painter.restore()
+
+
+def resolution_badge_pixmap(
+    height: int,
+    size: int = 16,
+    *,
+    color: str = "#ffffff",
+    dpr: float | None = None,
+) -> QPixmap:
+    """Crisp tightly-cropped Material SVG badge (or square star fallback above 10K)."""
+    token = resolution_badge_token(height)
+    if not token:
+        return QPixmap()
+    logical_s = max(12, int(size))
+    eff_dpr = max(1.0, float(_resolve_health_dpr(dpr)))
+    fg_hex = str(color or "#ffffff")
+
+    key = (token, logical_s, fg_hex, eff_dpr)
+    cached = _RES_BADGE_CACHE.get(key)
+    if cached is not None and not cached.isNull():
+        return QPixmap(cached)
+
+    asset = _RESOLUTION_BADGE_ASSETS.get(token, "")
+    if asset:
+        master = _master_rgba_pixmap(asset, 128)
+        if master.isNull():
+            return QPixmap()
+        x, y, cw, ch = _opaque_content_rect(master, alpha_min=24)
+        cropped = master.copy(x, y, cw, ch) if (cw > 0 and ch > 0) else master
+        cw = max(1, cropped.width())
+        ch = max(1, cropped.height())
+        aspect = float(cw) / float(ch)
+        phys_h = max(1, int(round(logical_s * eff_dpr)))
+        phys_w = max(1, int(round(phys_h * aspect)))
+        pix = QPixmap(phys_w, phys_h)
+        pix.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.drawPixmap(QRectF(0.0, 0.0, float(phys_w), float(phys_h)), cropped, QRectF(cropped.rect()))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        p.fillRect(pix.rect(), QColor(fg_hex))
+        p.end()
+        pix.setDevicePixelRatio(eff_dpr)
+        _RES_BADGE_CACHE[key] = pix
+        return QPixmap(pix)
+
+    phys = max(1, int(round(logical_s * eff_dpr)))
+    pix = QPixmap(phys, phys)
+    pix.setDevicePixelRatio(eff_dpr)
+    pix.fill(Qt.GlobalColor.transparent)
+
+    fg = QColor(fg_hex)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    box = QRectF(0.6, 0.6, logical_s - 1.2, logical_s - 1.2)
+    stroke = max(0.95, 1.05 * (logical_s / 16.0))
+    pen = QPen(fg, stroke)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(box, 2.2, 2.2)
+    _draw_star_in_rect(p, box, fg)
+    p.end()
+    _RES_BADGE_CACHE[key] = pix
+    return QPixmap(pix)
+
+
+def quality_preset_combo_icon(
+    label: str,
+    *,
+    height: int = 0,
+    is_reencode: bool = False,
+    size: int = 16,
+    dpr: float | None = None,
+) -> QIcon:
+    """Tight ``size×size`` HiDPI icon for Quality Preset rows (no excess side padding)."""
+    from steempeg.render.quality_presets import (
+        is_direct_copy_text,
+        is_original_reencode_text,
+        parse_quality_height,
+    )
+
+    text = str(label or "")
+    if "Target File Size" in text:
+        return QIcon()
+
+    if is_reencode or is_original_reencode_text(text):
+        return start_render_mode_icon("hw", size)
+    if is_direct_copy_text(text):
+        return start_render_mode_icon("original", size)
+
+    resolved_h = int(height or 0) or parse_quality_height(text)
+    if resolved_h <= 0:
+        return QIcon()
+
+    asset = resolution_badge_asset(resolved_h)
+    if asset:
+        return _dash_button_tinted_icon(
+            asset, size, height_ratio=0.88, max_width_ratio=1.0
+        )
+    return _icon_from_pixmap(
+        resolution_badge_pixmap(resolved_h, size, color="#ffffff", dpr=dpr)
+    )

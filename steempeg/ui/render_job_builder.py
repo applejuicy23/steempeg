@@ -635,6 +635,17 @@ def snapshot_settings_from_ui(
         if data:
             encode_speed = normalize_encode_speed(str(data))
 
+    encoder_device_id = ""
+    encoder_device_name = ""
+    if hasattr(app, "_selected_encoder_device"):
+        try:
+            dev = app._selected_encoder_device(str(encoder_codec), encoder_display)
+            if dev is not None and not dev.locked:
+                encoder_device_id = str(dev.device_id or "")
+                encoder_device_name = str(dev.name or "")
+        except Exception:
+            pass
+
     return RenderJobSettings(
         quality_text=quality,
         fps_text=fps,
@@ -642,6 +653,8 @@ def snapshot_settings_from_ui(
         codec_text=codec_raw,
         encoder_codec=str(encoder_codec),
         encoder_display=encoder_display,
+        encoder_device_id=encoder_device_id,
+        encoder_device_name=encoder_device_name,
         audio_only=audio_only,
         mute_audio=mute_audio,
         smart_renderer=(not hasattr(ui, "check_smart_renderer") or ui.check_smart_renderer.isChecked()),
@@ -1496,4 +1509,5 @@ def resolve_render_params(job: RenderJob, ffmpeg_exe: str) -> Optional[ResolvedR
         tune=str(s.pro_tune or ""),
         keyint_frames=keyint_frames(s.pro_keyint_sec, out_fps),
         deep_verify=bool(s.pro_deep_verify),
+        encoder_device_id=str(getattr(s, "encoder_device_id", "") or ""),
     )

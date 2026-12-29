@@ -53,6 +53,8 @@ class RenderJobSettings:
     codec_text: str = ""
     encoder_codec: str = "libx264"
     encoder_display: str = ""
+    encoder_device_id: str = ""
+    encoder_device_name: str = ""
     audio_only: bool = False
     mute_audio: bool = False
     audio_format: str = "AAC"
@@ -163,6 +165,7 @@ class ResolvedRenderParams:
     keyint_frames: int = 0
     smart_renderer: bool = True
     deep_verify: bool = False
+    encoder_device_id: str = ""
 
 
 def compute_unique_output_path(

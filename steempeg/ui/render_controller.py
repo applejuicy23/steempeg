@@ -558,13 +558,86 @@ class RenderMixin:
         combo.setEnabled(True)
         combo.setToolTip("")
 
+    def _load_selected_encoder_devices(self) -> dict[str, str]:
+        raw = getattr(self, "_selected_encoder_devices", None)
+        if isinstance(raw, dict):
+            return raw
+        loaded: dict[str, str] = {}
+        try:
+            settings = self.load_user_settings() or {}
+            saved = settings.get("selected_encoder_devices")
+            if isinstance(saved, dict):
+                loaded = {str(k): str(v) for k, v in saved.items() if k and v}
+        except Exception:
+            loaded = {}
+        self._selected_encoder_devices = loaded
+        return loaded
+
+    def _selected_encoder_device_id(
+        self, codec: str | None, display_name: str = ""
+    ) -> str:
+        from steempeg.core.hw_devices import encoder_family_for_codec
+
+        family = encoder_family_for_codec(codec, display_name)
+        if not family:
+            return ""
+        return str(self._load_selected_encoder_devices().get(family) or "")
+
+    def _selected_encoder_device(
+        self, codec: str | None = None, display_name: str = ""
+    ):
+        from steempeg.core.hw_devices import (
+            devices_for_encoder,
+            resolve_device_for_encoder,
+        )
+
+        if codec is None:
+            saved = getattr(self, "_saved_real_encoder", None)
+            display_name, codec = _real_encoder_from_combo(self.ui, saved)
+        devices = devices_for_encoder(codec, display_name)
+        return resolve_device_for_encoder(
+            devices, self._selected_encoder_device_id(codec, display_name)
+        )
+
+    def _on_encoder_gpu_selected(
+        self, codec: str, display_name: str, device
+    ) -> None:
+        from steempeg.core.hw_devices import encoder_family_for_codec
+
+        if device is None or getattr(device, "locked", False):
+            return
+        family = encoder_family_for_codec(codec, display_name)
+        if not family:
+            return
+        store = self._load_selected_encoder_devices()
+        store[family] = str(device.device_id)
+        try:
+            settings = self.load_user_settings() or {}
+            settings["selected_encoder_devices"] = dict(store)
+            if hasattr(self, "save_user_settings"):
+                self.save_user_settings(settings)
+        except Exception:
+            pass
+        if codec and codec != DIRECT_COPY_ENCODER_DATA:
+            self._saved_real_encoder = (str(codec), str(display_name or ""))
+        if hasattr(self, "update_final_setup"):
+            self.update_final_setup()
+
     def detect_gpu_and_set_encoder(self):
         """Probe the hardware encoders and fill the encoder dropdown."""
         if not hasattr(self.ui, 'combo_encoder'):
             return
+        from steempeg.core.hw_devices import (
+            detect_gpu_devices_by_family,
+            devices_for_encoder,
+        )
+        from steempeg.ui.widgets.encoder_gpu_flyout import install_encoder_gpu_flyout
+
         combo = self.ui.combo_encoder
         combo.clear()
         combo.setIconSize(QSize(16, 16))
+        self._load_selected_encoder_devices()
+        detect_gpu_devices_by_family()
 
         logging.info("Starting silent hardware encoder probe...")
         encoders = capabilities.detect_supported_encoders()
@@ -573,6 +646,13 @@ class RenderMixin:
             vendor_key = encoder_vendor_logo_key(str(codec or ""), str(display_name or ""))
             icon = encoder_combo_icon(vendor_key, 16) if vendor_key else QIcon()
             combo.addItem(icon, display_name, codec)
+
+        install_encoder_gpu_flyout(
+            combo,
+            get_devices=devices_for_encoder,
+            get_selected_id=self._selected_encoder_device_id,
+            on_select=self._on_encoder_gpu_selected,
+        )
 
         # Prefer NVENC / AMF / QSV — never default to CPU when HW is present.
         idx = capabilities.preferred_encoder_index(encoders)
@@ -1814,7 +1894,7 @@ class RenderMixin:
         if (vendor_key or has_sep) and hasattr(label, "set_rich_summary"):
             from steempeg.ui.icon_assets import (
                 dash_chevrons_pixmap,
-                dash_preset_mode_pixmap,
+                dash_summary_preset_pixmap,
                 encoder_vendor_pixmap,
             )
 
@@ -1830,20 +1910,13 @@ class RenderMixin:
                 if has_sep
                 else None
             )
-            preset_mode = None
-            if has_sep:
-                after_sep = plain.split("  >>  ", 1)[1].lstrip()
-                if after_sep.startswith("Direct"):
-                    preset_mode = "direct"
-                elif after_sep.startswith("Original"):
-                    preset_mode = "original"
             preset_pix = (
-                dash_preset_mode_pixmap(
-                    preset_mode,
+                dash_summary_preset_pixmap(
+                    plain.split("  >>  ", 1)[1],
                     max(14, int(round(px_size * 1.05))),
                     color=text_color_name,
                 )
-                if preset_mode
+                if has_sep
                 else None
             )
             vendor_size = (
@@ -4599,7 +4672,11 @@ class RenderMixin:
         2160p/4320p (or any taller step) when the clip is e.g. 1440p. Missing
         height must not expand to the full Goddess ladder (that was the bug).
         """
-        from steempeg.render.export_presets import list_preset_names, load_favourite_names
+        from steempeg.render.export_presets import (
+            list_preset_names,
+            load_favourite_names,
+            load_presets_map,
+        )
         from steempeg.render.quality_presets import (
             KIND_CUSTOM,
             KIND_HEADER,
@@ -4642,7 +4719,10 @@ class RenderMixin:
 
         combo.blockSignals(True)
         combo.clear()
+        combo.setIconSize(QSize(16, 16))
         self.all_qualities = build_quality_presets(ladder_h)
+
+        from steempeg.ui.icon_assets import quality_preset_combo_icon
 
         self._add_quality_combo_item(
             "Standard",
@@ -4652,11 +4732,15 @@ class RenderMixin:
         source_index = self._add_quality_combo_item("", kind=KIND_STANDARD, name="original")
         self._set_source_quality_row(source_index, reencode, src_h)
         for preset_name, preset_height in self.all_qualities:
-            self._add_quality_combo_item(
+            std_idx = self._add_quality_combo_item(
                 preset_name,
                 kind=KIND_STANDARD,
                 name=preset_name,
                 height=preset_height,
+            )
+            combo.setItemIcon(
+                std_idx,
+                quality_preset_combo_icon(preset_name, height=preset_height, size=16),
             )
 
         # Custom column: Target (built-in hybrid) + saved recipes.
@@ -4672,20 +4756,27 @@ class RenderMixin:
         )
 
         custom_names: list[str] = []
+        presets_map: dict = {}
         try:
             custom_names = list_preset_names(self.load_user_settings)
             fav_set = set(load_favourite_names(self.load_user_settings))
+            presets_map = load_presets_map(self.load_user_settings) or {}
         except Exception:
             custom_names = []
             fav_set = set()
+            presets_map = {}
 
         for name in custom_names:
             label = f"★ {name}" if name in fav_set else name
-            self._add_quality_combo_item(
+            custom_idx = self._add_quality_combo_item(
                 label,
                 kind=KIND_CUSTOM,
                 name=name,
             )
+            recipe = presets_map.get(name)
+            recipe_q = str((recipe or {}).get("quality") or "") if isinstance(recipe, dict) else ""
+            if recipe_q:
+                combo.setItemIcon(custom_idx, quality_preset_combo_icon(recipe_q, size=16))
 
         # Restore selection: prefer Custom recipe, else matching Standard text.
         # Drop preserved labels taller than the source (stale 4320p after a 1440 clip).
@@ -4730,14 +4821,16 @@ class RenderMixin:
         self.on_quality_mode_changed(combo.currentText())
 
     def _set_source_quality_row(self, index: int, reencode: bool, height: int) -> None:
-        from PySide6.QtGui import QIcon
-        from steempeg.ui.icon_assets import start_render_mode_icon
+        from steempeg.ui.icon_assets import quality_preset_combo_icon
 
         combo = self.ui.combo_quality
-        combo.setItemIcon(index, QIcon() if reencode else start_render_mode_icon("original", 16))
-        combo.setItemText(
-            index, original_reencode_label(height) if reencode else original_quality_label(height)
+        combo.setIconSize(QSize(16, 16))
+        label = original_reencode_label(height) if reencode else original_quality_label(height)
+        combo.setItemIcon(
+            index,
+            quality_preset_combo_icon(label, is_reencode=reencode, size=16),
         )
+        combo.setItemText(index, label)
 
     def select_source_quality(self, text: str) -> bool:
         reencode = is_original_reencode_text(text)
@@ -5227,9 +5320,7 @@ class RenderMixin:
                     self._set_combo_encoder_direct_copy_mode(True)
                 if hasattr(self.ui, 'combo_encode_speed'):
                     self.ui.combo_encode_speed.setEnabled(False)
-                return
-
-            if "Target File Size" in quality_text:
+            elif "Target File Size" in quality_text:
                 self.ui.combo_bitrate.addItem("Auto (target size slider)")
                 self.ui.combo_bitrate.setEnabled(False)
                 self.ui.combo_bitrate.setCurrentIndex(0)
@@ -5242,102 +5333,99 @@ class RenderMixin:
                 if hasattr(self.ui, 'combo_encode_speed'):
                     self.ui.combo_encode_speed.setEnabled(True)
                 sync_pro_bitrate_lock(self)
-                return
-
-            self.ui.combo_bitrate.setEnabled(True)
-            if hasattr(self.ui, 'combo_fps'): self.ui.combo_fps.setEnabled(True)
-            if hasattr(self.ui, 'combo_codec'): self.ui.combo_codec.setEnabled(True)
-            if hasattr(self.ui, 'combo_encoder'):
-                self._set_combo_encoder_direct_copy_mode(False)
-            if hasattr(self.ui, 'combo_encode_speed'):
-                self.ui.combo_encode_speed.setEnabled(True)
-            sync_pro_bitrate_lock(self)
-
-            reencode = is_original_reencode_text(quality_text)
-            match = re.search(r'^(\d+)p', quality_text)
-            if not match and not reencode:
-                return
-
-            added_any = False
-
-            # Calculating the FPS Multiplier for Visuals
-            fps_multiplier = 1.0
-            fps_text = self.ui.combo_fps.currentText() if hasattr(self.ui, 'combo_fps') else "60"
-            orig_fps = getattr(self, 'current_orig_fps', 60)
-
-            if "Custom" in fps_text and hasattr(self, 'input_custom_fps'):
-                try: selected_fps = int(self.input_custom_fps.text())
-                except: selected_fps = orig_fps
             else:
-                try: selected_fps = int(re.search(r'(\d+)', fps_text).group(1))
-                except: selected_fps = orig_fps
+                self.ui.combo_bitrate.setEnabled(True)
+                if hasattr(self.ui, 'combo_fps'): self.ui.combo_fps.setEnabled(True)
+                if hasattr(self.ui, 'combo_codec'): self.ui.combo_codec.setEnabled(True)
+                if hasattr(self.ui, 'combo_encoder'):
+                    self._set_combo_encoder_direct_copy_mode(False)
+                if hasattr(self.ui, 'combo_encode_speed'):
+                    self.ui.combo_encode_speed.setEnabled(True)
+                sync_pro_bitrate_lock(self)
 
-            if selected_fps < orig_fps and orig_fps > 0:
-                fps_multiplier = selected_fps / orig_fps
+                reencode = is_original_reencode_text(quality_text)
+                match = re.search(r'^(\d+)p', quality_text)
+                if match or reencode:
+                    added_any = False
 
-            source_cap_mbps = self._refresh_source_video_bitrate()
-            cap_label = (
-                bitrate.format_video_mbps(source_cap_mbps)
-                if source_cap_mbps > 0
-                else "unknown"
-            )
-            from steempeg.render.quality_presets import bitrate_mbps_for
+                    # Calculating the FPS Multiplier for Visuals
+                    fps_multiplier = 1.0
+                    fps_text = self.ui.combo_fps.currentText() if hasattr(self.ui, 'combo_fps') else "60"
+                    orig_fps = getattr(self, 'current_orig_fps', 60)
 
-            height_px = int(match.group(1)) if match else int(
-                getattr(self, "current_orig_height", 0) or 0
-            )
-            if reencode:
-                display_val = _fmt_mbps((source_cap_mbps or 10.0) * fps_multiplier)
-                self.ui.combo_bitrate.addItem(f"Source Max - {display_val} Mbps")
-                added_any = True
+                    if "Custom" in fps_text and hasattr(self, 'input_custom_fps'):
+                        try: selected_fps = int(self.input_custom_fps.text())
+                        except: selected_fps = orig_fps
+                    else:
+                        try: selected_fps = int(re.search(r'(\d+)', fps_text).group(1))
+                        except: selected_fps = orig_fps
 
-            for quality_level in ["Ultra", "High", "Medium", "Low"]:
-                preset_bitrate = bitrate_mbps_for(
-                    self.steam_bitrate_presets, quality_level, height_px
-                )
-                if preset_bitrate is None:
-                    continue
+                    if selected_fps < orig_fps and orig_fps > 0:
+                        fps_multiplier = selected_fps / orig_fps
 
-                scaled_bitrate = preset_bitrate * fps_multiplier
-                display_val = _fmt_mbps(scaled_bitrate)
-
-                self.ui.combo_bitrate.addItem(f"{quality_level} - {display_val} Mbps")
-                idx = self.ui.combo_bitrate.count() - 1
-                if source_cap_mbps > 0 and preset_bitrate > source_cap_mbps + 0.25:
-                    set_combo_item_enabled(
-                        self.ui.combo_bitrate,
-                        idx,
-                        False,
-                        tooltip=(
-                            f"Source video is {cap_label} — cannot exceed the original bitrate."
-                        ),
+                    source_cap_mbps = self._refresh_source_video_bitrate()
+                    cap_label = (
+                        bitrate.format_video_mbps(source_cap_mbps)
+                        if source_cap_mbps > 0
+                        else "unknown"
                     )
-                else:
-                    added_any = True
+                    from steempeg.render.quality_presets import bitrate_mbps_for
 
-            if not added_any and source_cap_mbps > 0:
-                display_val = _fmt_mbps(source_cap_mbps * fps_multiplier)
-                self.ui.combo_bitrate.addItem(f"Source Max - {display_val} Mbps")
-                added_any = True
+                    height_px = int(match.group(1)) if match else int(
+                        getattr(self, "current_orig_height", 0) or 0
+                    )
+                    if reencode:
+                        display_val = _fmt_mbps((source_cap_mbps or 10.0) * fps_multiplier)
+                        self.ui.combo_bitrate.addItem(f"Source Max - {display_val} Mbps")
+                        added_any = True
 
-            self.ui.combo_bitrate.insertSeparator(self.ui.combo_bitrate.count())
-            self.ui.combo_bitrate.addItem("⚙️ Custom Bitrate...")
+                    for quality_level in ["Ultra", "High", "Medium", "Low"]:
+                        preset_bitrate = bitrate_mbps_for(
+                            self.steam_bitrate_presets, quality_level, height_px
+                        )
+                        if preset_bitrate is None:
+                            continue
 
-            # --- RESTORING SELECTION ---
-            restored = False
-            if selected_level and selected_level not in ("⚙️", "Original"):
-                for i in range(self.ui.combo_bitrate.count()):
-                    if self.ui.combo_bitrate.itemText(i).startswith(f"{selected_level} -"):
-                        if set_combo_index_if_enabled(self.ui.combo_bitrate, i):
-                            restored = True
-                        break
-            if not restored:
-                for i in range(self.ui.combo_bitrate.count()):
-                    text = self.ui.combo_bitrate.itemText(i)
-                    if text.startswith("⚙️") or not text.strip():
-                        break
-                    if set_combo_index_if_enabled(self.ui.combo_bitrate, i):
-                        break
+                        scaled_bitrate = preset_bitrate * fps_multiplier
+                        display_val = _fmt_mbps(scaled_bitrate)
+
+                        self.ui.combo_bitrate.addItem(f"{quality_level} - {display_val} Mbps")
+                        idx = self.ui.combo_bitrate.count() - 1
+                        if source_cap_mbps > 0 and preset_bitrate > source_cap_mbps + 0.25:
+                            set_combo_item_enabled(
+                                self.ui.combo_bitrate,
+                                idx,
+                                False,
+                                tooltip=(
+                                    f"Source video is {cap_label} — cannot exceed the original bitrate."
+                                ),
+                            )
+                        else:
+                            added_any = True
+
+                    if not added_any and source_cap_mbps > 0:
+                        display_val = _fmt_mbps(source_cap_mbps * fps_multiplier)
+                        self.ui.combo_bitrate.addItem(f"Source Max - {display_val} Mbps")
+                        added_any = True
+
+                    self.ui.combo_bitrate.insertSeparator(self.ui.combo_bitrate.count())
+                    self.ui.combo_bitrate.addItem("⚙️ Custom Bitrate...")
+
+                    # --- RESTORING SELECTION ---
+                    restored = False
+                    if selected_level and selected_level not in ("⚙️", "Original"):
+                        for i in range(self.ui.combo_bitrate.count()):
+                            if self.ui.combo_bitrate.itemText(i).startswith(f"{selected_level} -"):
+                                if set_combo_index_if_enabled(self.ui.combo_bitrate, i):
+                                    restored = True
+                                break
+                    if not restored:
+                        for i in range(self.ui.combo_bitrate.count()):
+                            text = self.ui.combo_bitrate.itemText(i)
+                            if text.startswith("⚙️") or not text.strip():
+                                break
+                            if set_combo_index_if_enabled(self.ui.combo_bitrate, i):
+                                break
         finally:
             self.ui.combo_bitrate.blockSignals(False)
             self._sync_custom_combo_overlays()
@@ -5712,6 +5800,22 @@ class RenderMixin:
         # Clean strings
         q_clean = quality.split('(')[0].strip() if quality else "Unknown"
         enc_clean = encoder if encoder else "Unknown"
+        try:
+            from steempeg.core.hw_devices import (
+                devices_for_encoder,
+                short_gpu_display_name,
+            )
+
+            _disp, _codec = _real_encoder_from_combo(
+                self.ui, getattr(self, "_saved_real_encoder", None)
+            )
+            _devs = devices_for_encoder(_codec, _disp)
+            if len(_devs) >= 2:
+                _sel = self._selected_encoder_device(_codec, _disp)
+                if _sel is not None and not _sel.locked:
+                    enc_clean = f"{enc_clean} · {short_gpu_display_name(_sel.name)}"
+        except Exception:
+            pass
 
         # Construct the final detailed text block 
         container_line = f"Container: {container}\n"
@@ -9040,6 +9144,7 @@ class RenderMixin:
                 process_priority=load_render_priority(self),
                 smart_renderer=params.smart_renderer,
                 deep_verify=params.deep_verify,
+                encoder_device_id=params.encoder_device_id,
             )
             logging.info(
                 "PRO encode: rate=%s quality=%s two_pass=%s ten_bit=%s preset=%s tune=%s keyint=%s",
