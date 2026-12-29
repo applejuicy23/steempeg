@@ -2125,31 +2125,6 @@ def filter_date_time_input_stylesheet(
     """
 
 
-def settings_density_line_edit_stylesheet(
-    *,
-    border: int,
-    btn_r: int,
-    field_font: int,
-    ph: int,
-) -> str:
-    """Render panel filename field — combo face on dark themes."""
-    c = combo_chrome_colors()
-    p = _active
-    if p.name == UI_THEME_DEFAULT:
-        dis_bg, dis_border = "#262626", "#333333"
-    else:
-        dis_bg, dis_border = p.button_disabled_bg, p.button_disabled_border
-    return (
-        f"QLineEdit {{ background-color: {c.field_bg}; color: #ffffff;"
-        f" border: {border}px solid {c.field_border}; border-radius: {btn_r}px;"
-        f" font-family: {tok.FONT_APP}; font-weight: bold; font-size: {field_font}px;"
-        f" padding: 0px {ph}px; }}"
-        f" QLineEdit:hover {{ border: {border}px solid #6b5a8e; }}"
-        f" QLineEdit:disabled {{ background-color: {dis_bg}; color: {c.popup_dis_fg};"
-        f" border: {border}px solid {dis_border}; }}"
-    )
-
-
 def settings_density_push_button_stylesheet(
     *,
     border: int,
@@ -2416,14 +2391,6 @@ def _frameless_card_dialog_colors() -> dict[str, str]:
     }
 
 
-def render_result_card_stylesheet(object_name: str = "jobFrame") -> str:
-    """Shared result surface for single exports and completed queue entries."""
-    return (
-        f"QFrame#{object_name} {{ background-color: {_active.bg_card};"
-        f" border: 1px solid {_active.border_card}; border-radius: 10px; }}"
-    )
-
-
 def about_secondary_button_stylesheet() -> str:
     """About Close / Report-sibling gray pill — use on dialog footers app-wide."""
     c = _frameless_card_dialog_colors()
@@ -2643,65 +2610,6 @@ def about_dialog_stylesheet(*, pro: bool | None = None) -> str:
         border: 1px solid #b29ae7;
     }}
     QPushButton#AboutUpdateBtn:pressed {{
-        background-color: {c["accent_pressed_bg"]};
-    }}
-"""
-
-
-def report_dialog_stylesheet() -> str:
-    """Report-a-bug frameless card — same TrueDark tokens as About / FFmpeg error."""
-    c = _frameless_card_dialog_colors()
-    return f"""
-    QWidget#ReportCard {{
-        background-color: {c["card_bg"]};
-        border: 1px solid {c["card_border"]};
-        border-radius: 8px;
-    }}
-    QLabel {{ background: transparent; color: {c["text"]}; font-size: 12px; }}
-    QLabel#ReportTitle {{
-        color: {c["title"]};
-        font-size: 18px;
-        font-weight: bold;
-    }}
-    QLabel#ReportHint {{ color: {c["dim"]}; font-size: 11px; }}
-    QTextEdit {{
-        background-color: {c["log_bg"]};
-        color: #eeeeee;
-        border: 1px solid {c["log_border"]};
-        border-radius: 6px;
-        padding: 8px;
-        font-size: 12px;
-        selection-background-color: #6b5a8e;
-        selection-color: #ffffff;
-    }}
-    QPushButton {{
-        background-color: {c["btn_bg"]};
-        color: white;
-        border: 1px solid {c["btn_border"]};
-        border-radius: 16px;
-        padding: 6px 18px;
-        font-weight: bold;
-        font-size: 12px;
-        min-height: 30px;
-        outline: none;
-    }}
-    QPushButton:hover {{
-        background-color: {c["btn_hover_bg"]};
-        border: 1px solid {c["btn_hover_border"]};
-    }}
-    QPushButton:pressed {{
-        background-color: {c["btn_pressed_bg"]};
-    }}
-    QPushButton#ReportPrimary {{
-        background-color: {c["accent_bg"]};
-        border: 1px solid {c["accent_border"]};
-        color: {c["accent_fg"]};
-    }}
-    QPushButton#ReportPrimary:hover {{
-        background-color: {c["accent_hover_bg"]};
-        border: 1px solid #b29ae7;
-    }}
-    QPushButton#ReportPrimary:pressed {{
         background-color: {c["accent_pressed_bg"]};
     }}
 """

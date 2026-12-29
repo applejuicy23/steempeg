@@ -14,7 +14,7 @@ from functools import lru_cache
 import psutil
 
 from PySide6.QtCore import QEvent, QRectF, QSize, QTimer, Qt, QUrl
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -183,7 +183,7 @@ def warmup_about_assets() -> None:
     try:
         t0 = time.perf_counter()
         from steempeg.infra.client_info import client_platform
-        from steempeg.ui.icon_assets import info_icon, load_icon, load_pixmap
+        from steempeg.ui.icon_assets import info_icon, load_pixmap
         from steempeg.ui.icon_utils import app_logo_pixmap
         from steempeg.ui.kofi_dialog import kofi_cup_pixmap, register_bundled_fredoka
 
@@ -999,60 +999,6 @@ class LifecycleMixin:
 
         show_trim_advanced_dialog(self)
 
-    @staticmethod
-    def _seal_linux_about_dialog(dialog) -> None:
-        """Size About labels to the stylesheet font, then fit the dialog to that.
-
-        On Linux, QSS ``font-size`` paints taller than the layout box. A short
-        fixed dialog then drops the logo onto the title and the hairline onto
-        FFmpeg / PyAV / MPV. Pin each single-line label, then lock the window
-        to the real size hint so nothing is compressed.
-        """
-        if sys.platform == "win32":
-            return
-        from PySide6.QtGui import QFontMetrics
-        from PySide6.QtWidgets import QLabel
-
-        dialog.ensurePolished()
-        single = {
-            "AboutTitle",
-            "AboutDim",
-            "AboutPoweredName",
-            "AboutSectionLabel",
-            "AboutThanksHeart",
-            "AboutAmp",
-        }
-        for label in dialog.findChildren(QLabel):
-            name = label.objectName()
-            if name == "AboutDisclaimer":
-                label.ensurePolished()
-                fm = QFontMetrics(label.font())
-                label.setMinimumHeight(fm.lineSpacing() * 2 + 10)
-                continue
-            if name not in single:
-                continue
-            label.ensurePolished()
-            fm = QFontMetrics(label.font())
-            extra = 12 if name == "AboutTitle" else 8
-            label.setFixedHeight(fm.height() + extra)
-
-        for caption in dialog.findChildren(QLabel, "AboutPoweredName"):
-            cell = caption.parentWidget()
-            lay = cell.layout() if cell is not None else None
-            if lay is None:
-                continue
-            cell.setMinimumHeight(0)
-            cell.setMaximumHeight(16777215)
-            lay.invalidate()
-            lay.activate()
-            cell.setFixedHeight(max(lay.sizeHint().height(), caption.height() + 68))
-
-        root = dialog.layout()
-        if root is not None:
-            root.activate()
-        hint = dialog.sizeHint()
-        dialog.setFixedSize(max(dialog.width(), hint.width()), hint.height())
-
     def show_about_dialog(self):
         """Frameless About dialog — centered logo + developer / powered-by layout."""
         if getattr(self, '_about_is_open', False):
@@ -1139,7 +1085,7 @@ class LifecycleMixin:
 
         from steempeg.infra.client_info import client_platform
         from steempeg.ui.client_info_dialog import show_client_info_dialog
-        from steempeg.ui.icon_assets import info_icon, load_icon, load_pixmap
+        from steempeg.ui.icon_assets import info_icon, load_pixmap
         from steempeg.ui.icon_utils import app_logo_pixmap, apply_square_icon
 
         plat = client_platform()
@@ -1362,6 +1308,8 @@ class LifecycleMixin:
         btn_row.addStretch(1)
         btn_issues = QPushButton(" GitHub Issues")
         btn_issues.setObjectName("AboutGithubIssuesBtn")
+        from steempeg.ui.icon_assets import load_icon
+
         btn_issues.setIcon(load_icon("github.jpg", 16))
         btn_issues.setIconSize(QSize(16, 16))
         btn_issues.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1553,10 +1501,6 @@ class LifecycleMixin:
         if menu is not None:
             menu.setStyleSheet(ut.logs_menu_stylesheet())
             self._logs_menu = menu
-
-    def show_report_dialog(self):
-        from steempeg.ui.report_dialog import show_report_dialog
-        show_report_dialog(self)
 
     def open_logs_folder(self):
         if hasattr(self, 'logs_dir'):
