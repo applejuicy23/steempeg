@@ -788,10 +788,11 @@ def _toggle_row(toggle, text):
 
 def _style_toggle_caption(caption, size):
     caption.setFont(tok.ui_qfont(pixel_size=size, weight=QFont.Weight.Bold))
-    caption.setStyleSheet(
+    ut.set_stylesheet_if_changed(
+        caption,
         f"QLabel#settingsToggleCaption {{ color: #cccccc; background: transparent; "
         f"font-family: {tok.FONT_APP}; font-size: {size}px; font-weight: bold; }}"
-        " QLabel#settingsToggleCaption:disabled { color: #5c5c5c; }"
+        " QLabel#settingsToggleCaption:disabled { color: #5c5c5c; }",
     )
 
 
@@ -1357,37 +1358,37 @@ def apply_render_panel_theme_chrome(ui) -> None:
 
     stat_qss = _stat_frame_qss()
     for block in root.findChildren(QFrame, "settingsStatBlock"):
-        block.setStyleSheet(stat_qss)
+        ut.set_stylesheet_if_changed(block, stat_qss)
 
     card_qss = _summary_card_qss()
     for card in root.findChildren(QFrame, "summaryCard"):
-        card.setStyleSheet(card_qss)
+        ut.set_stylesheet_if_changed(card, card_qss)
 
     row_qss = _source_row_qss()
     for row in root.findChildren(QFrame, "srcRow"):
-        row.setStyleSheet(row_qss)
+        ut.set_stylesheet_if_changed(row, row_qss)
 
     path_row_qss = ut.render_settings_output_path_row_stylesheet()
     for path_row in root.findChildren(QFrame, "outputPathRow"):
-        path_row.setStyleSheet(path_row_qss)
+        ut.set_stylesheet_if_changed(path_row, path_row_qss)
     loc = getattr(ui, "label_location", None)
     if loc is not None:
-        loc.setStyleSheet(ut.render_settings_source_path_field_stylesheet())
+        ut.set_stylesheet_if_changed(loc, ut.render_settings_source_path_field_stylesheet())
 
     # Source path read-only fields inside srcRow widgets.
     path_field_qss = ut.render_settings_source_path_field_stylesheet()
     for field in root.findChildren(QLineEdit):
         parent_row = field.parent()
         if parent_row is not None and parent_row.objectName() == "srcRow":
-            field.setStyleSheet(path_field_qss)
+            ut.set_stylesheet_if_changed(field, path_field_qss)
 
     overlay_qss = _overlay_qss()
     for overlay in root.findChildren(QFrame, "customOverlay"):
-        overlay.setStyleSheet(overlay_qss)
+        ut.set_stylesheet_if_changed(overlay, overlay_qss)
 
     target = getattr(ui, "label_target_size", None)
     if target is not None:
-        target.setStyleSheet(_target_readout_qss())
+        ut.set_stylesheet_if_changed(target, _target_readout_qss())
 
     apply_presets_tab_theme_chrome(ui)
     _retint_render_settings_combos(ui)
@@ -1416,7 +1417,7 @@ def _retint_render_settings_combos(ui) -> None:
         dense=dense,
     )
     for combo in root.findChildren(QComboBox):
-        combo.setStyleSheet(combo_qss)
+        ut.set_stylesheet_if_changed(combo, combo_qss)
         apply_dark_combo_popup(combo, dense=dense)
 
     border = 1 if dense.compact else 2
@@ -1426,14 +1427,15 @@ def _retint_render_settings_combos(ui) -> None:
     ph = 12 if dense.scale >= 0.85 else 8
     fname = getattr(ui, "input_filename", None)
     if fname is not None:
-        fname.setStyleSheet(ut.presets_line_edit_stylesheet())
+        ut.set_stylesheet_if_changed(fname, ut.presets_line_edit_stylesheet())
         fname.setTextMargins(0, 0, 0, 0)
     dest = getattr(ui, "destination_button", None)
     if dest is not None:
-        dest.setStyleSheet(
+        ut.set_stylesheet_if_changed(
+            dest,
             ut.settings_density_push_button_stylesheet(
                 border=border, btn_r=btn_r, field_font=field_font, ph=ph
-            )
+            ),
         )
         dest.setFixedHeight(line_h)
 
@@ -1442,21 +1444,21 @@ def apply_presets_tab_theme_chrome(ui) -> None:
     """Re-tint Presets tab inputs, list plate, and row Apply chrome."""
     name = getattr(ui, "preset_name_edit", None)
     if name is not None:
-        name.setStyleSheet(ut.presets_line_edit_stylesheet())
+        ut.set_stylesheet_if_changed(name, ut.presets_line_edit_stylesheet())
         name.setTextMargins(0, 0, 0, 0)
     search = getattr(ui, "preset_search_edit", None)
     if search is not None:
-        search.setStyleSheet(ut.presets_line_edit_stylesheet())
+        ut.set_stylesheet_if_changed(search, ut.presets_line_edit_stylesheet())
         search.setTextMargins(0, 0, 0, 0)
     lst = getattr(ui, "preset_list", None)
     if lst is not None:
-        lst.setStyleSheet(ut.presets_list_widget_stylesheet())
+        ut.set_stylesheet_if_changed(lst, ut.presets_list_widget_stylesheet())
         solo_qss = ut.presets_apply_solo_stylesheet()
         split_qss = ut.presets_apply_split_stylesheet()
         for btn in lst.findChildren(QPushButton, "PresetApplySolo"):
-            btn.setStyleSheet(solo_qss)
+            ut.set_stylesheet_if_changed(btn, solo_qss)
         for split in lst.findChildren(QWidget, "PresetApplySplit"):
-            split.setStyleSheet(split_qss)
+            ut.set_stylesheet_if_changed(split, split_qss)
 
 
 def apply_settings_panel_density(ui, dense) -> None:
@@ -1512,11 +1514,12 @@ def apply_settings_panel_density(ui, dense) -> None:
         src.setMinimumWidth(content_w)
         src.setMaximumWidth(content_w)
 
+    title_qss = (
+        f"color: #ffffff; font-size: {title_font}px; font-weight: bold; "
+        f"background: transparent; {_font_css()}"
+    )
     for title in root.findChildren(QLabel, "settingsPageTitle"):
-        title.setStyleSheet(
-            f"color: #ffffff; font-size: {title_font}px; font-weight: bold; "
-            f"background: transparent; {_font_css()}"
-        )
+        ut.set_stylesheet_if_changed(title, title_qss)
 
     from steempeg.ui.icon_assets import neo_page_title_icon
 
@@ -1554,9 +1557,9 @@ def apply_settings_panel_density(ui, dense) -> None:
             new_size = value_font
         else:
             new_size = label_font
-        label.setStyleSheet(
-            re.sub(r"font-size:\s*\d+px", f"font-size: {new_size}px", ss, count=1)
-        )
+        new_ss = re.sub(r"font-size:\s*\d+px", f"font-size: {new_size}px", ss, count=1)
+        if new_ss != ss:
+            ut.set_stylesheet_if_changed(label, new_ss)
 
     for combo in root.findChildren(QComboBox):
         name = combo.objectName() or ""
@@ -1583,7 +1586,7 @@ def apply_settings_panel_density(ui, dense) -> None:
         dense=dense,
     )
     for combo in root.findChildren(QComboBox):
-        combo.setStyleSheet(combo_qss)
+        ut.set_stylesheet_if_changed(combo, combo_qss)
         apply_dark_combo_popup(combo, dense=dense)
         fnt = combo.font()
         fnt = tok.pin_ui_font(fnt)
@@ -1602,7 +1605,7 @@ def apply_settings_panel_density(ui, dense) -> None:
     fname = getattr(ui, "input_filename", None)
     if fname is not None:
         # Match Preset name chrome; keep fixed height + zero vertical margins.
-        fname.setStyleSheet(ut.presets_line_edit_stylesheet())
+        ut.set_stylesheet_if_changed(fname, ut.presets_line_edit_stylesheet())
         fname.setFixedHeight(line_h)
         fname.setTextMargins(0, 0, 0, 0)
 
@@ -1611,10 +1614,11 @@ def apply_settings_panel_density(ui, dense) -> None:
         dest.setFixedHeight(line_h)
         # Horizontal pad only — vertical centering comes from fixed height.
         # Avoid min-height + vertical padding fighting setFixedHeight (crushed label).
-        dest.setStyleSheet(
+        ut.set_stylesheet_if_changed(
+            dest,
             ut.settings_density_push_button_stylesheet(
                 border=border, btn_r=btn_r, field_font=field_font, ph=ph
-            )
+            ),
         )
         fnt = dest.font()
         fnt = tok.pin_ui_font(fnt)
