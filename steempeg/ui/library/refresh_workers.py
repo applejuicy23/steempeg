@@ -72,6 +72,144 @@ class ClipHealthRecheckWorker(QThread):
             self.failed.emit(str(exc))
 
 
+class RenderedHealthRecheckWorker(QThread):
+    """Force-reprobe duration health for rendered output files off the UI thread."""
+
+    progress = Signal(int, int)  # done, total
+    finished_recheck = Signal(object)  # payload dict
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        file_paths: List[str],
+        cache_dir: str | None = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._file_paths = list(file_paths)
+        self._cache_dir = cache_dir
+
+    def run(self) -> None:
+        from steempeg.core.rendered_health import assess_rendered_health
+        from steempeg.core.rendered_media import (
+            is_sane_media_duration,
+            load_rendered_companion_meta,
+        )
+
+        try:
+            results: Dict[str, object] = {}
+            counts = {
+                health.ClipHealth.HEALTHY.value: 0,
+                health.ClipHealth.DEGRADED.value: 0,
+                health.ClipHealth.CURED.value: 0,
+                health.ClipHealth.DEAD.value: 0,
+            }
+            total = len(self._file_paths)
+            for i, path in enumerate(self._file_paths):
+                if self.isInterruptionRequested():
+                    break
+                expected = None
+                meta = (
+                    load_rendered_companion_meta(path, cache_dir=self._cache_dir) or {}
+                )
+                raw = meta.get("expected_duration_sec")
+                if is_sane_media_duration(raw):
+                    expected = float(raw)
+                assessment = assess_rendered_health(
+                    path,
+                    expected_duration_sec=expected,
+                    cache_dir=self._cache_dir,
+                )
+                results[os.path.normpath(path)] = assessment
+                level = assessment.report.level.value
+                counts[level] = counts.get(level, 0) + 1
+                self.progress.emit(i + 1, total)
+
+            self.finished_recheck.emit(
+                {
+                    "results": results,
+                    "counts": counts,
+                    "total": len(results),
+                }
+            )
+        except Exception as exc:
+            logging.exception("Rendered health recheck worker failed")
+            self.failed.emit(str(exc))
+
+
+class RenderedRemuxWorker(QThread):
+    """Run ``ffmpeg -c copy -shortest`` and re-assess health off the UI thread."""
+
+    finished_remux = Signal(object)  # payload dict
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        file_path: str,
+        ffmpeg_exe: str,
+        cache_dir: str | None = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._file_path = file_path
+        self._ffmpeg_exe = ffmpeg_exe
+        self._cache_dir = cache_dir
+
+    def run(self) -> None:
+        from steempeg.core.rendered_health import (
+            apply_assessment_to_companion,
+            assess_rendered_health,
+            remux_shortest,
+        )
+        from steempeg.core.rendered_media import (
+            is_sane_media_duration,
+            load_rendered_companion_meta,
+        )
+
+        try:
+            ok = remux_shortest(self._file_path, ffmpeg_exe=self._ffmpeg_exe)
+            if not ok:
+                self.finished_remux.emit(
+                    {
+                        "ok": False,
+                        "file_path": self._file_path,
+                        "assessment": None,
+                    }
+                )
+                return
+            expected = None
+            meta = (
+                load_rendered_companion_meta(
+                    self._file_path, cache_dir=self._cache_dir
+                )
+                or {}
+            )
+            raw = meta.get("expected_duration_sec")
+            if is_sane_media_duration(raw):
+                expected = float(raw)
+            assessment = assess_rendered_health(
+                self._file_path,
+                expected_duration_sec=expected,
+                cache_dir=self._cache_dir,
+            )
+            apply_assessment_to_companion(
+                self._file_path,
+                assessment,
+                cured=True,
+                cache_dir=self._cache_dir,
+            )
+            self.finished_remux.emit(
+                {
+                    "ok": True,
+                    "file_path": self._file_path,
+                    "assessment": assessment,
+                }
+            )
+        except Exception as exc:
+            logging.exception("Rendered remux worker failed")
+            self.failed.emit(str(exc))
+
+
 class ClipDurationBackfillWorker(QThread):
     """Parse MPD durations for Skip-restored rows that still show ``--:--``.
 
