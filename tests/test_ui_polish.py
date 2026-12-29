@@ -2358,9 +2358,6 @@ class UiPolishTests(unittest.TestCase):
             def load_user_settings(self) -> dict:
                 return {"steempeg_pro": True}
 
-            def show_report_dialog(self) -> None:
-                pass
-
             def show_kofi_dialog(self) -> None:
                 pass
 
@@ -2506,9 +2503,6 @@ class UiPolishTests(unittest.TestCase):
             def load_user_settings(self) -> dict:
                 return {"steempeg_pro": True}
 
-            def show_report_dialog(self) -> None:
-                pass
-
             def show_kofi_dialog(self) -> None:
                 self.donate_dialog_called = True
 
@@ -2554,9 +2548,6 @@ class UiPolishTests(unittest.TestCase):
 
             def load_user_settings(self) -> dict:
                 return {"steempeg_pro": True}
-
-            def show_report_dialog(self) -> None:
-                pass
 
             def show_kofi_dialog(self) -> None:
                 pass

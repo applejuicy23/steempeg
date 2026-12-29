@@ -37,7 +37,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -143,7 +142,6 @@ class _Host:
         self.ui = None
         self._portable_shell = False
         self._about_is_open = False
-        self._report_dialog_open = False
         self._preview_clip_path = samples.clip_dir
         self.cache_dir = samples.folder
         self.logs_dir = samples.folder
@@ -721,29 +719,6 @@ def build_about() -> QDialog:
     return dialog
 
 
-def build_report() -> QDialog:
-    """Bug report with a description already in the box."""
-    from steempeg.ui.report_dialog import show_report_dialog
-
-    host = _host()
-    host.ui = QWidget()
-    host.ui.hide()
-    host._report_dialog_open = False
-    with _modeless_exec() as shown:
-        show_report_dialog(host)
-    if not shown:
-        raise RuntimeError("Report did not open")
-    dialog = shown[-1]
-    editor = dialog.findChild(QTextEdit)
-    if editor is not None:
-        editor.setPlainText(
-            "Render complete showed Chupi and the buttons only. "
-            "The game icon, the game name, and the preset line were missing."
-        )
-    _park_named(dialog, "github", "save bundle")
-    return dialog
-
-
 def build_kofi() -> QDialog:
     """Donate card."""
     from steempeg.ui.kofi_dialog import show_kofi_dialog
@@ -824,7 +799,6 @@ _WINDOWS: tuple[tuple[str, object, bool], ...] = (
     ("Preset editor", build_preset_editor, True),
     ("Settings", build_settings, True),
     ("About", build_about, True),
-    ("Report a bug", build_report, True),
     ("Ko-fi", build_kofi, True),
     ("PRO unlock", build_pro_unlock, True),
     ("Developer tools", build_dev_tools, True),
