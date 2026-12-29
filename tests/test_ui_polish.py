@@ -1140,6 +1140,101 @@ class UiPolishTests(unittest.TestCase):
         )
         self.assertIn("6.11.2", wns._TESTED_QT_VERSIONS["linux"])
 
+    def test_interface_scale_qt_live_moved_and_synced_in_settings(self) -> None:
+        from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+
+        from steempeg.ui.interface_scale import InterfaceScaleController
+        from steempeg.ui.settings_dialog import SettingsDialog
+        from steempeg.ui.settings_prefs import (
+            INTERFACE_SCALE_LABELS,
+            KEY_INTERFACE_SCALE,
+            KEY_TEST_NEW_FULLSCREEN,
+            load_test_new_fullscreen,
+        )
+
+        app = QApplication.instance() or QApplication([])
+        # Retired fullscreen grey-flash workaround always defaults to skipped.
+        self.assertTrue(load_test_new_fullscreen({KEY_TEST_NEW_FULLSCREEN: False}))
+
+        steps = tuple(v for v, _ in INTERFACE_SCALE_LABELS if v)
+        ctrl = InterfaceScaleController(100, steps, app)
+        ctrl.set_shortcuts_enabled(False)
+        # Queue a delayed change and make sure set_percent_now overrides it even when hotkeys are off.
+        ctrl.request_percent(110)
+        self.assertFalse(ctrl.set_percent_now(999))
+        self.assertTrue(ctrl.set_percent_now(125))
+        self.assertEqual(ctrl.scale.percent, 125)
+        self.assertFalse(ctrl._timer.isActive())
+
+        saved_store: dict[str, object] = {KEY_INTERFACE_SCALE: 125}
+
+        class _FakeApp:
+            def __init__(self) -> None:
+                self._suppress_live_scale_save = False
+
+            def load_user_settings(self) -> dict[str, object]:
+                return dict(saved_store)
+
+            def save_user_settings(self, key: str, value: object) -> bool:
+                saved_store[key] = value
+                return True
+
+        prev_ctrl = getattr(app, "native_interface_scale", None)
+        app.native_interface_scale = ctrl
+        dlg = None
+        try:
+            fake = _FakeApp()
+            dlg = SettingsDialog(app=fake, prepared_settings=dict(saved_store))
+            dlg.finish_preparation()
+            # Qt Live checkbox lives in Interface scale; fullscreen grey-flash toggle is gone.
+            self.assertEqual(dlg._chk_live_interface_scale.text(), "Qt Live")
+            self.assertFalse(hasattr(dlg, "_chk_test_new_fullscreen"))
+            self.assertEqual(dlg._combo_interface_scale.currentData(), 125)
+
+            # No restart hint text and no Restart app button in the Interface scale row.
+            scale_hints = [
+                lbl.text() for lbl in dlg.findChildren(QLabel)
+                if "after restarting Steempeg" in lbl.text()
+            ]
+            self.assertEqual(scale_hints, [])
+            self.assertEqual(
+                len([b for b in dlg.findChildren(QPushButton) if b.text() == "Restart app"]),
+                1,  # Only the Shell section keeps its Restart app button.
+            )
+
+            # Ctrl+/Ctrl- while Settings is open syncs dropdown without marking Apply dirty.
+            ctrl.set_percent_now(140)
+            self.assertEqual(dlg._combo_interface_scale.currentData(), 140)
+            self.assertFalse(dlg._form_has_unsaved_changes())
+
+            # Changing Scale in Settings and calling Apply applies live immediately.
+            dlg._combo_interface_scale.setCurrentIndex(
+                dlg._combo_interface_scale.findData(0)
+            )
+            self.assertTrue(dlg._form_has_unsaved_changes())
+            deferred = dlg._persist_settings()
+            self.assertIsNotNone(deferred)
+            for fn in deferred:
+                fn()
+            self.assertEqual(saved_store[KEY_INTERFACE_SCALE], 0)
+            self.assertEqual(ctrl.scale.percent, 100)
+
+            # Reopening Settings after a live hotkey change syncs combo to live scale.
+            ctrl.set_percent_now(110)
+            dlg.refresh_before_opening(dict(saved_store))
+            self.assertEqual(dlg._combo_interface_scale.currentData(), 110)
+        finally:
+            if dlg is not None:
+                dlg.close()
+                dlg.deleteLater()
+            if prev_ctrl is None:
+                try:
+                    delattr(app, "native_interface_scale")
+                except AttributeError:
+                    pass
+            else:
+                app.native_interface_scale = prev_ctrl
+
     def test_default_export_folder_stores_empty_for_portability(self) -> None:
         import tempfile
 

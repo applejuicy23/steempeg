@@ -164,6 +164,9 @@ from steempeg.ui.settings_prefs import (
     INTERFACE_SCALE_LABELS,
     KEY_APP_LOG_LEVEL,
     KEY_CLOCK_FORMAT,
+    KEY_CLIP_CARD_HOVER_PREVIEW,
+    KEY_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC,
+    CLIP_CARD_HOVER_PREVIEW_DELAY_LABELS,
     KEY_CONFIRM_BEFORE_DELETE,
     KEY_DATE_FORMAT,
     KEY_DEFAULT_RENDER_TAB,
@@ -194,7 +197,6 @@ from steempeg.ui.settings_prefs import (
     KEY_DESKTOP_SHELL_TOOLS_IN_TITLE_BAR,
     KEY_SHELL_SIDE_LAYOUT,
     KEY_STARTUP_LIBRARY_SCAN,
-    KEY_TEST_NEW_FULLSCREEN,
     KEY_TRIM_BUTTON_OFFSET_MS,
     KEY_HIDE_UPDATE_AVAILABLE_BADGE,
     KEY_HIDE_SETTINGS_HINTS,
@@ -223,6 +225,8 @@ from steempeg.ui.settings_prefs import (
     is_outside_default_rendered,
     load_app_log_level,
     load_clock_format,
+    load_clip_card_hover_preview,
+    load_clip_card_hover_preview_delay_sec,
     load_confirm_before_delete,
     load_date_format,
     load_default_render_tab,
@@ -253,9 +257,10 @@ from steempeg.ui.settings_prefs import (
     load_desktop_shell_tools_in_title_bar,
     load_shell_side_layout,
     load_startup_library_scan,
-    load_test_new_fullscreen,
     load_trim_button_offset_ms,
     normalize_clock_format,
+    normalize_clip_card_hover_preview,
+    normalize_clip_card_hover_preview_delay_sec,
     normalize_interface_scale,
     normalize_date_format,
     normalize_deck_controls,
@@ -285,6 +290,10 @@ from steempeg.ui.settings_prefs import (
     resolve_screenshots_folder,
     resolve_update_check_interval,
     set_markers_on_strip,
+    get_clip_card_hover_preview,
+    set_clip_card_hover_preview,
+    get_clip_card_hover_preview_delay_sec,
+    set_clip_card_hover_preview_delay_sec,
     get_queue_hover,
     set_queue_hover,
     set_desktop_shell_tools_in_title_bar,
@@ -681,6 +690,7 @@ class SettingsDialog(SteempegDialog):
             self._refresh_kofi_links()
         self._load_pane_spins(settings)
         self._refit_pane_percent_spins(seed_hover_queue=True, remember_baseline=True)
+        self._sync_interface_scale_controls(settings)
         self._refresh_ui_font_status()
         if getattr(self, "_settings_preview_theme", None) is not None:
             self._preview_settings_window_theme(
@@ -1091,18 +1101,24 @@ class SettingsDialog(SteempegDialog):
         scale_label.setBuddy(self._combo_interface_scale)
         for value, label in INTERFACE_SCALE_LABELS:
             self._combo_interface_scale.addItem(label, value)
-        percent = normalize_interface_scale(settings.get(KEY_INTERFACE_SCALE))
-        self._combo_interface_scale.setCurrentIndex(self._combo_interface_scale.findData(percent))
         scale_row.addWidget(scale_label)
         scale_row.addWidget(self._combo_interface_scale, 1)
-        restart_scale = QPushButton("Restart app")
-        restart_scale.clicked.connect(self._restart_app)
-        scale_row.addWidget(restart_scale)
         v.addLayout(scale_row)
-        v.addWidget(self._hint(
-            "Scales the interface relative to the system display scale. Takes effect after restarting Steempeg.",
-            optional=False,
-        ))
+
+        self._chk_live_interface_scale = SteempegCheckBox("Qt Live")
+        self._chk_live_interface_scale.setChecked(load_live_interface_scale(settings))
+        v.addWidget(self._chk_live_interface_scale)
+        v.addWidget(
+            self._hint(
+                "Scale the whole interface live with Ctrl + and Ctrl −. "
+                "Changes in Scale above also apply live on Apply."
+            )
+        )
+        self._applying_interface_scale_from_settings = False
+        self._sync_interface_scale_controls(settings)
+        scale_controller = getattr(QApplication.instance(), "native_interface_scale", None)
+        if scale_controller is not None:
+            scale_controller.changed.connect(self._on_live_interface_scale_changed)
 
         v.addWidget(self._section("Side panels"))
         sides_row = QHBoxLayout()
@@ -1253,6 +1269,10 @@ class SettingsDialog(SteempegDialog):
             "Applies after restart to game icons, banners, and generated video previews. "
             "Existing previews in clip folders are used as-is."
         ))
+        self._btn_manage_game_assets = QPushButton("Manage Game Icons & Banners…")
+        self._btn_manage_game_assets.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_manage_game_assets.clicked.connect(self._open_game_assets_manager)
+        v.addWidget(self._btn_manage_game_assets)
 
         v.addWidget(self._section("Library cards"))
         card_row = QHBoxLayout()
@@ -1293,6 +1313,34 @@ class SettingsDialog(SteempegDialog):
         self._clip_card_style_preview_timer.setInterval(200)
         self._clip_card_style_preview_timer.timeout.connect(self._apply_clip_card_style_preview)
         self._combo_clip_card_style.currentIndexChanged.connect(self._preview_clip_card_style)
+
+        hover_prev_row = QHBoxLayout()
+        hover_prev_row.setSpacing(8)
+        hover_prev_lbl = QLabel("Hover video preview")
+        hover_prev_lbl.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
+        self._combo_clip_card_hover_preview = QComboBox()
+        for sec, label in CLIP_CARD_HOVER_PREVIEW_DELAY_LABELS:
+            self._combo_clip_card_hover_preview.addItem(label, sec)
+        apply_dark_combo_popup(self._combo_clip_card_hover_preview)
+        if KEY_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC in settings:
+            cur_delay = normalize_clip_card_hover_preview_delay_sec(
+                settings.get(KEY_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC)
+            )
+        elif KEY_CLIP_CARD_HOVER_PREVIEW in settings:
+            enabled = normalize_clip_card_hover_preview(settings.get(KEY_CLIP_CARD_HOVER_PREVIEW))
+            cur_delay = 1 if enabled else 0
+        else:
+            cur_delay = get_clip_card_hover_preview_delay_sec()
+        self._committed_clip_card_hover_preview_delay_sec = cur_delay
+        hd_idx = self._combo_clip_card_hover_preview.findData(cur_delay)
+        self._combo_clip_card_hover_preview.setCurrentIndex(max(0, hd_idx))
+        hover_prev_row.addWidget(hover_prev_lbl)
+        hover_prev_row.addWidget(self._combo_clip_card_hover_preview, 1)
+        v.addLayout(hover_prev_row)
+        v.addWidget(self._hint(
+            "Play a muted video preview inside a card after hovering for the chosen delay "
+            "(1s default). Choose Off to disable."
+        ))
 
         yield
 
@@ -1920,8 +1968,8 @@ class SettingsDialog(SteempegDialog):
              "Applies immediately."),
             ("_combo_ffmpeg_log", "FFmpeg", load_ffmpeg_log_level, DEFAULT_FFMPEG_LOG_LEVEL,
              "Applies on the next encode or thumbnail."),
-            ("_combo_mpv_log", "MPV", load_mpv_log_level, DEFAULT_MPV_LOG_LEVEL,
-             "Applies the next time the player is created, or when Steempeg restarts."),
+            ("_combo_mpv_log", "MPV / PyAV", load_mpv_log_level, DEFAULT_MPV_LOG_LEVEL,
+             "Applies to MPV player and PyAV preview logs (MPV changes apply on next player creation or restart)."),
         ):
             row = QHBoxLayout()
             row.setSpacing(8)
@@ -2009,13 +2057,6 @@ class SettingsDialog(SteempegDialog):
         # ----- Advanced -----
         advanced, a = _tab_page(self)
         a.addWidget(self._section("Experimental features"))
-        self._chk_live_interface_scale = SteempegCheckBox("Qt Live Interface Scale")
-        self._chk_live_interface_scale.setChecked(load_live_interface_scale(settings))
-        a.addWidget(self._chk_live_interface_scale)
-        a.addWidget(self._hint(
-            "Scale the whole interface live with Ctrl + and Ctrl − on supported Qt builds. "
-            "Restart required when toggling."
-        ))
         from steempeg.ui.workspace_session import RESTORE_WORKSPACE, restore_workspace_enabled
 
         override = settings.get(RESTORE_WORKSPACE)
@@ -2040,22 +2081,6 @@ class SettingsDialog(SteempegDialog):
             "Save and restore the working session and show its controls in the title bar. "
             "On by default in Skip, off by default in Progressive, Quick and Full."
         ))
-
-        a.addWidget(self._section("Fullscreen"))
-        self._chk_test_new_fullscreen = SteempegCheckBox(
-            "Skip grey flash on fullscreen enter/exit",
-            font_size=13,
-            label_bold=True,
-            label_color="#ffffff",
-        )
-        self._chk_test_new_fullscreen.setChecked(load_test_new_fullscreen(settings))
-        a.addWidget(self._chk_test_new_fullscreen)
-        a.addWidget(
-            self._hint(
-                "May briefly show a black edge on exit. "
-                "Turn off to bring the grey cover back."
-            )
-        )
 
         a.addWidget(self._section("Safety"))
         self._chk_confirm_delete = SteempegCheckBox("Confirm before deleting clips / renders")
@@ -2932,6 +2957,59 @@ class SettingsDialog(SteempegDialog):
                 widget.textChanged.connect(self._update_apply_state)
         self._reset_apply_baseline()
 
+    def _sync_interface_scale_controls(self, settings: dict) -> None:
+        combo = getattr(self, "_combo_interface_scale", None)
+        if combo is not None:
+            saved = normalize_interface_scale(settings.get(KEY_INTERFACE_SCALE))
+            target = saved
+            ctrl = getattr(QApplication.instance(), "native_interface_scale", None)
+            if ctrl is not None:
+                live = int(getattr(ctrl.scale, "percent", 0) or 0)
+                if live and not (saved == 0 and live == 100) and combo.findData(live) >= 0:
+                    target = live
+            idx = combo.findData(target)
+            if idx >= 0:
+                with QSignalBlocker(combo):
+                    combo.setCurrentIndex(idx)
+        chk = getattr(self, "_chk_live_interface_scale", None)
+        if chk is not None:
+            with QSignalBlocker(chk):
+                chk.setChecked(load_live_interface_scale(settings))
+
+    def _on_live_interface_scale_changed(self, scale) -> None:
+        if getattr(self, "_applying_interface_scale_from_settings", False):
+            return
+        combo = getattr(self, "_combo_interface_scale", None)
+        if combo is None:
+            return
+        percent = int(getattr(scale, "percent", 0) or 0)
+        idx = combo.findData(percent)
+        if idx < 0:
+            return
+        with QSignalBlocker(combo):
+            combo.setCurrentIndex(idx)
+        baseline = getattr(self, "_applied_form_values", None)
+        if isinstance(baseline, dict) and "_combo_interface_scale" in baseline:
+            baseline["_combo_interface_scale"] = (combo.currentData(), combo.currentText())
+        self._update_apply_state()
+
+    def _apply_live_interface_scale(self, saved_scale: int) -> None:
+        ctrl = getattr(QApplication.instance(), "native_interface_scale", None)
+        if ctrl is None or not hasattr(ctrl, "set_percent_now"):
+            return
+        target_percent = int(saved_scale or 100)
+        app = self._app
+        prev_app_suppress = bool(getattr(app, "_suppress_live_scale_save", False)) if app is not None else False
+        self._applying_interface_scale_from_settings = True
+        if app is not None:
+            app._suppress_live_scale_save = True
+        try:
+            ctrl.set_percent_now(target_percent)
+        finally:
+            self._applying_interface_scale_from_settings = False
+            if app is not None:
+                app._suppress_live_scale_save = prev_app_suppress
+
     def _settings_form_values(self) -> dict:
         """Read all editable settings, including fields without live previews."""
         values = {}
@@ -2967,6 +3045,12 @@ class SettingsDialog(SteempegDialog):
         """True only while at least one field differs from the last saved form."""
         baseline = getattr(self, "_applied_form_values", None)
         return baseline is not None and self._settings_form_values() != baseline
+
+    def _open_game_assets_manager(self) -> None:
+        from steempeg.ui.game_assets_dialog import GameAssetsManagerDialog
+
+        dlg = GameAssetsManagerDialog(self._app, parent=self)
+        dlg.exec()
 
     def _on_hide_splitter_handles_toggled(self, checked: bool) -> None:
         """Show the width row only while the handles are hidden.
@@ -4467,9 +4551,15 @@ class SettingsDialog(SteempegDialog):
 
         ui_theme = normalize_ui_theme(self._combo_ui_theme.currentData())
         pending[KEY_UI_THEME] = ui_theme
-        pending[KEY_INTERFACE_SCALE] = normalize_interface_scale(
+        target_scale = normalize_interface_scale(
             self._combo_interface_scale.currentData()
         )
+        pending[KEY_INTERFACE_SCALE] = target_scale
+        scale_controller = getattr(QApplication.instance(), "native_interface_scale", None)
+        if scale_controller is not None:
+            want_percent = int(target_scale or 100)
+            if want_percent != int(scale_controller.scale.percent):
+                deferred.append(lambda s=target_scale: self._apply_live_interface_scale(s))
         pending[KEY_LIBRARY_IMAGE_QUALITY] = normalize_library_image_quality(
             self._combo_library_image_quality.currentData()
         )
@@ -4520,6 +4610,19 @@ class SettingsDialog(SteempegDialog):
         if card_style != self._committed_clip_card_style:
             deferred.append(lambda s=card_style: self._refresh_clip_card_styles(s))
         self._committed_clip_card_style = card_style
+
+        combo_hover_preview = getattr(self, "_combo_clip_card_hover_preview", None)
+        delay_sec = normalize_clip_card_hover_preview_delay_sec(
+            combo_hover_preview.currentData()
+            if combo_hover_preview is not None
+            else get_clip_card_hover_preview_delay_sec()
+        )
+        pending[KEY_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC] = delay_sec
+        pending[KEY_CLIP_CARD_HOVER_PREVIEW] = delay_sec > 0
+        set_clip_card_hover_preview_delay_sec(delay_sec)
+        if delay_sec == 0 and hasattr(self._app, "stop_clip_card_hover_preview"):
+            deferred.append(self._app.stop_clip_card_hover_preview)
+        self._committed_clip_card_hover_preview_delay_sec = delay_sec
 
         sides = normalize_shell_side_layout(self._combo_shell_sides.currentData())
         pending[KEY_SHELL_SIDE_LAYOUT] = sides
@@ -4674,7 +4777,6 @@ class SettingsDialog(SteempegDialog):
         pending[KEY_CONFIRM_BEFORE_DELETE] = self._chk_confirm_delete.isChecked()
         pending[KEY_REMEMBER_LIBRARY_TAB] = self._chk_remember_tab.isChecked()
         pending[KEY_LIBRARY_ALLOW_LIST_VIEW] = self._chk_allow_list.isChecked()
-        pending[KEY_TEST_NEW_FULLSCREEN] = self._chk_test_new_fullscreen.isChecked()
 
         shots = normalize_screenshots_folder(self._edit_screenshots.text())
         if not shots:

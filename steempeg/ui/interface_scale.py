@@ -55,6 +55,16 @@ class InterfaceScaleController(QObject):
             self._target = percent
             self._timer.start(45)
 
+    def set_percent_now(self, percent: int) -> bool:
+        """Apply ``percent`` immediately regardless of hotkey toggle state."""
+        if percent not in self._steps:
+            return False
+        self._timer.stop()
+        self._target = percent
+        if self._target != self.scale.percent:
+            self._apply()
+        return self.scale.percent == percent
+
     def _apply(self) -> None:
         if self._target != self.scale.percent:
             self.scale = InterfaceScale(self._target, self.scale.startup_percent)

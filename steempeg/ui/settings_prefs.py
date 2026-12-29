@@ -195,6 +195,110 @@ def load_queue_hover(settings: dict | None = None) -> bool:
     return set_queue_hover(raw)
 
 
+# ----- Library cards: hover-to-play video preview -----
+
+KEY_CLIP_CARD_HOVER_PREVIEW = "clip_card_hover_preview"
+DEFAULT_CLIP_CARD_HOVER_PREVIEW = True
+KEY_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC = "clip_card_hover_preview_delay_sec"
+DEFAULT_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC = 1
+CLIP_CARD_HOVER_PREVIEW_DELAY_LABELS: tuple[tuple[int, str], ...] = (
+    (0, "Off"),
+    *((sec, f"{sec}s") for sec in range(1, 11)),
+)
+
+_current_clip_card_hover_preview: bool = DEFAULT_CLIP_CARD_HOVER_PREVIEW
+_current_clip_card_hover_preview_delay_sec: int = DEFAULT_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC
+
+
+def normalize_clip_card_hover_preview_delay_sec(value: object | None) -> int:
+    """Normalize hover video preview delay to ``0`` (Off) or ``1..10`` seconds."""
+    if value is None:
+        return DEFAULT_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC
+    if isinstance(value, bool):
+        return DEFAULT_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC if value else 0
+    if isinstance(value, (int, float)):
+        return max(0, min(10, int(round(value))))
+    text = str(value).strip().lower()
+    if text in ("0", "false", "no", "off", "disabled"):
+        return 0
+    if text in ("true", "yes", "on", "enabled"):
+        return DEFAULT_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC
+    for suffix in ("seconds", "second", "sec", "s"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)].strip()
+            break
+    try:
+        return max(0, min(10, int(round(float(text)))))
+    except ValueError:
+        return DEFAULT_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC
+
+
+def get_clip_card_hover_preview_delay_sec() -> int:
+    return int(_current_clip_card_hover_preview_delay_sec)
+
+
+def get_clip_card_hover_preview_delay_ms() -> int:
+    return max(0, int(_current_clip_card_hover_preview_delay_sec) * 1000)
+
+
+def set_clip_card_hover_preview_delay_sec(value: object | None) -> int:
+    global _current_clip_card_hover_preview_delay_sec, _current_clip_card_hover_preview
+    sec = normalize_clip_card_hover_preview_delay_sec(value)
+    _current_clip_card_hover_preview_delay_sec = sec
+    _current_clip_card_hover_preview = sec > 0
+    return sec
+
+
+def load_clip_card_hover_preview_delay_sec(settings: dict | None = None) -> int:
+    if settings is not None:
+        if KEY_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC in settings:
+            return set_clip_card_hover_preview_delay_sec(
+                settings.get(KEY_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC)
+            )
+        if KEY_CLIP_CARD_HOVER_PREVIEW in settings:
+            raw = settings.get(KEY_CLIP_CARD_HOVER_PREVIEW)
+            enabled = normalize_clip_card_hover_preview(raw)
+            return set_clip_card_hover_preview_delay_sec(
+                DEFAULT_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC if enabled else 0
+            )
+    return set_clip_card_hover_preview_delay_sec(DEFAULT_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC)
+
+
+def normalize_clip_card_hover_preview(value: object | None) -> bool:
+    """Stock ON. Explicit false disables ClipCard hover video playback."""
+    if value is None:
+        return DEFAULT_CLIP_CARD_HOVER_PREVIEW
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("0", "false", "no", "off"):
+        return False
+    if text in ("1", "true", "yes", "on"):
+        return True
+    return DEFAULT_CLIP_CARD_HOVER_PREVIEW
+
+
+def get_clip_card_hover_preview() -> bool:
+    return bool(_current_clip_card_hover_preview)
+
+
+def set_clip_card_hover_preview(value: object | None) -> bool:
+    global _current_clip_card_hover_preview, _current_clip_card_hover_preview_delay_sec
+    enabled = normalize_clip_card_hover_preview(value)
+    _current_clip_card_hover_preview = enabled
+    if not enabled:
+        _current_clip_card_hover_preview_delay_sec = 0
+    elif _current_clip_card_hover_preview_delay_sec <= 0:
+        _current_clip_card_hover_preview_delay_sec = DEFAULT_CLIP_CARD_HOVER_PREVIEW_DELAY_SEC
+    return _current_clip_card_hover_preview
+
+
+def load_clip_card_hover_preview(settings: dict | None = None) -> bool:
+    return load_clip_card_hover_preview_delay_sec(settings) > 0
+
+
 # ----- Desktop shell: About / Updates / Settings in title bar -----
 
 KEY_DESKTOP_SHELL_TOOLS_IN_TITLE_BAR = "desktop_shell_tools_in_title_bar"
@@ -1435,11 +1539,9 @@ KEY_TEST_NEW_FULLSCREEN = "test_new_fullscreen"
 DEFAULT_TEST_NEW_FULLSCREEN = True
 
 
-def load_test_new_fullscreen(settings: dict | None) -> bool:
-    """True = skip grey fullscreen cover (stock). False = show the cover."""
-    if KEY_TEST_NEW_FULLSCREEN not in (settings or {}):
-        return DEFAULT_TEST_NEW_FULLSCREEN
-    return bool((settings or {}).get(KEY_TEST_NEW_FULLSCREEN))
+def load_test_new_fullscreen(settings: dict | None) -> bool:  # noqa: ARG001
+    """Grey fullscreen cover workaround is retired; always skip it by default."""
+    return DEFAULT_TEST_NEW_FULLSCREEN
 
 
 # ----- Console mode / Deck gamepad (General → Shell) -----
@@ -1697,6 +1799,12 @@ def configure_runtime_prefs(settings: dict | None = None) -> None:
     except Exception:
         pass
     _runtime_mpv_loglevel = load_mpv_log_level(settings)
+    try:
+        from steempeg.infra.logging import set_media_log_level
+
+        set_media_log_level(_runtime_mpv_loglevel)
+    except Exception:
+        pass
     _runtime_hwdec = load_hwdec_preview(settings)
     _runtime_marker_trim_ms = load_marker_trim_offset_ms(settings)
     _runtime_marker_jump_ms = load_marker_jump_offset_ms(settings)

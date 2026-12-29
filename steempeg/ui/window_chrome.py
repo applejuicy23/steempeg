@@ -1089,6 +1089,11 @@ class SteempegTitleBar(QWidget):
             self._scale_badge.setToolTip(f"{label} · Ctrl + / Ctrl −")
             title_actions.addWidget(self._scale_badge, 0, Qt.AlignmentFlag.AlignVCenter)
             scale_controller.changed.connect(self._update_scale_badge)
+            if hasattr(scale_controller, "shortcuts_enabled_changed"):
+                scale_controller.shortcuts_enabled_changed.connect(
+                    self._on_scale_shortcuts_toggled
+                )
+            self._scale_badge.setVisible(bool(getattr(scale_controller, "shortcuts_enabled", True)))
             self._update_scale_badge(scale_controller.scale)
         root.addLayout(title_actions)
 
@@ -1415,6 +1420,11 @@ class SteempegTitleBar(QWidget):
 
     def _update_scale_badge(self, scale) -> None:
         self._scale_badge.setText(f"{scale.percent}%")
+
+    def _on_scale_shortcuts_toggled(self, enabled: bool) -> None:
+        badge = getattr(self, "_scale_badge", None)
+        if badge is not None:
+            badge.setVisible(bool(enabled))
 
     def _on_never_show_update_available_toggled(self, checked: bool) -> None:
         if not checked:
