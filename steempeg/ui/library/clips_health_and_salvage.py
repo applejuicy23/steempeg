@@ -4,7 +4,8 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-from PySide6.QtCore import Qt, QPoint
+import time
+from PySide6.QtCore import Qt, QPoint, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QWidget, QWidgetAction
 from steempeg.ui.icon_assets import health_icon
 from steempeg.ui import design_tokens as tok
@@ -21,6 +22,9 @@ from steempeg.ui.library.clips_constants import (
     _CLIP_HEALTH_ROLE,
     _format_library_duration_sec,
 )
+
+
+_SALVAGE_VERIFY_DELAY_MS = 5000
 
 
 class LibraryHealthSalvageMixin:
@@ -737,6 +741,8 @@ class LibraryHealthSalvageMixin:
         self.generate_and_play_preview(clip_path, force=True, mpd_override=mpd_override)
         if hasattr(self, "_populate_quality_options_for_clip"):
             self._populate_quality_options_for_clip(clip_path)
+        if not skip_verify and not self._is_clip_cured(clip_path):
+            self._schedule_salvage_verification(clip_path)
 
     def _register_salvaged_clip(self, clip_path: str) -> None:
         """Remember a clip's built salvage manifests so they resolve for render."""
@@ -785,7 +791,15 @@ class LibraryHealthSalvageMixin:
     def _salvage_verified_entry(self, clip_path: str) -> dict | None:
         self._ensure_salvage_verified_cache()
         norm = os.path.normpath(clip_path)
+        cache_key = norm
         entry = self._salvage_verified_cache.get(norm)
+        if entry is None:
+            target_fold = os.path.normcase(norm)
+            for k, v in self._salvage_verified_cache.items():
+                if os.path.normcase(os.path.normpath(str(k))) == target_fold:
+                    cache_key = k
+                    entry = v
+                    break
         if not entry or not entry.get("cured"):
             return None
         if not os.path.isdir(norm):
@@ -794,9 +808,11 @@ class LibraryHealthSalvageMixin:
         if not mtime:
             return None
         # Cured is user-verified — marker/thumbnail/cache writes must not revoke it.
-        if entry.get("mtime") != mtime:
+        if entry.get("mtime") != mtime or cache_key != norm:
             entry = dict(entry)
             entry["mtime"] = mtime
+            if cache_key != norm and cache_key in self._salvage_verified_cache:
+                del self._salvage_verified_cache[cache_key]
             self._salvage_verified_cache[norm] = entry
             self._save_salvage_verified_cache()
         if self._salvage_manifests_on_disk(norm):
@@ -811,11 +827,51 @@ class LibraryHealthSalvageMixin:
         entry = self._salvage_verified_entry(clip_path)
         return bool(entry and entry.get("auto_play"))
 
+    def _cancel_salvage_verification_timer(self, *, clear_pending: bool = False) -> None:
+        timer = getattr(self, "_salvage_verify_timer", None)
+        if timer is not None:
+            try:
+                timer.stop()
+            except RuntimeError:
+                pass
+        if clear_pending:
+            self._salvage_verify_pending = None
+            self._salvage_verify_shown = False
+
+    def _schedule_salvage_verification(self, clip_path: str | None = None) -> None:
+        pending = clip_path or getattr(self, "_salvage_verify_pending", None)
+        if not pending or getattr(self, "_salvage_verify_shown", False):
+            return
+        norm = os.path.normpath(pending)
+        if os.path.normpath(str(getattr(self, "_salvage_verify_pending", "") or "")) != norm:
+            self._salvage_verify_pending = norm
+        timer = getattr(self, "_salvage_verify_timer", None)
+        if timer is not None and timer.isActive():
+            return
+        if timer is None:
+            parent_obj = getattr(self, "ui", None)
+            timer = QTimer(parent_obj if parent_obj is not None else None)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._maybe_offer_salvage_verification)
+            self._salvage_verify_timer = timer
+        timer.setInterval(_SALVAGE_VERIFY_DELAY_MS)
+        timer.start(_SALVAGE_VERIFY_DELAY_MS)
+
     def _reset_salvage_playback_evidence(self, clip_path: str) -> None:
         norm = os.path.normpath(clip_path)
         if not hasattr(self, "_salvage_playback_evidence"):
             self._salvage_playback_evidence = {}
-        self._salvage_playback_evidence[norm] = {"max_time_pos": 0.0, "had_frame": False}
+        self._salvage_playback_evidence[norm] = {
+            "started_at": time.monotonic(),
+            "max_time_pos": 0.0,
+            "had_frame": False,
+            "width": 0,
+            "height": 0,
+            "duration": 0.0,
+            "eof_reached": False,
+            "loaded_path": "",
+            "samples": 0,
+        }
 
     def _record_salvage_playback_evidence(self, clip_path: str | None = None) -> None:
         pending = clip_path or getattr(self, "_salvage_verify_pending", None)
@@ -829,46 +885,141 @@ class LibraryHealthSalvageMixin:
         if not player:
             return
         try:
+            loaded = str(getattr(player, "path", "") or "")
+            if loaded:
+                evidence["loaded_path"] = os.path.normpath(loaded)
+            if bool(getattr(player, "eof_reached", False)):
+                evidence["eof_reached"] = True
+            duration = float(getattr(player, "duration", 0) or 0)
+            if duration > float(evidence.get("duration", 0.0) or 0.0):
+                evidence["duration"] = duration
+            evidence["samples"] = int(evidence.get("samples", 0)) + 1
             if bool(getattr(player, "idle_active", True)):
                 return
             width = int(getattr(player, "width", 0) or 0)
+            height = int(getattr(player, "height", 0) or 0)
             time_pos = float(getattr(player, "time_pos", 0) or 0)
             if width > 0:
                 evidence["had_frame"] = True
-            if time_pos > evidence.get("max_time_pos", 0.0):
+                evidence["width"] = max(int(evidence.get("width", 0) or 0), width)
+            if height > 0:
+                evidence["height"] = max(int(evidence.get("height", 0) or 0), height)
+            if time_pos > float(evidence.get("max_time_pos", 0.0) or 0.0):
                 evidence["max_time_pos"] = time_pos
         except Exception:
             return
 
-    def _validate_salvage_playback(self, clip_path: str) -> tuple[bool, str]:
-        """Internal check that salvage playback is actually decoding."""
+    def _investigate_salvage_playback(self, clip_path: str) -> tuple[bool, str, str]:
+        """Verify salvage playback and return ``(ok, reason, report_log)``."""
+        self._record_salvage_playback_evidence(clip_path)
+        norm = os.path.normpath(clip_path)
+        evidence = getattr(self, "_salvage_playback_evidence", {}).get(norm, {})
+        note = getattr(self, "_salvage_build_notes", {}).get(norm, {})
+        initial_issues = list(note.get("initial_issues") or [])
+        if not initial_issues:
+            try:
+                initial_issues = list(self.get_clip_health_report(clip_path).issues or [])
+            except Exception:
+                initial_issues = []
+
+        started_at = float(evidence.get("started_at", 0.0) or 0.0)
+        elapsed_s = max(0.0, time.monotonic() - started_at) if started_at > 0 else 0.0
+        samples = int(evidence.get("samples", 0) or 0)
+        manifest_label = os.path.basename(str(note.get("manifest_path") or "session_salvage.mpd"))
+        init_source = str(note.get("init_source") or "unknown")
+        chunk_count = note.get("chunk_count")
+        chunk_text = str(chunk_count) if chunk_count is not None else "unknown"
+
+        lines = [
+            f"Clip: {os.path.basename(norm) or norm}",
+            f"Initial issues: {'; '.join(initial_issues) if initial_issues else 'none recorded'}",
+            f"Manifest: {manifest_label}",
+            f"Init source: {init_source}",
+            f"Video chunks: {chunk_text}",
+            f"Observation window: {elapsed_s:.2f}s (samples: {samples})",
+        ]
+
         player = getattr(self, "player", None)
         if not player:
-            return False, "Player is not available."
+            reason = "Player is not available."
+            lines.append("Active media match: False")
+            lines.append(f"VERDICT: FAIL — {reason}")
+            return False, reason, "\n".join(lines)
 
-        norm = os.path.normpath(clip_path)
         try:
-            if bool(getattr(player, "idle_active", True)):
-                return False, "Playback is idle."
+            idle_active = bool(getattr(player, "idle_active", True))
+            eof_reached = bool(getattr(player, "eof_reached", False)) or bool(
+                evidence.get("eof_reached")
+            )
+            live_loaded = str(getattr(player, "path", "") or "")
+            recorded_loaded = str(evidence.get("loaded_path") or "")
+            effective_loaded = os.path.normpath(live_loaded or recorded_loaded) if (
+                live_loaded or recorded_loaded
+            ) else ""
+            salvage_mpds = [
+                os.path.normpath(p) for p in self._salvage_manifests_on_disk(clip_path)
+            ]
+            media_match = True
+            if salvage_mpds:
+                if effective_loaded:
+                    media_match = effective_loaded in salvage_mpds
+                else:
+                    media_match = False
 
-            loaded = os.path.normpath(str(getattr(player, "path", "") or ""))
-            salvage_mpds = [os.path.normpath(p) for p in self._salvage_manifests_on_disk(clip_path)]
-            if salvage_mpds and loaded not in salvage_mpds:
-                return False, "The salvage manifest is not the active media."
-
-            width = int(getattr(player, "width", 0) or 0)
-            time_pos = float(getattr(player, "time_pos", 0) or 0)
-            evidence = getattr(self, "_salvage_playback_evidence", {}).get(norm, {})
+            live_w = int(getattr(player, "width", 0) or 0)
+            live_h = int(getattr(player, "height", 0) or 0)
+            ev_w = int(evidence.get("width", 0) or 0)
+            ev_h = int(evidence.get("height", 0) or 0)
+            width = live_w or ev_w
+            height = live_h or ev_h
+            had_frame = bool(evidence.get("had_frame")) or live_w > 0
+            live_time = float(getattr(player, "time_pos", 0) or 0)
             max_time = float(evidence.get("max_time_pos", 0.0) or 0.0)
-            had_frame = bool(evidence.get("had_frame"))
+            duration = max(
+                float(getattr(player, "duration", 0) or 0),
+                float(evidence.get("duration", 0.0) or 0.0),
+            )
+            res_text = f"{width}x{height}" if width > 0 and height > 0 else "none"
 
-            if width > 0 or had_frame:
-                return True, ""
-            if max(time_pos, max_time) >= 0.35:
-                return True, ""
-            return False, "No decoded playback was detected."
+            lines.extend(
+                [
+                    f"Active media match: {media_match}",
+                    f"idle_active: {idle_active} | eof_reached: {eof_reached}",
+                    f"Decoded resolution: {res_text} | had_frame: {had_frame}",
+                    f"max_time_pos: {max_time:.2f}s | live time_pos: {live_time:.2f}s"
+                    f" | duration: {duration:.2f}s",
+                ]
+            )
+
+            if not media_match:
+                reason = "The salvage manifest is not the active media."
+                lines.append(f"VERDICT: FAIL — {reason}")
+                return False, reason, "\n".join(lines)
+
+            has_evidence = had_frame or max(live_time, max_time) >= 0.35
+            if idle_active and not has_evidence:
+                reason = "Playback is idle."
+                lines.append(f"VERDICT: FAIL — {reason}")
+                return False, reason, "\n".join(lines)
+
+            if has_evidence:
+                lines.append(
+                    "VERDICT: PASS — Real decoded playback confirmed; clip marked Cured."
+                )
+                return True, "", "\n".join(lines)
+
+            reason = "No decoded playback was detected."
+            lines.append(f"VERDICT: FAIL — {reason}")
+            return False, reason, "\n".join(lines)
         except Exception as exc:
-            return False, str(exc)
+            reason = str(exc)
+            lines.append(f"VERDICT: FAIL — {reason}")
+            return False, reason, "\n".join(lines)
+
+    def _validate_salvage_playback(self, clip_path: str) -> tuple[bool, str]:
+        """Internal check that salvage playback is actually decoding."""
+        ok, reason, _report_log = self._investigate_salvage_playback(clip_path)
+        return ok, reason
 
     def _mark_clip_cured(self, clip_path: str, *, auto_play: bool) -> None:
         norm = os.path.normpath(clip_path)
@@ -1026,15 +1177,14 @@ class LibraryHealthSalvageMixin:
 
     def _offer_salvage_verification(self, clip_path: str) -> None:
         if not clip_path or self._is_clip_cured(clip_path):
-            self._salvage_verify_pending = None
+            self._cancel_salvage_verification_timer(clear_pending=True)
             return
 
         from steempeg.ui.dead_clip_dialogs import (
             DeadClipSalvageVerifyDialog,
             dialog_theme,
-            show_clip_cured_dialog,
+            show_salvage_verdict_dialog,
         )
-        from steempeg.ui.message_dialog import steempeg_warning
 
         dlg = DeadClipSalvageVerifyDialog(parent=self.ui, **dialog_theme(self))
         try:
@@ -1043,38 +1193,36 @@ class LibraryHealthSalvageMixin:
         finally:
             dlg.deleteLater()
         if accepted:
-            ok, reason = self._validate_salvage_playback(clip_path)
+            ok, reason, report_log = self._investigate_salvage_playback(clip_path)
             if ok:
                 self._mark_clip_cured(clip_path, auto_play=always_play)
-                show_clip_cured_dialog(self.ui)
-            else:
-                steempeg_warning(
+                show_salvage_verdict_dialog(
                     self.ui,
-                    "Could not verify playback",
-                    "Playback was not confirmed by the internal check, so this clip "
-                    "was not marked Cured.\n\n"
-                    f"{reason}",
+                    verified=True,
+                    report_log=report_log,
                 )
-        self._salvage_verify_pending = None
+            else:
+                show_salvage_verdict_dialog(
+                    self.ui,
+                    verified=False,
+                    summary=f"Internal verification could not confirm playback: {reason}",
+                    report_log=report_log,
+                )
+        self._cancel_salvage_verification_timer(clear_pending=True)
 
     def _maybe_offer_salvage_verification(self) -> None:
         pending = getattr(self, "_salvage_verify_pending", None)
         if not pending or getattr(self, "_salvage_verify_shown", False):
             return
-        try:
-            player = getattr(self, "player", None)
-            if not player or not getattr(player, "path", None):
-                return
-            playing = not bool(getattr(player, "idle_active", True))
-            has_frame = bool(getattr(player, "width", 0))
-        except Exception:
-            return
-        if not playing and not has_frame:
+        preview = getattr(self, "_preview_clip_path", None)
+        if preview and os.path.normpath(str(preview)) != os.path.normpath(pending):
+            self._cancel_salvage_verification_timer(clear_pending=True)
             return
         self._record_salvage_playback_evidence(clip_path=pending)
         self._salvage_verify_shown = True
         clip_path = pending
         self._salvage_verify_pending = None
+        self._cancel_salvage_verification_timer(clear_pending=False)
         self._offer_salvage_verification(clip_path)
 
     def _clip_can_queue(self, clip_path: str) -> bool:
@@ -1095,13 +1243,22 @@ class LibraryHealthSalvageMixin:
 
         app_id = parse_app_id_from_clip_folder(os.path.basename(clip_path))
         donor_init = None  # resolved lazily, only if some folder needs it
+        donor_source_label = ""
+        try:
+            initial_issues = list(self.get_clip_health_report(clip_path).issues or [])
+        except Exception:
+            initial_issues = []
 
         for root, _dirs, files in os.walk(clip_path):
-            if not any(f.startswith("chunk-stream0-") and f.endswith(".m4s") for f in files):
+            video_chunks = [
+                f for f in files if f.startswith("chunk-stream0-") and f.endswith(".m4s")
+            ]
+            if not video_chunks:
                 continue
 
             own_init = os.path.join(root, "init-stream0.m4s")
             own_ok = os.path.isfile(own_init) and os.path.getsize(own_init) >= 100
+            init_source = "own init-stream0.m4s"
 
             try:
                 if own_ok:
@@ -1111,10 +1268,17 @@ class LibraryHealthSalvageMixin:
                 else:
                     if donor_init is None:
                         donor_init = self._find_donor_init(app_id, exclude=clip_path)
+                        if donor_init:
+                            if os.path.sep + "donors" + os.path.sep in os.path.normpath(donor_init):
+                                donor_source_label = f"bundled donor pack (app {app_id})"
+                            else:
+                                donor_folder = os.path.basename(os.path.dirname(donor_init))
+                                donor_source_label = f"borrowed library donor ({donor_folder})"
                     if not donor_init:
                         continue
                     borrowed = os.path.join(root, "init-stream0-salvage.m4s")
                     shutil.copy2(donor_init, borrowed)
+                    init_source = donor_source_label or "borrowed donor init"
                     logging.info("Salvage: borrowed init %s -> %s", donor_init, root)
                     path = repair.recover_orphaned_clip(
                         root,
@@ -1127,6 +1291,14 @@ class LibraryHealthSalvageMixin:
                 logging.warning("Salvage manifest build failed for %s: %s", root, exc)
                 path = None
             if path:
+                if not hasattr(self, "_salvage_build_notes"):
+                    self._salvage_build_notes = {}
+                self._salvage_build_notes[os.path.normpath(clip_path)] = {
+                    "manifest_path": path,
+                    "init_source": init_source,
+                    "chunk_count": len(video_chunks),
+                    "initial_issues": initial_issues,
+                }
                 return path
         return None
 

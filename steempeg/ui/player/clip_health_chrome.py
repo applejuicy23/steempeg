@@ -43,14 +43,14 @@ def classify_health_issue(issue: str, *, report_level: ClipHealth | None = None)
     return "warning"
 
 
-def _issue_pixmap_for_kind(kind: str, *, dpr: float | None = None):
+def _issue_pixmap_for_kind(kind: str, *, size: int = 16, dpr: float | None = None):
     if kind == "reconstructed":
-        return health_issue_wrench_pixmap(15, dpr=dpr)
+        return health_issue_wrench_pixmap(size, dpr=dpr)
     if kind == "info":
-        return health_issue_info_pixmap(15, dpr=dpr)
+        return health_issue_info_pixmap(size, dpr=dpr)
     if kind == "critical":
-        return health_issue_critical_pixmap(15, dpr=dpr)
-    return health_issue_warning_pixmap(15, dpr=dpr)
+        return health_issue_critical_pixmap(size, dpr=dpr)
+    return health_issue_warning_pixmap(size, dpr=dpr)
 
 
 def add_health_issue_row(
@@ -62,15 +62,15 @@ def add_health_issue_row(
     row_host.setProperty("health_issue_kind", kind)
     row_host.setProperty("health_issue_text", issue_text)
     row = QHBoxLayout(row_host)
-    row.setContentsMargins(12, 6, 16, 6)
-    row.setSpacing(10)
+    row.setContentsMargins(12, 7, 16, 7)
+    row.setSpacing(8)
 
     icon_lbl = QLabel(row_host)
     icon_lbl.setFixedSize(16, 16)
     icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    icon_lbl.setStyleSheet("background: transparent;")
+    icon_lbl.setStyleSheet("background: transparent; padding-bottom: 1px;")
     dpr = max(2.0, float(menu.devicePixelRatioF() or 1.0))
-    icon_lbl.setPixmap(_issue_pixmap_for_kind(kind, dpr=dpr))
+    icon_lbl.setPixmap(_issue_pixmap_for_kind(kind, size=16, dpr=dpr))
 
     text_lbl = QLabel(issue_text, row_host)
     text_lbl.setTextFormat(Qt.TextFormat.PlainText)
