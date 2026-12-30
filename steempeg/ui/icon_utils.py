@@ -32,6 +32,51 @@ def app_window_icon() -> QIcon:
     return QIcon()
 
 
+def configure_title_bar_brand_logo(
+    label: QLabel,
+    *,
+    bar_height: int | None = None,
+) -> bool:
+    """Size and align the title-bar Steempeg logo (with festive-only lift).
+
+    During the seasonal Christmas/New Year window (Dec 25 - Jan 15), ``logochristmas.png``
+    places the Santa hat above the circular coin, so we render slightly larger and shift
+    it up inside the title bar so the coin sits level with the stock ``logo.png`` baseline.
+    Outside the festive window, exact stock 16x16 placement is preserved.
+    """
+    from steempeg.ui import design_tokens as tok
+    from steempeg.ui.pro_appearance import is_festive_season
+
+    bar = int(bar_height if bar_height is not None else tok.TITLE_BAR_HEIGHT)
+    label.setProperty("steempeg_title_bar_logo_bar_h", bar)
+    if is_festive_season():
+        icon_sz = chrome_icon_slot_size(20, bar_height=bar)
+        pixmap = app_logo_pixmap(icon_sz)
+        if pixmap is None or pixmap.isNull():
+            label.clear()
+            return False
+        lift = min(4, max(0, bar - icon_sz))
+        slot_h = min(bar, icon_sz + lift)
+        label.setScaledContents(False)
+        label.setFixedSize(icon_sz, slot_h)
+        label.setMinimumSize(icon_sz, slot_h)
+        label.setMaximumSize(icon_sz, slot_h)
+        label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setContentsMargins(0, 0, 0, lift)
+        label.setPixmap(pixmap)
+        return True
+
+    icon_sz = chrome_icon_slot_size(16, bar_height=bar)
+    pixmap = app_logo_pixmap(icon_sz)
+    label.setContentsMargins(0, 0, 0, 0)
+    if pixmap is None or pixmap.isNull():
+        label.clear()
+        return False
+    apply_square_icon(label, pixmap, icon_sz)
+    return True
+
+
 def refresh_app_logos(main_window) -> QIcon:
     """Refresh the Qt icon and the inline logos on already open windows."""
     app = QApplication.instance()
@@ -41,9 +86,13 @@ def refresh_app_logos(main_window) -> QIcon:
         app.setWindowIcon(icon)
         for label in app.allWidgets():
             if isinstance(label, QLabel) and label.objectName() == "SteempegBrandLogo":
-                pixmap = app_logo_pixmap(label.width())
-                if pixmap is not None:
-                    label.setPixmap(pixmap)
+                bar_h = label.property("steempeg_title_bar_logo_bar_h")
+                if isinstance(bar_h, int) and bar_h > 0:
+                    configure_title_bar_brand_logo(label, bar_height=bar_h)
+                else:
+                    pixmap = app_logo_pixmap(label.width())
+                    if pixmap is not None:
+                        label.setPixmap(pixmap)
     return icon
 
 

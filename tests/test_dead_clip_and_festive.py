@@ -444,6 +444,30 @@ class TestSalvageFiveSecondInvestigation(unittest.TestCase):
             self.assertTrue(entry["cured"])
             self.assertTrue(entry["auto_play"])
 
+    def test_title_bar_logo_lifts_only_during_festive_season(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QLabel
+
+        from steempeg.ui.icon_utils import configure_title_bar_brand_logo
+
+        lbl = QLabel()
+        with patch("steempeg.ui.pro_appearance.is_festive_season", return_value=True):
+            ok = configure_title_bar_brand_logo(lbl, bar_height=30)
+            self.assertTrue(ok)
+            self.assertEqual(lbl.width(), 20)
+            self.assertGreater(lbl.contentsMargins().bottom(), 0)
+            self.assertLessEqual(lbl.height(), 30)
+
+        with patch("steempeg.ui.pro_appearance.is_festive_season", return_value=False):
+            ok = configure_title_bar_brand_logo(lbl, bar_height=30)
+            self.assertTrue(ok)
+            self.assertEqual(lbl.width(), 16)
+            self.assertEqual(lbl.height(), 16)
+            m = lbl.contentsMargins()
+            self.assertEqual((m.left(), m.top(), m.right(), m.bottom()), (0, 0, 0, 0))
+        lbl.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

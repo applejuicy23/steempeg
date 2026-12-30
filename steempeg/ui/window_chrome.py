@@ -51,6 +51,7 @@ from steempeg.ui.icon_utils import (
     app_logo_pixmap,
     apply_square_icon,
     chrome_icon_slot_size,
+    configure_title_bar_brand_logo,
 )
 from steempeg.services.release_catalog import COLOR_VERSION_NEW
 from steempeg.ui import design_tokens as tok
@@ -848,15 +849,14 @@ class SteempegTitleBar(QWidget):
         root.setSpacing(0)
 
         # Square slot only — a 16×bar_h label stretches/clips the logo on short HD bars.
-        icon_sz = chrome_icon_slot_size(16, bar_height=bar_h)
-        pixmap = app_logo_pixmap(icon_sz)
-        if pixmap is not None and not pixmap.isNull():
-            icon_lbl = QLabel()
-            icon_lbl.setObjectName("SteempegBrandLogo")
-            apply_square_icon(icon_lbl, pixmap, icon_sz)
+        icon_lbl = QLabel()
+        icon_lbl.setObjectName("SteempegBrandLogo")
+        if configure_title_bar_brand_logo(icon_lbl, bar_height=bar_h):
             icon_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             root.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
             root.addSpacing(7)
+        else:
+            icon_lbl.deleteLater()
 
         title_lbl = QLabel(title)
         title_lbl.setObjectName("TitleBarTitle")
