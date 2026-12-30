@@ -324,8 +324,10 @@ class SteempegTray(QObject):
     def _refresh_menu(self) -> None:
         """Updates the theme, the last-clip availability, the pause tick and the queue status."""
         from steempeg.ui import ui_theme as ut
+        from steempeg.ui.icon_utils import app_window_icon
 
         self._menu.setStyleSheet(ut.menu_stylesheet())
+        self._act_open.setIcon(app_window_icon())
         self._act_last_clip.setEnabled(bool(self._app.find_last_clip_for_express()))
         self._act_pause_watch.blockSignals(True)
         self._act_pause_watch.setChecked(self._app.is_new_clip_watch_paused())

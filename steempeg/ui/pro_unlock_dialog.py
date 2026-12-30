@@ -136,13 +136,15 @@ def ask_steempeg_pro_unlock(parent=None, *, show_kofi: bool = True) -> ProUnlock
     logo = QLabel()
     logo.setFixedSize(110, 110)
     logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    # Circular crop — logo.png is a disc on an opaque square (black corners).
+    # Circular crop — logo.png is a disc on an opaque square (black corners),
+    # but keep festive artwork uncropped so the Santa hat stays visible.
     from steempeg.ui.icon_shape import ICON_SHAPE_CIRCLE, shaped_game_icon_pixmap
+    from steempeg.ui.pro_appearance import is_festive_season
 
     pix = app_logo_pixmap(110, dpr=1.0)
     if pix is None or pix.isNull():
         pix = QPixmap(get_resource_path("logo.png"))
-    if pix is not None and not pix.isNull():
+    if pix is not None and not pix.isNull() and not is_festive_season():
         pix = shaped_game_icon_pixmap(pix, 110, ICON_SHAPE_CIRCLE)
     apply_square_icon(logo, pix, 110)
     logo_row.addWidget(logo)

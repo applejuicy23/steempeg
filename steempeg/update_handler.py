@@ -13,6 +13,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from steempeg.infra.paths import get_resource_path
+from steempeg.ui.pro_appearance import themed_asset_path
 from steempeg.services.update_install import (
     ensure_portable_executables,
     find_app_executable,
@@ -73,7 +74,7 @@ def run_update_handler(job_path: str) -> int:
     os.chdir(job.exe_dir)
 
     app = QApplication(sys.argv)
-    icon_path = get_resource_path("logo.ico")
+    icon_path = themed_asset_path("logo.ico")
     if os.path.isfile(icon_path):
         app.setWindowIcon(QIcon(icon_path))
 

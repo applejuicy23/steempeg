@@ -130,10 +130,14 @@ class ShellThemeHeaderMixin:
         if logo_changed:
             from steempeg.ui.icon_utils import refresh_app_logos
 
-            tray_icon = getattr(getattr(self, "_tray", None), "_icon", None)
+            tray = getattr(self, "_tray", None)
+            tray_icon = getattr(tray, "_icon", None)
             icon = refresh_app_logos(self.ui)
             if tray_icon is not None:
                 tray_icon.setIcon(icon)
+            act_open = getattr(tray, "_act_open", None)
+            if act_open is not None:
+                act_open.setIcon(icon)
         if accents_changed:
             self._refresh_playback_artwork()
             queue = getattr(self, "render_queue_panel", None)

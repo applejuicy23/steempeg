@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 from steempeg.infra import logging as log_util
 from steempeg.infra import paths
 from steempeg.infra.paths import get_resource_path
-from steempeg.ui.pro_appearance import themed_asset_path
+from steempeg.ui.pro_appearance import seasonal_about_egg_asset, themed_asset_path
 from steempeg.version import APP_VERSION_STR
 from steempeg.ui.message_dialog import steempeg_information, steempeg_question, steempeg_warning
 
@@ -189,7 +189,7 @@ def warmup_about_assets() -> None:
 
         plat = client_platform()
         _crisp_icon(themed_asset_path("logo.png"), 110, dpr=1.0)
-        _crisp_icon(get_resource_path("phibechipeegg.png"), 110, dpr=1.0)
+        _crisp_icon(get_resource_path(seasonal_about_egg_asset()), 110, dpr=1.0)
         _round_pixmap(get_resource_path("applejuicy23.png"), 48)
         _round_pixmap(
             get_resource_path("ffmpeg.png"),
@@ -1061,7 +1061,7 @@ class LifecycleMixin:
         logo_row = QHBoxLayout()
         logo_row.addStretch(1)
         logo_normal = _crisp_icon(themed_asset_path("logo.png"), 110, dpr=1.0)
-        logo_egg = _crisp_icon(get_resource_path("phibechipeegg.png"), 110, dpr=1.0)
+        logo_egg = _crisp_icon(get_resource_path(seasonal_about_egg_asset()), 110, dpr=1.0)
         logo_label = _AboutEggLogo(logo_normal, logo_egg)
         logo_row.addWidget(logo_label)
         logo_row.addStretch(1)
