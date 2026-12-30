@@ -7,11 +7,17 @@ from copy import deepcopy
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QApplication
 from steempeg.ui import design_tokens as tok
+from steempeg.ui.app_events import install_app_filter, remove_app_filter
 from steempeg.ui.clip_card_style import get_clip_card_style
 from steempeg.ui.player_header_size import get_player_header_size
 from steempeg.ui.player_boost import get_speed_boost_ceiling, get_volume_boost_ceiling
 from steempeg.ui.timeline_strip_size import get_timeline_strip_size
 from steempeg.ui import settings_layouts
+from steempeg.ui.settings_prefs import KEY_INTERFACE_SCALE
+
+# Keys that refresh_before_opening() always re-syncs from live settings/controller state,
+# so a QT Live scale save must not discard an already prepared SettingsDialog.
+_LIVE_REFRESHED_KEYS = frozenset((KEY_INTERFACE_SCALE,))
 
 
 def _load_settings(app) -> dict:
@@ -48,8 +54,21 @@ class _SettingsSnapshot(dict):
         if not self._original:
             return not current
         missing = object()
-        return all(self._original.get(key, missing) == current.get(key, missing)
-                   for key in self.read_keys)
+        return all(
+            self._original.get(key, missing) == current.get(key, missing)
+            for key in self.read_keys
+            if key not in _LIVE_REFRESHED_KEYS
+        )
+
+    def sync_live_keys(self, current: dict) -> None:
+        """Mirror externally updated live-refreshed keys into the snapshot baseline."""
+        if not isinstance(current, dict):
+            return
+        for key in _LIVE_REFRESHED_KEYS:
+            if key in current:
+                self._original[key] = deepcopy(current[key])
+            elif key in self._original:
+                del self._original[key]
 
     def record_save(self, previous: dict, updates: dict) -> None:
         """Keep a form current for its own writes, but invalidate external edits."""
@@ -88,7 +107,7 @@ class _SettingsWarmup(QObject):
         self.timer.timeout.connect(self._step)
 
     def schedule(self, delay_ms: int = 750) -> None:
-        QApplication.instance().installEventFilter(self)
+        install_app_filter(QApplication.instance(), self, *self._INPUT_EVENTS)
         self.timer.start(max(0, int(delay_ms)))
 
     def eventFilter(self, watched, event):  # noqa: N802
@@ -98,7 +117,7 @@ class _SettingsWarmup(QObject):
 
     def _stop(self) -> None:
         self.timer.stop()
-        QApplication.instance().removeEventFilter(self)
+        remove_app_filter(QApplication.instance(), self)
 
     def _context(self) -> tuple:
         from steempeg.ui import ui_theme
@@ -186,6 +205,7 @@ class _SettingsWarmup(QObject):
                     dialog = self.dialog
                     refresh_at = time.perf_counter()
                     dialog.refresh_before_opening(current)
+                    self.snapshot.sync_live_keys(current)
                     refresh_ms = (time.perf_counter() - refresh_at) * 1000
                     dialog._last_finish_prep_ms = finish_prep_ms
                     dialog._last_refresh_ms = refresh_ms

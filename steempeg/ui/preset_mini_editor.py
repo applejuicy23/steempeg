@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from steempeg.core import capabilities
+from steempeg.ui.app_events import install_app_filter, remove_app_filter
 from steempeg.render import pro_encoding as pro
 from steempeg.render.encode_speed import ENCODE_SPEED_OPTIONS, normalize_encode_speed
 from steempeg.render.export_presets import (
@@ -123,7 +124,14 @@ class _PresetCombo(QComboBox):
         choices.raise_()
         choices.setFocus()
         choices.scrollTo(choices.currentIndex())
-        QApplication.instance().installEventFilter(self)
+        install_app_filter(
+            QApplication.instance(),
+            self,
+            QEvent.Type.KeyPress,
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.WindowDeactivate,
+            QEvent.Type.Hide,
+        )
 
     def _choose(self, index):
         if self._choices is None or not index.isValid():
@@ -140,7 +148,7 @@ class _PresetCombo(QComboBox):
         choices = self._choices
         if choices is not None:
             self._choices = None
-            QApplication.instance().removeEventFilter(self)
+            remove_app_filter(QApplication.instance(), self)
             choices.hide()
             choices.deleteLater()
             self.setFocus()

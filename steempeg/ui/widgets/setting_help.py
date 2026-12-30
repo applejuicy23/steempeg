@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from steempeg.ui import design_tokens as tok
 from steempeg.ui import ui_theme as ut
+from steempeg.ui.app_events import install_app_filter, remove_app_filter
 from steempeg.ui.widgets.clip_card_style_guide import (
     ClipCardStyleDiagram as _ClipCardStyleDiagram,
     clip_card_style_copy,
@@ -446,13 +447,13 @@ class _SettingHelpSplash(QWidget):
         self._apply_mask()
         app = QGuiApplication.instance()
         if app is not None:
-            app.installEventFilter(self)
+            install_app_filter(app, self, QEvent.Type.Wheel, QEvent.Type.MouseButtonPress)
         super().showEvent(event)
 
     def hideEvent(self, event) -> None:  # noqa: N802 — Qt override
         app = QGuiApplication.instance()
         if app is not None:
-            app.removeEventFilter(self)
+            remove_app_filter(app, self)
         super().hideEvent(event)
 
     def enterEvent(self, event) -> None:  # noqa: N802 — Qt override

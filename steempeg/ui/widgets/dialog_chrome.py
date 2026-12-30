@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sys
 
-from PySide6.QtCore import Qt, QPoint, QRect, QRectF, QSize, Signal
+from PySide6.QtCore import QEvent, Qt, QPoint, QRect, QRectF, QSize, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,11 +21,13 @@ from PySide6.QtWidgets import (
 )
 
 from steempeg.ui import design_tokens as tok
+from steempeg.ui.app_events import dispatch_app_event, suspend_app_events
 from steempeg.ui.icon_utils import (
     app_logo_pixmap,
     app_window_icon,
     apply_square_icon,
     chrome_icon_slot_size,
+    configure_title_bar_brand_logo,
     square_fit_pixmap,
 )
 from steempeg.ui.widgets.combo_chrome import COMBO_POPUP_ITEM_RULES, apply_dark_combo_popup
@@ -145,17 +147,23 @@ class _DialogTitleBar(QWidget):
             source = QPixmap(icon_path)
             if not source.isNull():
                 pixmap = square_fit_pixmap(source, icon_sz)
+            if pixmap is not None and not pixmap.isNull():
+                icon_lbl = QLabel()
+                if self._linux_drag is not None:
+                    icon_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                apply_square_icon(icon_lbl, pixmap, icon_sz)
+                root.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+                root.addSpacing(7)
         else:
-            pixmap = app_logo_pixmap(icon_sz)
-        if pixmap is not None and not pixmap.isNull():
             icon_lbl = QLabel()
             if self._linux_drag is not None:
                 icon_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            if not icon_path:
-                icon_lbl.setObjectName("SteempegBrandLogo")
-            apply_square_icon(icon_lbl, pixmap, icon_sz)
-            root.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
-            root.addSpacing(7)
+            icon_lbl.setObjectName("SteempegBrandLogo")
+            if configure_title_bar_brand_logo(icon_lbl, bar_height=bar_h):
+                root.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+                root.addSpacing(7)
+            else:
+                icon_lbl.deleteLater()
 
         title_lbl = QLabel(title)
         if self._linux_drag is not None:
@@ -453,7 +461,20 @@ class SteempegDialog(QDialog):
     def setVisible(self, visible: bool) -> None:
         if self._map_suppressed and visible:
             return
-        super().setVisible(visible)
+        want = bool(visible)
+        modal_transition = (
+            bool(self.isModal())
+            and want != bool(self.isVisible())
+            and not self._map_suppressed
+        )
+        if not modal_transition:
+            super().setVisible(visible)
+            return
+        app = QApplication.instance()
+        with suspend_app_events(app):
+            super().setVisible(visible)
+        if want and self.isVisible():
+            dispatch_app_event(app, self, QEvent(QEvent.Type.Show))
 
     def _park_as_embedded_widget(self, garage: QWidget | None = None) -> None:
         """First-time park: embed as Qt.Widget in the garage (no top-level HWND).

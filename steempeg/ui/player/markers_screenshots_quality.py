@@ -625,7 +625,20 @@ class PlayerMarkersQualityMixin:
         if filt is None:
             filt = _ScreenshotToastClickAwayFilter(self)
             self._screenshot_toast_clickaway = filt
-        app.installEventFilter(filt)
+        from steempeg.ui.app_events import install_app_filter
+
+        install_app_filter(
+            app,
+            filt,
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.ApplicationDeactivate,
+            QEvent.Type.WindowDeactivate,
+            QEvent.Type.Hide,
+            QEvent.Type.Close,
+            QEvent.Type.WindowStateChange,
+            QEvent.Type.Move,
+            QEvent.Type.Resize,
+        )
         ui = getattr(self, "ui", None)
         if ui is not None:
             ui.installEventFilter(filt)
@@ -638,7 +651,9 @@ class PlayerMarkersQualityMixin:
         app = QApplication.instance()
         if filt is not None:
             if app is not None:
-                app.removeEventFilter(filt)
+                from steempeg.ui.app_events import remove_app_filter
+
+                remove_app_filter(app, filt)
             ui = getattr(self, "ui", None)
             if ui is not None:
                 try:

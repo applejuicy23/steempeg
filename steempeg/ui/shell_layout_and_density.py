@@ -388,6 +388,8 @@ class ShellLayoutDensityMixin:
             timer.stop()
         self._flush_ui_density_after_resize()
         self._settle_portable_like_dash()
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps(scale=scale)
         self._schedule_live_interface_scale_save(scale)
 
     def _schedule_live_interface_scale_save(self, scale) -> None:
@@ -434,6 +436,10 @@ class ShellLayoutDensityMixin:
         if current != percent and hasattr(self, "save_user_settings"):
             if self.save_user_settings(KEY_INTERFACE_SCALE, percent):
                 logging.info("Saved Qt Live interface scale: %d%%", percent)
+                warmup = getattr(self, "_settings_warmup", None)
+                snap = getattr(warmup, "snapshot", None)
+                if snap is not None and hasattr(snap, "sync_live_keys"):
+                    snap.sync_live_keys({KEY_INTERFACE_SCALE: percent})
 
     def _apply_responsive_layout_mins(self, *, apply_density: bool = True):
         """Lerp panel mins + chrome density with window width + physical PPI."""

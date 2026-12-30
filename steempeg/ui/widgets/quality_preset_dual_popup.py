@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from steempeg.ui import design_tokens as tok
+from steempeg.ui.app_events import install_app_filter
 from steempeg.ui.ui_density import COMFORT
 from steempeg.ui.widgets.combo_chrome import _SECTION_FG, _combo_colors
 
@@ -90,7 +91,14 @@ class QualityPresetDualPopup(QFrame):
         # Keep this registration stable while handling a press. Removing an
         # application filter from the nested Hide event can let the original
         # press continue to the combo and reopen the popup on Windows.
-        QApplication.instance().installEventFilter(self)
+        # Route through _AppEvents so WindowBlocked/WindowUnblocked broadcasts
+        # across thousands of ClipCards never cross into Python.
+        install_app_filter(
+            QApplication.instance(),
+            self,
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonDblClick,
+        )
         QApplication.instance().applicationStateChanged.connect(self._application_state_changed)
         self.setObjectName("QualityPresetDualPopup")
         c = _combo_colors()

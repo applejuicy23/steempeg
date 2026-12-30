@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from steempeg.core.library_tags import MAX_NOTE_LENGTH
 from steempeg.ui import design_tokens as tok
 from steempeg.ui import ui_theme as ut
+from steempeg.ui.app_events import install_app_filter, remove_app_filter
 from steempeg.ui.ui_density import COMFORT, UiDensity
 
 _BADGE_CACHE: dict[tuple[int, float, str], QPixmap] = {}
@@ -224,10 +225,18 @@ class NoteHoverCard(QFrame):
         if app is None:
             return
         if want and not self._filter_installed:
-            app.installEventFilter(self)
+            install_app_filter(
+                app,
+                self,
+                QEvent.Type.Wheel,
+                QEvent.Type.MouseButtonPress,
+                QEvent.Type.KeyPress,
+                QEvent.Type.WindowDeactivate,
+                QEvent.Type.ApplicationDeactivate,
+            )
             self._filter_installed = True
         elif not want and self._filter_installed:
-            app.removeEventFilter(self)
+            remove_app_filter(app, self)
             self._filter_installed = False
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
