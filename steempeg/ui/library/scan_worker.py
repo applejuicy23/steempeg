@@ -28,6 +28,7 @@ class LibraryScanWorker(QThread):
         fast: bool,
         from_cache: bool = False,
         known_paths: Set[str] | None = None,
+        force_health: bool | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -38,6 +39,7 @@ class LibraryScanWorker(QThread):
         self._fast = fast
         self._from_cache = from_cache
         self._known_paths = set(known_paths) if known_paths is not None else None
+        self._force_health = force_health
         self._stats: ScanFinishedStats | None = None
 
     @property
@@ -72,6 +74,7 @@ class LibraryScanWorker(QThread):
                 should_cancel=self.isInterruptionRequested,
                 from_cache=self._from_cache,
                 known_paths=self._known_paths,
+                force_health=self._force_health,
             )
             self.finished_scan.emit(self._stats)
         except Exception as exc:

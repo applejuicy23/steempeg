@@ -4,8 +4,8 @@ from __future__ import annotations
 import logging
 import os
 import re
-import time
-from functools import wraps
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Set, Tuple
@@ -260,9 +260,24 @@ def discover_clip_paths(library_roots: List[str]) -> Tuple[List[str], int]:
             for path in found:
                 trace.note_collected(path)
 
+    clip_candidates = [
+        p for p in folders_to_check if os.path.basename(p).lower().startswith("clip_")
+    ]
+    temp_set: Set[str] = set()
+    if len(clip_candidates) >= 32:
+        workers = min(8, max(2, os.cpu_count() or 4))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            for path, is_temp in zip(clip_candidates, ex.map(is_temporary_steam_clip, clip_candidates)):
+                if is_temp:
+                    temp_set.add(path)
+    else:
+        for path in clip_candidates:
+            if is_temporary_steam_clip(path):
+                temp_set.add(path)
+
     permanent_folders: Set[str] = set()
     for path in folders_to_check:
-        if os.path.basename(path).lower().startswith("clip_") and is_temporary_steam_clip(path):
+        if path in temp_set:
             if trace is not None:
                 trace.note_filter_skip(path, "steam_temporary_clip")
             continue
@@ -402,6 +417,7 @@ def _resolve_clip_health(
     *,
     fast: bool,
     force: bool = False,
+    cache_lock: threading.Lock | None = None,
 ) -> health.ClipHealthReport:
     norm = os.path.normpath(full_path)
     try:
@@ -410,25 +426,38 @@ def _resolve_clip_health(
         mtime = 0.0
 
     if not force:
-        entry = health_cache.get(norm)
+        if cache_lock is not None:
+            with cache_lock:
+                entry = health_cache.get(norm)
+        else:
+            entry = health_cache.get(norm)
         if entry and entry.get("mtime") == mtime:
-            logging.info("Scan trace: health source=cache path=%s", full_path)
             try:
                 level = health.ClipHealth(entry["level"])
             except ValueError:
                 level = health.ClipHealth.DEAD
             return health.ClipHealthReport(level, list(entry.get("issues") or []))
 
-    logging.info("Scan trace: health source=%s path=%s", "filesystem" if fast else "ffprobe", full_path)
     report = health.assess_clip_health(full_path, probe=not fast)
-    if report.probe_failed:
-        health_cache.pop(norm, None)
-        return report
-    health_cache[norm] = {
-        "mtime": mtime,
-        "level": report.level.value,
-        "issues": report.issues,
-    }
+    if cache_lock is not None:
+        with cache_lock:
+            if report.probe_failed:
+                health_cache.pop(norm, None)
+            else:
+                health_cache[norm] = {
+                    "mtime": mtime,
+                    "level": report.level.value,
+                    "issues": report.issues,
+                }
+    else:
+        if report.probe_failed:
+            health_cache.pop(norm, None)
+            return report
+        health_cache[norm] = {
+            "mtime": mtime,
+            "level": report.level.value,
+            "issues": report.issues,
+        }
     return report
 
 
@@ -436,14 +465,37 @@ def _find_mpd(full_path: str) -> Tuple[bool, bool, Optional[str]]:
     has_mpd = False
     has_chunks = False
     mpd_path = None
-    for root, _dirs, files in os.walk(full_path):
-        for f in files:
-            if f.endswith(".mpd"):
-                has_mpd = True
-                mpd_path = os.path.join(root, f)
-                break
-        if any("chunk-stream" in f for f in files):
-            has_chunks = True
+    if not full_path or not os.path.isdir(full_path):
+        return False, False, None
+    stack = [full_path]
+    while stack:
+        folder = stack.pop()
+        folder_mpd = None
+        subdirs: List[str] = []
+        try:
+            with os.scandir(folder) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.endswith(".mpd"):
+                        if folder_mpd is None:
+                            folder_mpd = entry.path
+                            has_mpd = True
+                    elif "chunk-stream" in name:
+                        has_chunks = True
+                    else:
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                subdirs.append(entry.path)
+                        except OSError:
+                            continue
+        except OSError:
+            continue
+        if folder_mpd is not None:
+            mpd_path = folder_mpd
+            # Stop descending into chunk trees once a manifest is found.
+            continue
+        for sub in reversed(sorted(subdirs)):
+            stack.append(sub)
     return has_mpd, has_chunks, mpd_path
 
 
@@ -476,18 +528,32 @@ def _resolve_game_name(
     game_names_cache: Dict[str, str],
     *,
     allow_network: bool = True,
+    cache_lock: threading.Lock | None = None,
 ) -> str:
-    if app_id in game_names_cache:
-        return game_names_cache[app_id]
+    if cache_lock is not None:
+        with cache_lock:
+            cached = game_names_cache.get(app_id)
+    else:
+        cached = game_names_cache.get(app_id)
+    if cached is not None:
+        return cached
     local = games.find_local_steam_game_name(app_id)
     if local:
-        game_names_cache[app_id] = local
+        if cache_lock is not None:
+            with cache_lock:
+                game_names_cache[app_id] = local
+        else:
+            game_names_cache[app_id] = local
         return local
     if not allow_network:
         return f"Unknown Game ({app_id})"
     name = games.fetch_game_name(app_id)
     if name:
-        game_names_cache[app_id] = name
+        if cache_lock is not None:
+            with cache_lock:
+                game_names_cache[app_id] = name
+        else:
+            game_names_cache[app_id] = name
         return name
     return f"Unknown Game ({app_id})"
 
@@ -498,47 +564,60 @@ def _resolve_icon_path(
     icons_cache: Dict[str, str] | None = None,
     *,
     allow_download: bool = True,
+    cache_lock: threading.Lock | None = None,
 ) -> str:
-    if icons_cache is not None and app_id in icons_cache:
-        return icons_cache[app_id]
+    if icons_cache is not None:
+        if cache_lock is not None:
+            with cache_lock:
+                if app_id in icons_cache:
+                    return icons_cache[app_id]
+        elif app_id in icons_cache:
+            return icons_cache[app_id]
 
     icon_path = games.game_icon_cache_path(cache_dir, app_id, fallback=not allow_download)
     if os.path.isfile(icon_path) and os.path.getsize(icon_path) > 100:
         if icons_cache is not None:
-            icons_cache[app_id] = icon_path
+            if cache_lock is not None:
+                with cache_lock:
+                    icons_cache[app_id] = icon_path
+            else:
+                icons_cache[app_id] = icon_path
         return icon_path
     if allow_download:
         games.download_icon(app_id, cache_dir)
         icon_path = games.game_icon_cache_path(cache_dir, app_id)
         if os.path.isfile(icon_path):
             if icons_cache is not None:
-                icons_cache[app_id] = icon_path
+                if cache_lock is not None:
+                    with cache_lock:
+                        icons_cache[app_id] = icon_path
+                else:
+                    icons_cache[app_id] = icon_path
             return icon_path
     if icons_cache is not None:
-        icons_cache[app_id] = ""
+        if cache_lock is not None:
+            with cache_lock:
+                icons_cache[app_id] = ""
+        else:
+            icons_cache[app_id] = ""
     return ""
 
 
-# Temporary per-clip diagnostics for the Full / Quick scan investigation.
-def _scan_timed(stage, path, operation, *args, **kwargs):
-    started = time.perf_counter()
-    logging.info("Scan trace: begin stage=%s path=%s", stage, path)
-    try:
-        return operation(*args, **kwargs)
-    finally:
-        elapsed = (time.perf_counter() - started) * 1000
-        logging.info("Scan trace: end stage=%s elapsed_ms=%.1f path=%s", stage, elapsed, path)
+def _get_app_id_lock(
+    app_id: str,
+    cache_lock: threading.Lock | None,
+    app_id_locks: Dict[str, threading.Lock] | None,
+) -> threading.Lock | None:
+    if cache_lock is None or app_id_locks is None:
+        return None
+    with cache_lock:
+        lock = app_id_locks.get(app_id)
+        if lock is None:
+            lock = threading.Lock()
+            app_id_locks[app_id] = lock
+        return lock
 
 
-def _trace_clip_scan(operation):
-    @wraps(operation)
-    def traced(full_path, *args, **kwargs):
-        mode = "Quick" if kwargs.get("fast") else "Full"
-        return _scan_timed(f"clip total ({mode})", full_path, operation, full_path, *args, **kwargs)
-    return traced
-
-
-@_trace_clip_scan
 def scan_single_clip(
     full_path: str,
     *,
@@ -548,28 +627,33 @@ def scan_single_clip(
     icons_cache: Dict[str, str] | None = None,
     fast: bool,
     allow_network: bool = True,
+    force_health: bool | None = None,
+    _cache_lock: threading.Lock | None = None,
+    _app_id_locks: Dict[str, threading.Lock] | None = None,
 ) -> Optional[ScannedClip]:
-    has_mpd, has_chunks, mpd_path = _scan_timed("manifest discovery", full_path, _find_mpd, full_path)
+    has_mpd, has_chunks, mpd_path = _find_mpd(full_path)
 
     if has_chunks and not has_mpd:
-        if allow_network and _scan_timed("orphan recovery", full_path, repair.recover_orphaned_clip, full_path):
-            has_mpd, has_chunks, mpd_path = _scan_timed("manifest discovery", full_path, _find_mpd, full_path)
+        if allow_network and repair.recover_orphaned_clip(full_path):
+            has_mpd, has_chunks, mpd_path = _find_mpd(full_path)
 
     folder_name = os.path.basename(full_path)
     is_steam_name = folder_name.lower().startswith(("clip_", "bg_", "fg_"))
-    has_video = _scan_timed("video chunk discovery", full_path, folder_has_video_chunks, full_path)
 
     # Empty non-Steam folders stay out. Steam clip_/bg_/fg_ trees with no
     # playable media still enter as Dead (Dead filter used to show 0).
-    if not has_mpd and not has_chunks and not has_video and not is_steam_name:
+    if not has_mpd and not has_chunks and not is_steam_name and not folder_has_video_chunks(full_path):
         return None
 
-    health_report = _scan_timed(
-        "health check", full_path, _resolve_clip_health, full_path, health_cache,
-        fast=fast, force=not fast,
+    eff_force = (not fast) if force_health is None else bool(force_health)
+    health_report = _resolve_clip_health(
+        full_path,
+        health_cache,
+        fast=fast,
+        force=eff_force,
+        cache_lock=_cache_lock,
     )
-    duration_str = _scan_timed(
-        "manifest duration", full_path, _parse_duration_from_mpd,
+    duration_str = _parse_duration_from_mpd(
         mpd_path, dead=health_report.level == health.ClipHealth.DEAD
     )
 
@@ -587,22 +671,37 @@ def scan_single_clip(
         else:
             rec_type = "Unknown"
 
-        raw_name = _scan_timed(
-            "game name", full_path, _resolve_game_name,
-            app_id, game_names_cache, allow_network=allow_network
-        )
+        app_lock = _get_app_id_lock(app_id, _cache_lock, _app_id_locks)
+        if app_lock is not None:
+            with app_lock:
+                raw_name = _resolve_game_name(
+                    app_id,
+                    game_names_cache,
+                    allow_network=allow_network,
+                    cache_lock=_cache_lock,
+                )
+                icon_disk_path = _resolve_icon_path(
+                    app_id,
+                    cache_dir,
+                    icons_cache,
+                    allow_download=allow_network,
+                    cache_lock=_cache_lock,
+                )
+        else:
+            raw_name = _resolve_game_name(
+                app_id, game_names_cache, allow_network=allow_network
+            )
+            icon_disk_path = _resolve_icon_path(
+                app_id,
+                cache_dir,
+                icons_cache,
+                allow_download=allow_network,
+            )
         game_name = f"   {raw_name}"
-        icon_disk_path = _scan_timed(
-            "game icon", full_path, _resolve_icon_path,
-            app_id,
-            cache_dir,
-            icons_cache,
-            allow_download=allow_network,
-        )
         use_unknown_icon = False
 
         try:
-            dt_utc = _scan_timed("recording date", full_path, clip_folder_recorded_at, full_path)
+            dt_utc = clip_folder_recorded_at(full_path)
             if dt_utc is None:
                 raise ValueError("no folder stamp")
             formatted_date = format_clip_date(dt_utc)
@@ -653,6 +752,7 @@ def run_library_scan(
     should_cancel: Callable[[], bool],
     from_cache: bool = False,
     known_paths: Set[str] | None = None,
+    force_health: bool | None = None,
 ) -> ScanFinishedStats:
     """Scan all library roots; invoke callbacks for progress (no Qt).
 
@@ -725,35 +825,77 @@ def run_library_scan(
     icons_cache: Dict[str, str] = {}
     allow_network = not from_cache
 
-    for index, full_path in enumerate(candidates, start=1):
-        if should_cancel():
-            break
-        try:
-            row = scan_single_clip(
-                full_path,
-                cache_dir=cache_dir,
-                health_cache=health_cache,
-                game_names_cache=game_names_cache,
-                icons_cache=icons_cache,
-                fast=fast,
-                allow_network=allow_network,
-            )
-        except Exception as exc:
-            logging.warning("Scan skipped %s: %s", full_path, exc)
-            continue
+    def _emit_row(row: ScannedClip | None) -> None:
+        nonlocal clip_count
         if row is None:
-            continue
-
+            return
         if row.health_level == health.ClipHealth.HEALTHY.value:
             health_counts["healthy"] += 1
         elif row.health_level == health.ClipHealth.DEAD.value:
             health_counts["dead"] += 1
         else:
             health_counts["issues"] += 1
-
         clip_count += 1
         # Use clip_count (successful rows), not loop index — some candidates are skipped.
         on_clip(row, clip_count, total)
+
+    if len(candidates) >= 4:
+        cache_lock = threading.Lock()
+        app_id_locks: Dict[str, threading.Lock] = {}
+        workers = min(8, max(2, os.cpu_count() or 4))
+
+        def _scan_one(path: str) -> Optional[ScannedClip]:
+            if should_cancel():
+                return None
+            return scan_single_clip(
+                path,
+                cache_dir=cache_dir,
+                health_cache=health_cache,
+                game_names_cache=game_names_cache,
+                icons_cache=icons_cache,
+                fast=fast,
+                allow_network=allow_network,
+                force_health=force_health,
+                _cache_lock=cache_lock,
+                _app_id_locks=app_id_locks,
+            )
+
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futures = []
+            for full_path in candidates:
+                if should_cancel():
+                    break
+                futures.append((full_path, ex.submit(_scan_one, full_path)))
+            for full_path, future in futures:
+                if should_cancel():
+                    for _p, pending in futures:
+                        pending.cancel()
+                    break
+                try:
+                    row = future.result()
+                except Exception as exc:
+                    logging.warning("Scan skipped %s: %s", full_path, exc)
+                    continue
+                _emit_row(row)
+    else:
+        for full_path in candidates:
+            if should_cancel():
+                break
+            try:
+                row = scan_single_clip(
+                    full_path,
+                    cache_dir=cache_dir,
+                    health_cache=health_cache,
+                    game_names_cache=game_names_cache,
+                    icons_cache=icons_cache,
+                    fast=fast,
+                    allow_network=allow_network,
+                    force_health=force_health,
+                )
+            except Exception as exc:
+                logging.warning("Scan skipped %s: %s", full_path, exc)
+                continue
+            _emit_row(row)
 
     return ScanFinishedStats(
         duplicate_count=duplicate_count,
