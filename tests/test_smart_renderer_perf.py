@@ -554,6 +554,206 @@ class SmartRendererPerfTest(unittest.TestCase):
         self.assertEqual(host.started_calls, [(new_mpd, 200.0)])
         self.assertIsNone(host._deferred_thumb_batch_after_render)
 
+    def test_detect_dead_opening_cut_sec(self) -> None:
+        import json
+        from steempeg.ui.render_thread import _detect_dead_opening_cut_sec
+
+        # Steam-style frozen opening: orphan keyframe at 0.067s, stall to 2.163s,
+        # live video + audio starting around 2.334s, clean keyframe at 2.447s.
+        frozen_packets = [
+            {"pts_time": "0.066664", "dts_time": "0.000000", "flags": "K__"},
+            {"pts_time": "2.163134", "dts_time": "0.033332", "flags": "K__"},
+            {"pts_time": "2.380489", "dts_time": "2.380489", "flags": "___"},
+            {"pts_time": "2.412416", "dts_time": "2.412416", "flags": "___"},
+            {"pts_time": "2.446938", "dts_time": "2.412416", "flags": "K__"},
+            {"pts_time": "2.462469", "dts_time": "2.462469", "flags": "___"},
+            {"pts_time": "3.077621", "dts_time": "3.045055", "flags": "K__"},
+        ]
+        cut = _detect_dead_opening_cut_sec(
+            "ffprobe",
+            "part.mp4",
+            0.066664,
+            2.334146,
+            run=lambda _argv: json.dumps({"packets": frozen_packets}),
+        )
+        self.assertIsNotNone(cut)
+        self.assertAlmostEqual(cut, 2.447938, places=5)
+
+        # Genuine continuous 60fps video with late audio -> None (keep silence padding).
+        continuous_packets = [
+            {"pts_time": f"{i / 60.0:.6f}", "dts_time": f"{i / 60.0:.6f}", "flags": "K__" if i % 60 == 0 else "___"}
+            for i in range(200)
+        ]
+        self.assertIsNone(
+            _detect_dead_opening_cut_sec(
+                "ffprobe",
+                "part.mp4",
+                0.0,
+                2.0,
+                run=lambda _argv: json.dumps({"packets": continuous_packets}),
+            )
+        )
+
+    def test_direct_copy_remux_cmd_modes(self) -> None:
+        from steempeg.ui.render_thread import _build_direct_copy_remux_cmd
+
+        # Early audio (audio starts 2.0s before video): lossless dual-input trim + -shortest.
+        early_info = {
+            "video": {"start_time": "2.000", "duration": "8.000"},
+            "audio": {"start_time": "0.000", "duration": "10.000"},
+        }
+        cmd, mode = _build_direct_copy_remux_cmd(
+            "ffmpeg", "in.mp4", "out.mp4", probe_info=early_info
+        )
+        self.assertEqual(mode, "trim_early_audio")
+        self.assertIn("-itsoffset -2.000000", cmd)
+        self.assertIn("-ss 2.000000", cmd)
+        self.assertIn("-c copy -shortest", cmd)
+        self.assertIn("-movflags +faststart", cmd)
+
+        # Late audio with frozen Steam opening: trim cleanly at live keyframe.
+        late_info = {
+            "video": {"start_time": "0.066664", "duration": "66.0"},
+            "audio": {"start_time": "2.334146", "duration": "63.7"},
+        }
+        cmd, mode = _build_direct_copy_remux_cmd(
+            "ffmpeg",
+            "in.mp4",
+            "out.mp4",
+            probe_info=late_info,
+            dead_opening_cut_sec=2.447938,
+        )
+        self.assertEqual(mode, "trim_dead_opening")
+        self.assertIn("-ss 2.447938", cmd)
+        self.assertIn("-c copy -shortest", cmd)
+        self.assertIn("-avoid_negative_ts make_zero -fflags +genpts", cmd)
+        self.assertIn("-movflags +faststart", cmd)
+
+        # Late audio (audio starts 2.0s after video): video stays copy, silence prepended via anullsrc+concat.
+        late_info = {
+            "video": {"start_time": "0.000", "duration": "8.000"},
+            "audio": {"start_time": "2.000", "duration": "6.000"},
+        }
+        cmd, mode = _build_direct_copy_remux_cmd(
+            "ffmpeg", "in.mkv", "out.mkv", probe_info=late_info, audio_format="Copy"
+        )
+        self.assertEqual(mode, "delay_late_audio")
+        self.assertIn("-c:v copy", cmd)
+        self.assertIn("anullsrc=channel_layout=stereo:sample_rate=48000", cmd)
+        self.assertIn("concat=n=2:v=0:a=1[aout]", cmd)
+        self.assertIn("-shortest", cmd)
+        self.assertNotIn("-movflags +faststart", cmd)
+
+        # Aligned starts / trailing audio only: plain -c copy -shortest.
+        tail_info = {
+            "video": {"start_time": "0.000", "duration": "5.000"},
+            "audio": {"start_time": "0.020", "duration": "8.000"},
+        }
+        cmd, mode = _build_direct_copy_remux_cmd(
+            "ffmpeg", "in.mp4", "out.mp4", probe_info=tail_info
+        )
+        self.assertEqual(mode, "copy_shortest")
+        self.assertIn("-c copy -shortest", cmd)
+
+        # Tightened trailing-audio threshold rejects >= 0.4s audio tail.
+        self.assertFalse(
+            _copy_timeline_ok(
+                {
+                    "video": {"start_time": "0.000", "duration": "10.000"},
+                    "audio": {"start_time": "0.000", "duration": "10.450"},
+                    "format": {"duration": "10.450"},
+                },
+                10.0,
+            )
+        )
+
+    def test_direct_copy_av_alignment_end_to_end(self) -> None:
+        import shlex
+        import shutil
+        import subprocess
+        from steempeg.render.multi_trim import probe_media_streams
+        from steempeg.ui.render_thread import _build_direct_copy_remux_cmd
+
+        ffmpeg = shutil.which("ffmpeg")
+        ffprobe = shutil.which("ffprobe")
+        if not ffmpeg or not ffprobe:
+            self.skipTest("ffmpeg/ffprobe not available")
+
+        def _run_cmd(cmd_str: str) -> None:
+            args = [part.strip('"') for part in shlex.split(cmd_str, posix=(os.name != "nt"))]
+            subprocess.run(args, check=True, timeout=15)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1) Early audio: video starts at 2.0s (dur 4s), audio starts at 0.0s (dur 6s).
+            early_src = root / "early.mkv"
+            early_out = root / "early_out.mp4"
+            subprocess.run(
+                [
+                    ffmpeg, "-nostdin", "-y", "-v", "error",
+                    "-itsoffset", "2.0", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=30:d=4",
+                    "-f", "lavfi", "-i", "sine=f=440:r=48000:d=6",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k", str(early_src),
+                ],
+                check=True,
+            )
+            info = probe_media_streams(ffprobe, str(early_src))
+            cmd, mode = _build_direct_copy_remux_cmd(
+                ffmpeg, str(early_src).replace("\\", "/"), str(early_out).replace("\\", "/"), probe_info=info
+            )
+            self.assertEqual(mode, "trim_early_audio")
+            _run_cmd(cmd)
+            out_info = probe_media_streams(ffprobe, str(early_out))
+            self.assertLessEqual(abs(float(out_info["video"]["start_time"]) - float(out_info["audio"]["start_time"])), 0.1)
+            self.assertLessEqual(abs(float(out_info["audio"]["duration"]) - float(out_info["video"]["duration"])), 0.25)
+
+            # 2) Late audio: video starts at 0.0s (dur 4s), audio starts at 2.0s (dur 2s).
+            late_src = root / "late.mkv"
+            late_out = root / "late_out.mp4"
+            subprocess.run(
+                [
+                    ffmpeg, "-nostdin", "-y", "-v", "error",
+                    "-f", "lavfi", "-i", "testsrc=size=160x120:rate=30:d=4",
+                    "-itsoffset", "2.0", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k", str(late_src),
+                ],
+                check=True,
+            )
+            info = probe_media_streams(ffprobe, str(late_src))
+            cmd, mode = _build_direct_copy_remux_cmd(
+                ffmpeg, str(late_src).replace("\\", "/"), str(late_out).replace("\\", "/"), probe_info=info
+            )
+            self.assertEqual(mode, "delay_late_audio")
+            _run_cmd(cmd)
+            out_info = probe_media_streams(ffprobe, str(late_out))
+            self.assertLessEqual(abs(float(out_info["video"]["start_time"]) - float(out_info["audio"]["start_time"])), 0.1)
+            self.assertLessEqual(abs(float(out_info["audio"]["duration"]) - float(out_info["video"]["duration"])), 0.25)
+
+            # 3) Trailing audio: video 3s, audio 6s -> -shortest trims audio to ~3s.
+            tail_src = root / "tail.mkv"
+            tail_out = root / "tail_out.mp4"
+            subprocess.run(
+                [
+                    ffmpeg, "-nostdin", "-y", "-v", "error",
+                    "-f", "lavfi", "-i", "testsrc=size=160x120:rate=30:d=3",
+                    "-f", "lavfi", "-i", "sine=f=440:r=48000:d=6",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k", str(tail_src),
+                ],
+                check=True,
+            )
+            info = probe_media_streams(ffprobe, str(tail_src))
+            cmd, mode = _build_direct_copy_remux_cmd(
+                ffmpeg, str(tail_src).replace("\\", "/"), str(tail_out).replace("\\", "/"), probe_info=info
+            )
+            self.assertEqual(mode, "copy_shortest")
+            _run_cmd(cmd)
+            out_info = probe_media_streams(ffprobe, str(tail_out))
+            self.assertLessEqual(abs(float(out_info["audio"]["duration"]) - float(out_info["video"]["duration"])), 0.25)
+
 
 if __name__ == "__main__":
     unittest.main()
