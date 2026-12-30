@@ -222,7 +222,11 @@ class TagsWidgetAndMenuTests(unittest.TestCase):
             self.assertTrue(card._tag_dots.isHidden())
             card.set_tags([("Funny", "#e6c84c")])
             self.assertFalse(card._tag_dots.isHidden())
-            self.assertEqual(card.toolTip(), "")
+            if size == "small":
+                self.assertIn("WuWa", card.toolTip())
+                self.assertIn("Tags: Funny", card.toolTip())
+            else:
+                self.assertEqual(card.toolTip(), "")
             self.assertEqual([t[0] for t in card._tag_dots._tags], ["Funny"])
 
         for size in ("big", "medium", "small"):

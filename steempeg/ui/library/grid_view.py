@@ -462,6 +462,7 @@ class ClipCard(qtw.QWidget):
         self._spec = card_size_spec(self._card_size)
         self._info_tip = (info_tip or "").strip()
         self._base_info_tip = self._info_tip
+        self._raw_date_str = date_str or ""
         self._tags: tuple[tuple[str, str], ...] = ()
         self._note: str = ""
         self._tag_strip: Optional[TagStripMarquee] = None
@@ -671,7 +672,9 @@ class ClipCard(qtw.QWidget):
                 text_layout.addWidget(tag_dots, 0, qtc.Qt.AlignmentFlag.AlignVCenter)
                 text_layout.addWidget(info_btn, 0, qtc.Qt.AlignmentFlag.AlignVCenter)
                 date_lbl.hide()
+                self._base_info_tip = tip
                 self._info_tip = tip
+                self.setToolTip(tip)
             else:
                 left_box = qtw.QWidget()
                 left_box.setStyleSheet("background: transparent; border: none;")
@@ -754,7 +757,10 @@ class ClipCard(qtw.QWidget):
             parts.append(f"Note: {note_preview}")
         tip = "\n".join(parts)
         self._info_tip = tip
-        self.setToolTip("")
+        if self._spec.footer_mode == "info":
+            self.setToolTip(tip)
+        else:
+            self.setToolTip("")
         if self._info_label is not None:
             self._info_label.setToolTip(tip)
 
@@ -1205,9 +1211,17 @@ class ClipCard(qtw.QWidget):
         if lbl is None:
             return
         raw = text or ""
+        self._raw_date_str = raw
         if getattr(self, "_spec", None) is not None and self._spec.footer_mode == "compact":
             lbl.setToolTip(raw)
             lbl.setText(_format_compact_meta(raw))
+        elif getattr(self, "_spec", None) is not None and self._spec.footer_mode == "info":
+            lbl.setText(raw)
+            cur_title = (
+                (self.title_lbl.text() or "").strip() if hasattr(self, "title_lbl") else ""
+            )
+            self._base_info_tip = f"{cur_title}\n{raw}".strip()
+            self._sync_metadata_tooltip()
         else:
             lbl.setText(raw)
 
@@ -1216,7 +1230,11 @@ class ClipCard(qtw.QWidget):
         lbl = getattr(self, "title_lbl", None)
         if lbl is None:
             return
-        lbl.setText((text or "").strip())
+        clean = (text or "").strip()
+        lbl.setText(clean)
+        if getattr(self, "_spec", None) is not None and self._spec.footer_mode == "info":
+            self._base_info_tip = f"{clean}\n{getattr(self, '_raw_date_str', '')}".strip()
+            self._sync_metadata_tooltip()
 
     def set_game_icon(self, icon_path: str, *, force_circle: bool = False) -> None:
         """Swap the corner game logo without rebuilding the card."""

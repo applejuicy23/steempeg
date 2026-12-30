@@ -79,8 +79,8 @@ class TestClipCardTooltipSuppression(unittest.TestCase):
     def setUpClass(cls) -> None:
         _ensure_app()
 
-    def test_no_native_tooltip_on_any_card_size(self) -> None:
-        for size in (CARD_SIZE_BIG, CARD_SIZE_MEDIUM, CARD_SIZE_SMALL):
+    def test_no_native_tooltip_on_big_or_medium_cards(self) -> None:
+        for size in (CARD_SIZE_BIG, CARD_SIZE_MEDIUM):
             card = ClipCard(
                 "Hatsune Miku: Project DIVA Mega Mix+",
                 "11 May 2026\n02:42 PM • 2m 56s",
@@ -101,6 +101,41 @@ class TestClipCardTooltipSuppression(unittest.TestCase):
             card.set_note("Updated note")
             self.assertEqual(card.toolTip(), "", f"Tooltip reappeared for size={size}")
             card.deleteLater()
+
+    def test_small_card_keeps_and_updates_info_tooltip(self) -> None:
+        card = ClipCard(
+            "Hatsune Miku: Project DIVA Mega Mix+",
+            "11 May 2026\n02:42 PM • 2m 56s",
+            "CLIP",
+            "",
+            "",
+            0,
+            card_size=CARD_SIZE_SMALL,
+            info_tip="Hatsune Miku: Project DIVA Mega Mix+\n11 May 2026\n02:42 PM • 2m 56s",
+            tags=[("Hatsune Miku", "#b29ae7")],
+            note="Great combo!",
+        )
+        tip = card.toolTip()
+        self.assertTrue(tip)
+        self.assertIn("Hatsune Miku: Project DIVA Mega Mix+", tip)
+        self.assertIn("11 May 2026", tip)
+        self.assertIn("Tags: Hatsune Miku", tip)
+        self.assertIn("Note: Great combo!", tip)
+
+        card.set_tags([("Updated", "#22c55e")])
+        card.set_note("Updated note")
+        self.assertIn("Tags: Updated", card.toolTip())
+        self.assertIn("Note: Updated note", card.toolTip())
+
+        card.set_date_footer("12 May 2026\n03:00 PM • 1m 05s")
+        self.assertIn("12 May 2026", card.toolTip())
+        self.assertIn("Tags: Updated", card.toolTip())
+
+        card.set_title("Renamed Game")
+        self.assertIn("Renamed Game", card.toolTip())
+        self.assertIn("12 May 2026", card.toolTip())
+        self.assertIn("Note: Updated note", card.toolTip())
+        card.deleteLater()
 
 
 class TestHoverPreviewPrefs(unittest.TestCase):
