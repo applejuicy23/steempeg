@@ -26,6 +26,7 @@ from steempeg.core.dash import mpd as mpd_util
 from steempeg.core.dash.repair import (
     _CHUNK_SECONDS,
     _mdhd_timescale,
+    _scan_stream_chunks,
     _stream_chunk_numbers,
     _tfdt_base_time,
 )
@@ -142,28 +143,65 @@ def _iter_segment_dirs(clip_path: str) -> Iterable[Tuple[str, str, str]]:
     """Yield (folder, mpd_path, kind) for every manifest under clip_path.
 
     kind is one of: original, fixed, recovered.
-  """
-    seen_dirs = set()
-    if not os.path.isdir(clip_path):
+    Walks directories only and stops descending once a manifest is found so
+    thousands of ``.m4s`` chunk files are never enumerated during discovery.
+    """
+    if not clip_path or not os.path.isdir(clip_path):
         return
-    for root, _, files in os.walk(clip_path):
-        if root in seen_dirs:
+    stack = [clip_path]
+    seen_dirs = set()
+    while stack:
+        folder = stack.pop()
+        if folder in seen_dirs:
             continue
-        if "session.mpd" in files:
-            seen_dirs.add(root)
-            yield root, os.path.join(root, "session.mpd"), "original"
-        elif "session_fixed.mpd" in files:
-            seen_dirs.add(root)
-            yield root, os.path.join(root, "session_fixed.mpd"), "fixed"
-        elif "session_recovered.mpd" in files:
-            seen_dirs.add(root)
-            yield root, os.path.join(root, "session_recovered.mpd"), "recovered"
+        orig = os.path.join(folder, "session.mpd")
+        if os.path.isfile(orig):
+            seen_dirs.add(folder)
+            yield folder, orig, "original"
+            continue
+        fixed = os.path.join(folder, "session_fixed.mpd")
+        if os.path.isfile(fixed):
+            seen_dirs.add(folder)
+            yield folder, fixed, "fixed"
+            continue
+        recovered = os.path.join(folder, "session_recovered.mpd")
+        if os.path.isfile(recovered):
+            seen_dirs.add(folder)
+            yield folder, recovered, "recovered"
+            continue
+        try:
+            with os.scandir(folder) as it:
+                subdirs = [
+                    entry.path
+                    for entry in it
+                    if entry.is_dir(follow_symlinks=False)
+                ]
+        except OSError:
+            continue
+        # Preserve roughly top-down ordering by pushing reversed sorted names.
+        for sub in reversed(sorted(subdirs)):
+            stack.append(sub)
 
 
 def _has_video_chunks_anywhere(clip_path: str) -> bool:
-    for root, _, files in os.walk(clip_path):
-        if any(f.startswith("chunk-stream0-") and f.endswith(".m4s") for f in files):
-            return True
+    if not clip_path or not os.path.isdir(clip_path):
+        return False
+    stack = [clip_path]
+    while stack:
+        folder = stack.pop()
+        try:
+            with os.scandir(folder) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith("chunk-stream0-") and name.endswith(".m4s"):
+                        return True
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return False
 
 
@@ -179,12 +217,11 @@ def assess_segment_folder(
             ["Missing or corrupt video init segment (init-stream0.m4s)"],
         )
 
-    v_nums = _stream_chunk_numbers(folder, 0)
+    v_nums, a_nums = _scan_stream_chunks(folder)
     if not v_nums:
         return ClipHealthReport(ClipHealth.DEAD, ["No video chunks on disk"])
 
     init_a = os.path.join(folder, "init-stream1.m4s")
-    a_nums = _stream_chunk_numbers(folder, 1)
     has_audio = bool(a_nums and _valid_init(init_a))
 
     if mpd_kind == "recovered":
@@ -207,10 +244,16 @@ def assess_segment_folder(
             f"(~{int(surviving_sec)}s on disk)"
         )
 
-    if has_audio and len(a_nums) >= 1 and len(v_nums) >= 1:
-        v_start = _segment_start_seconds(folder, 0, v_nums[0])
+    v_timescale = _mdhd_timescale(init_v) if (has_audio or len(v_nums) >= 2) else None
+    v_start: Optional[float] = None
+    if v_timescale:
+        v_base0 = _tfdt_base_time(os.path.join(folder, f"chunk-stream0-{v_nums[0]:05d}.m4s"))
+        if v_base0 is not None:
+            v_start = v_base0 / v_timescale
+
+    if has_audio and len(a_nums) >= 1 and v_start is not None:
         a_start = _segment_start_seconds(folder, 1, a_nums[0])
-        if v_start is not None and a_start is not None:
+        if a_start is not None:
             gap = abs(a_start - v_start)
             if gap >= _AVSYNC_WARN_SEC:
                 issues.append(
@@ -218,7 +261,13 @@ def assess_segment_folder(
                     f"(video ~{v_start:.1f}s, audio ~{a_start:.1f}s)"
                 )
 
-    jump = initial_decode_timeline_jump(folder, v_nums)
+    jump: float | None = None
+    if len(v_nums) >= 2 and v_timescale and v_start is not None:
+        v_base1 = _tfdt_base_time(os.path.join(folder, f"chunk-stream0-{v_nums[1]:05d}.m4s"))
+        if v_base1 is not None:
+            v_second = v_base1 / v_timescale
+            if v_second - v_start > _TIMELINE_JUMP_WARN_SEC:
+                jump = v_second - v_start
     if jump is not None:
         issues.append(f"Corrupt decode timeline jump: {jump:.0f}s between first fragments")
 

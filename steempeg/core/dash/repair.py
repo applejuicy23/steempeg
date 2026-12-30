@@ -30,19 +30,63 @@ DASH_COPY_TIMESTAMP_FILTER = (
 )
 
 
+def _scan_stream_chunks(folder: str) -> tuple[list[int], list[int]]:
+    """Return sorted ``(video_nums, audio_nums)`` for non-empty DASH chunks in one scandir."""
+    v_nums: list[int] = []
+    a_nums: list[int] = []
+    try:
+        with os.scandir(folder) as it:
+            for entry in it:
+                name = entry.name
+                if not name.endswith(".m4s"):
+                    continue
+                if name.startswith("chunk-stream0-"):
+                    mid = name[14:-4]
+                    target = v_nums
+                elif name.startswith("chunk-stream1-"):
+                    mid = name[14:-4]
+                    target = a_nums
+                else:
+                    continue
+                if not mid.isdigit():
+                    continue
+                try:
+                    if entry.stat(follow_symlinks=False).st_size <= 0:
+                        continue
+                except OSError:
+                    continue
+                target.append(int(mid))
+    except OSError:
+        return [], []
+    v_nums.sort()
+    a_nums.sort()
+    return v_nums, a_nums
+
+
 def _stream_chunk_numbers(folder, stream_idx):
     """Sorted list of non-empty chunk numbers for chunk-stream{idx}-NNNNN.m4s on disk."""
-    nums = []
-    for c in glob.glob(os.path.join(folder, f"chunk-stream{stream_idx}-*.m4s")):
-        try:
-            if os.path.getsize(c) <= 0:
-                continue
-        except OSError:
-            continue
-        m = re.search(rf'chunk-stream{stream_idx}-(\d+)\.m4s', os.path.basename(c))
-        if m:
-            nums.append(int(m.group(1)))
-    return sorted(nums)
+    prefix = f"chunk-stream{stream_idx}-"
+    plen = len(prefix)
+    nums: list[int] = []
+    try:
+        with os.scandir(folder) as it:
+            for entry in it:
+                name = entry.name
+                if not (name.startswith(prefix) and name.endswith(".m4s")):
+                    continue
+                mid = name[plen:-4]
+                if not mid.isdigit():
+                    continue
+                try:
+                    if entry.stat(follow_symlinks=False).st_size <= 0:
+                        continue
+                except OSError:
+                    continue
+                nums.append(int(mid))
+    except OSError:
+        return []
+    nums.sort()
+    return nums
 
 
 def _u32(b, o):
