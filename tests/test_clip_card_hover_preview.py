@@ -366,6 +366,73 @@ class TestCardHoverPreviewController(unittest.TestCase):
         card.deleteLater()
         ctrl.shutdown()
 
+    def test_click_and_loading_done_rearm_preview_while_hovered(self) -> None:
+        app = _ensure_app()
+        started_calls: list[tuple[int, str, int, int, float]] = []
+        stopped_calls: list[int] = []
+
+        ctrl = CardHoverPreviewController(delay_ms=25, fps=18.0)
+        ctrl._process = SimpleNamespace(
+            start_stream=lambda g, p, w, h, f: started_calls.append((g, p, w, h, f)) or True,
+            stop_stream=lambda g=0: stopped_calls.append(g),
+            shutdown=lambda: None,
+        )
+        card = ClipCard(
+            "Test Game",
+            "Today",
+            "CLIP",
+            "",
+            "",
+            0,
+            card_size=CARD_SIZE_BIG,
+            on_hover_preview_enter=lambda c: ctrl.on_card_enter(c, "demo.mp4"),
+            on_hover_preview_leave=lambda c: ctrl.on_card_leave(c),
+        )
+        card.show()
+        card._hovered = True
+        app.processEvents()
+
+        with mock.patch(
+            "steempeg.ui.library.card_hover_preview._window_is_active", return_value=True
+        ):
+            press_ev = QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(10, 10),
+                QPointF(10, 10),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            release_ev = QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(10, 10),
+                QPointF(10, 10),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            card.mousePressEvent(press_ev)
+            card.mouseReleaseEvent(release_ev)
+            deadline = time.monotonic() + 1.0
+            while not started_calls and time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(0.01)
+            self.assertEqual(len(started_calls), 1)
+
+            # Loading cancels preview, finishing load while still hovered re-arms it.
+            card.set_loading(True)
+            self.assertEqual(len(stopped_calls), 1)
+            card.set_loading(False)
+            deadline = time.monotonic() + 1.0
+            while len(started_calls) < 2 and time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(0.01)
+            self.assertEqual(len(started_calls), 2)
+
+        card.close()
+        card.deleteLater()
+        ctrl.shutdown()
+
     def test_disabled_preference_never_starts_worker(self) -> None:
         set_clip_card_hover_preview(False)
         started_calls: list = []

@@ -74,6 +74,7 @@ _REMOVE_BTN_STYLE = """
 
 class QueueGridJobCard(QWidget):
     clicked = Signal(str)
+    go_to_clip_requested = Signal(str)
     remove_requested = Signal(str)
     dropped_on = Signal(str, str)
     drag_started = Signal(str)
@@ -434,6 +435,11 @@ class QueueGridJobCard(QWidget):
 
         act_select = menu.addAction("▶️  Select in editor")
         act_select.triggered.connect(lambda: self.clicked.emit(self._job_id))
+
+        is_file_src = bool(job.clip_path) and os.path.isfile(job.clip_path)
+        act_goto = menu.addAction("🔍  Go to File" if is_file_src else "🔍  Go to Clip")
+        act_goto.setEnabled(bool(job.clip_path))
+        act_goto.triggered.connect(lambda: self.go_to_clip_requested.emit(self._job_id))
 
         from steempeg.ui.queue_preset_menu import add_export_preset_menu_actions
 

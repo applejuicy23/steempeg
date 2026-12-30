@@ -465,6 +465,7 @@ class PortableRenderSettingsDialog(SteempegDialog):
         self._queue = PortableQueueSidebar(app, self, compact=compact)
         self._queue.apply_rail_width(compact=compact, width=queue_w)
         self._queue.job_selected.connect(self._on_queue_job)
+        self._queue.go_to_clip_requested.connect(self._on_queue_go_to_clip)
         body.addWidget(self._queue, 0)
         app._portable_queue_sidebar = self._queue
         if hasattr(app, "_sync_library_scan_interaction_lock"):
@@ -707,6 +708,15 @@ class PortableRenderSettingsDialog(SteempegDialog):
         self._strip.sync_from_app()
         if hasattr(self._queue, "sync_selection"):
             self._queue.sync_selection(job_id)
+
+    def _on_queue_go_to_clip(self, job_id: str) -> None:
+        """Dismiss the portable render sheet and locate the queued clip/file."""
+        app = self._app
+        self.done(0)
+        if hasattr(app, "go_to_queue_job_clip"):
+            from PySide6.QtCore import QTimer
+
+            QTimer.singleShot(0, lambda jid=job_id: app.go_to_queue_job_clip(jid))
 
     def _on_choose_clip(self) -> None:
         """Open Choose a Clip without blocking this Render sheet."""

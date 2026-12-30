@@ -214,6 +214,7 @@ class _PortableQueueRow(QFrame):
     """Queue card: activate on LMB, Alt/Ctrl toggle, Shift range, ✕ + context menu."""
 
     clicked = Signal(str, object)  # job_id, keyboard modifiers
+    go_to_clip_requested = Signal(str)
     remove_requested = Signal(str)
 
     def __init__(
@@ -460,12 +461,19 @@ class _PortableQueueRow(QFrame):
             lambda: self.clicked.emit(self._job_id, Qt.KeyboardModifier.NoModifier)
         )
 
+        is_file_src = bool(job.clip_path) and os.path.isfile(job.clip_path)
+        act_goto = menu.addAction("🔍  Go to File" if is_file_src else "🔍  Go to Clip")
+        act_goto.setEnabled(bool(job.clip_path))
+        act_goto.triggered.connect(lambda: self.go_to_clip_requested.emit(self._job_id))
+
         from steempeg.ui.queue_preset_menu import add_export_preset_menu_actions
 
         add_export_preset_menu_actions(menu, self, self._job_id)
 
         act_open_clip = menu.addAction("📂  Open clip folder")
-        clip_exists = bool(job.clip_path) and os.path.isdir(job.clip_path)
+        clip_exists = bool(job.clip_path) and (
+            os.path.isdir(job.clip_path) or os.path.isfile(job.clip_path)
+        )
         act_open_clip.setEnabled(clip_exists)
         if clip_exists:
             act_open_clip.triggered.connect(
@@ -514,6 +522,7 @@ class PortableQueueSidebar(QWidget):
     """Left queue rail: rounded header (title + Add) above a separate clips list panel."""
 
     job_selected = Signal(str)
+    go_to_clip_requested = Signal(str)
 
     def __init__(self, app, parent: QWidget | None = None, *, compact: bool = True):
         super().__init__(parent)
@@ -810,6 +819,7 @@ class PortableQueueSidebar(QWidget):
             parent=self._host,
         )
         row.clicked.connect(self._on_row_clicked)
+        row.go_to_clip_requested.connect(self.go_to_clip_requested.emit)
         row.remove_requested.connect(self._on_remove_requested)
         # Empty stub stays at 0; stretch stays last — insert before stretch.
         self._list.insertWidget(self._list.count() - 1, row)

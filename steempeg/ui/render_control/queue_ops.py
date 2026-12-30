@@ -6,7 +6,7 @@ import logging
 import os
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QAbstractItemView, QPushButton
 from steempeg.core.dash import health
 from steempeg.infra.paths import get_resource_path
 from steempeg.ui.icon_assets import (
@@ -423,6 +423,169 @@ class RenderQueueOpsMixin:
             return
         logging.info("Queue selection: %s", job_id)
         self.activate_queue_job(job_id)
+
+    def go_to_queue_job_clip(self, job_id: str) -> bool:
+        """Scroll to a queued job's source clip/file without clearing filters.
+
+        If the card is visible under current filters, switches tab and centers/pulses
+        it without disrupting playback. If hidden by filters or absent from library
+        folders, keeps filters intact and shows the video in the player.
+        """
+        job = self.render_queue.get(job_id)
+        if not job or not job.clip_path:
+            return False
+
+        if getattr(self, "is_fullscreen", False) and hasattr(self, "toggle_fullscreen"):
+            self.toggle_fullscreen()
+        if getattr(self, "is_theater", False) and hasattr(self, "toggle_theater_mode"):
+            self.toggle_theater_mode()
+
+        clip_path = job.clip_path
+        target_key = os.path.normcase(os.path.normpath(clip_path))
+        is_rendered = bool(
+            (hasattr(self, "_is_rendered_export_path") and self._is_rendered_export_path(clip_path))
+            or os.path.isfile(clip_path)
+        )
+
+        def _row_key(table, row: int) -> str:
+            item = table.item(row, 0)
+            raw = item.data(Qt.ItemDataRole.UserRole) if item is not None else ""
+            return os.path.normcase(os.path.normpath(str(raw))) if raw else ""
+
+        def _find_grid_item(grid, target_row: int):
+            for i in range(grid.count()):
+                gi = grid.item(i)
+                if gi is None:
+                    continue
+                raw_path = gi.data(Qt.ItemDataRole.UserRole + 1)
+                if raw_path and os.path.normcase(os.path.normpath(str(raw_path))) == target_key:
+                    return gi
+                if gi.data(Qt.ItemDataRole.UserRole) == target_row:
+                    return gi
+            return None
+
+        if not is_rendered:
+            table = getattr(getattr(self, "ui", None), "table_clips", None)
+            target_row = -1
+            if table is not None:
+                for row in range(table.rowCount()):
+                    if _row_key(table, row) == target_key:
+                        target_row = row
+                        break
+
+            if target_row >= 0 and table is not None and not table.isRowHidden(target_row):
+                if hasattr(self, "_show_clips_panel_for_source_jump"):
+                    self._show_clips_panel_for_source_jump()
+                cell = table.item(target_row, 0)
+                if cell is not None:
+                    table.scrollToItem(cell, QAbstractItemView.ScrollHint.PositionAtCenter)
+                grid = getattr(self, "grid_clips", None)
+                if grid is not None:
+                    gitem = _find_grid_item(grid, target_row)
+                    if gitem is not None and not gitem.isHidden():
+                        grid.scrollToItem(gitem, QAbstractItemView.ScrollHint.PositionAtCenter)
+                        if grid.itemWidget(gitem) is None and hasattr(
+                            self, "_materialize_clip_grid_item"
+                        ):
+                            self._materialize_clip_grid_item(gitem)
+                        if hasattr(self, "_schedule_clips_viewport_refresh"):
+                            self._schedule_clips_viewport_refresh(0)
+                        card = grid.itemWidget(gitem)
+                        if card is not None and hasattr(card, "pulse_locate_highlight"):
+                            card.pulse_locate_highlight()
+                if hasattr(self, "_sync_library_selection_jumps"):
+                    self._sync_library_selection_jumps()
+                return True
+
+            if target_row >= 0 and table is not None and table.isRowHidden(target_row):
+                already_playing = (
+                    hasattr(self, "_is_clip_actively_previewing")
+                    and self._is_clip_actively_previewing(clip_path)
+                )
+                if not already_playing:
+                    self.activate_queue_job(job_id)
+                if hasattr(self, "set_status"):
+                    self.set_status("Clip is hidden by active filters — showing video.")
+                return True
+
+            if os.path.isdir(clip_path):
+                already_playing = (
+                    hasattr(self, "_is_clip_actively_previewing")
+                    and self._is_clip_actively_previewing(clip_path)
+                )
+                if not already_playing:
+                    self.activate_queue_job(job_id)
+                if hasattr(self, "set_status"):
+                    self.set_status("Clip is not in current library folders — showing video.")
+                return True
+
+            steempeg_warning(
+                self.ui,
+                "Go to Clip",
+                "The original clip folder was not found on disk.\n\n"
+                "It may have been moved or deleted.",
+            )
+            return False
+
+        # Rendered video file source
+        if hasattr(self, "_ensure_rendered_widgets"):
+            self._ensure_rendered_widgets()
+        table = getattr(self, "table_rendered", None)
+        target_row = -1
+        if table is not None:
+            for row in range(table.rowCount()):
+                if _row_key(table, row) == target_key:
+                    target_row = row
+                    break
+
+        if target_row >= 0 and table is not None and not table.isRowHidden(target_row):
+            if hasattr(self, "_show_rendered_panel_for_source_jump"):
+                self._show_rendered_panel_for_source_jump()
+            cell = table.item(target_row, 0)
+            if cell is not None:
+                table.scrollToItem(cell, QAbstractItemView.ScrollHint.PositionAtCenter)
+            grid = getattr(self, "grid_rendered", None)
+            if grid is not None:
+                gitem = _find_grid_item(grid, target_row)
+                if gitem is not None and not gitem.isHidden():
+                    grid.scrollToItem(gitem, QAbstractItemView.ScrollHint.PositionAtCenter)
+                    if grid.itemWidget(gitem) is None and hasattr(
+                        self, "_materialize_rendered_grid_item"
+                    ):
+                        self._materialize_rendered_grid_item(gitem)
+                    if hasattr(self, "_schedule_rendered_viewport_refresh"):
+                        self._schedule_rendered_viewport_refresh(0)
+                    card = grid.itemWidget(gitem)
+                    if card is not None and hasattr(card, "pulse_locate_highlight"):
+                        card.pulse_locate_highlight()
+            if hasattr(self, "_sync_library_selection_jumps"):
+                self._sync_library_selection_jumps()
+            return True
+
+        cur_media = getattr(self, "_rendered_media_path", "") or ""
+        cur_key = os.path.normcase(os.path.normpath(cur_media)) if cur_media else ""
+
+        if target_row >= 0 and table is not None and table.isRowHidden(target_row):
+            if cur_key != target_key:
+                self.activate_queue_job(job_id)
+            if hasattr(self, "set_status"):
+                self.set_status("Video is hidden by active filters — showing video.")
+            return True
+
+        if os.path.isfile(clip_path):
+            if cur_key != target_key:
+                self.activate_queue_job(job_id)
+            if hasattr(self, "set_status"):
+                self.set_status("Video is not in current Rendered videos folders — showing video.")
+            return True
+
+        steempeg_warning(
+            self.ui,
+            "Go to File",
+            "The source video file was not found on disk.\n\n"
+            "It may have been moved or deleted.",
+        )
+        return False
 
     def _highlight_clip_in_library(self, clip_path: str) -> None:
         """Mirror a queue selection onto the library table (no preview reload).

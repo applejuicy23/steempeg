@@ -972,6 +972,7 @@ def build_player_and_render_shell(self) -> None:
             # so nested mins cannot fight Clips Manager on the outer splitter.
             self.render_queue_panel.setMinimumWidth(0)
             self.render_queue_panel.job_selected.connect(self.on_queue_job_selected)
+            self.render_queue_panel.job_go_to_clip_requested.connect(self.go_to_queue_job_clip)
             self.render_queue_panel.job_remove_requested.connect(self.remove_queue_job)
             self.render_queue_panel.job_reorder_requested.connect(self.reorder_queue_job)
             self.render_queue_panel.job_reorder_after_requested.connect(self.reorder_queue_job_after)

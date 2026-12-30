@@ -450,6 +450,8 @@ class ClipCard(qtw.QWidget):
         # Context menu target. Separate from selection: right-click does not select.
         self._context_lit = False
         self._context_blink = False
+        self._locate_pulse = False
+        self._locate_pulse_timer: Optional[qtc.QTimer] = None
         self._press_scale = 1.0
         self._press_anim: Optional[qtc.QVariantAnimation] = None
         # Grab+paint press path (ScreenshotPhoto-style). QGraphicsEffect on a
@@ -798,6 +800,22 @@ class ClipCard(qtw.QWidget):
             cb(self)
         else:
             self.stop_hover_preview()
+
+    def _maybe_rearm_hover_preview(self) -> None:
+        """Re-arm hover preview when the cursor remained over the card after click/load."""
+        try:
+            if not self.isVisible():
+                return
+        except RuntimeError:
+            return
+        if (
+            not getattr(self, "_hovered", False)
+            or getattr(self, "_pressed", False)
+            or getattr(self, "_loading", False)
+            or getattr(self, "_dim_dead", False)
+        ):
+            return
+        self._notify_hover_preview_enter()
 
     def note(self) -> str:
         """Stored user note text attached to this card."""
@@ -1170,9 +1188,12 @@ class ClipCard(qtw.QWidget):
 
     def set_loading(self, loading: bool, *, percent: int | None = None) -> None:
         """Show a spinner on the thumbnail while this clip opens in the player."""
+        was_loading = bool(getattr(self, "_loading", False))
         self._loading = bool(loading)
         overlay = getattr(self, "_load_overlay", None)
         if overlay is None:
+            if was_loading and not self._loading and getattr(self, "_hovered", False):
+                self._maybe_rearm_hover_preview()
             return
         if self._loading:
             self._notify_hover_preview_leave()
@@ -1194,6 +1215,8 @@ class ClipCard(qtw.QWidget):
         else:
             overlay.stop()
             self._sync_unavailable_dim()
+            if was_loading and getattr(self, "_hovered", False):
+                self._maybe_rearm_hover_preview()
 
     def set_loading_progress(self, percent: int | None) -> None:
         overlay = getattr(self, "_load_overlay", None)
@@ -1552,6 +1575,31 @@ class ClipCard(qtw.QWidget):
             reveal_veil.raise_()
         repaint_widget_margin(self)
 
+    def pulse_locate_highlight(self, duration_ms: int = 1100) -> None:
+        """Briefly pulse this card's border to highlight it after a jump."""
+        self._locate_pulse = True
+        self._apply_selection_style()
+        reveal_veil = getattr(self, "_reveal_veil", None)
+        if reveal_veil is not None:
+            reveal_veil.raise_()
+        repaint_widget_margin(self)
+        timer = getattr(self, "_locate_pulse_timer", None)
+        if timer is None:
+            timer = qtc.QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._end_locate_pulse)
+            self._locate_pulse_timer = timer
+        timer.start(max(100, int(duration_ms)))
+
+    def _end_locate_pulse(self) -> None:
+        """Stop the temporary locate highlight and restore normal card border."""
+        self._locate_pulse = False
+        self._apply_selection_style()
+        reveal_veil = getattr(self, "_reveal_veil", None)
+        if reveal_veil is not None:
+            reveal_veil.raise_()
+        repaint_widget_margin(self)
+
     def _stop_context_blink(self) -> None:
         """Restore the border without changing the card's contents."""
         anim = getattr(self, "_context_blink_anim", None)
@@ -1559,32 +1607,46 @@ class ClipCard(qtw.QWidget):
             anim.stop()
             anim.deleteLater()
             self._context_blink_anim = None
+        self._context_blink_mode = None
         effect = self._border_overlay.graphicsEffect()
         if isinstance(effect, qtw.QGraphicsOpacityEffect):
             effect.setOpacity(1.0)
 
     def _sync_context_chrome(self) -> None:
-        """Breathe only the target outline while Add to queue is hovered."""
+        """Breathe the target outline while Add to queue is hovered or locate-pulsing."""
         border = self._border_overlay
-        blinking = bool(getattr(self, "_context_lit", False)) and bool(
+        context_blinking = bool(getattr(self, "_context_lit", False)) and bool(
             getattr(self, "_context_blink", False)
         )
-        if not blinking:
+        locate_pulsing = bool(getattr(self, "_locate_pulse", False)) and not context_blinking
+        mode = "context" if context_blinking else ("locate" if locate_pulsing else None)
+        if mode is None:
             self._stop_context_blink()
-        elif getattr(self, "_context_blink_anim", None) is None:
+        elif (
+            getattr(self, "_context_blink_anim", None) is None
+            or getattr(self, "_context_blink_mode", None) != mode
+        ):
+            self._stop_context_blink()
             effect = border.graphicsEffect()
             if not isinstance(effect, qtw.QGraphicsOpacityEffect):
                 effect = qtw.QGraphicsOpacityEffect(border)
                 border.setGraphicsEffect(effect)
             anim = qtc.QPropertyAnimation(effect, b"opacity", border)
-            anim.setDuration(1400)
-            anim.setStartValue(1.0)
-            anim.setKeyValueAt(0.5, 0.35)
-            anim.setEndValue(1.0)
+            if mode == "locate":
+                anim.setDuration(550)
+                anim.setStartValue(1.0)
+                anim.setKeyValueAt(0.5, 0.4)
+                anim.setEndValue(1.0)
+            else:
+                anim.setDuration(1400)
+                anim.setStartValue(1.0)
+                anim.setKeyValueAt(0.5, 0.35)
+                anim.setEndValue(1.0)
             anim.setEasingCurve(qtc.QEasingCurve.Type.InOutSine)
             anim.setLoopCount(-1)
             anim.start()
             self._context_blink_anim = anim
+            self._context_blink_mode = mode
         border.raise_()
 
     def _apply_selection_style(self) -> None:
@@ -1593,6 +1655,9 @@ class ClipCard(qtw.QWidget):
         _, _, idle_border = _ut.clip_card_chrome()
         if getattr(self, "_context_lit", False):
             border_w = 3.0
+            border_color = "#ffffff" if self._selected else accent_color("#b29ae7")
+        elif getattr(self, "_locate_pulse", False):
+            border_w = 3.5
             border_color = "#ffffff" if self._selected else accent_color("#b29ae7")
         elif self._selected:
             border_w = 3.0
@@ -1638,6 +1703,8 @@ class ClipCard(qtw.QWidget):
                     event.button(), event.buttons(), modifiers,
                 )
                 self._on_left_click(click)
+            if activate and getattr(self, "_hovered", False):
+                qtc.QTimer.singleShot(0, self._maybe_rearm_hover_preview)
             event.accept()
             return
         super().mouseReleaseEvent(event)

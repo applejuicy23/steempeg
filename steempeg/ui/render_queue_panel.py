@@ -357,6 +357,7 @@ _EMPTY_PANEL_STYLE = (
 
 class QueueJobCard(QFrame):
     clicked = Signal(str)
+    go_to_clip_requested = Signal(str)
     remove_requested = Signal(str)
     dropped_on = Signal(str, str)
     drag_started = Signal(str)
@@ -783,6 +784,11 @@ class QueueJobCard(QFrame):
         act_select = menu.addAction("▶️  Select in editor")
         act_select.triggered.connect(lambda: self.clicked.emit(self._job_id))
 
+        is_file_src = bool(job.clip_path) and os.path.isfile(job.clip_path)
+        act_goto = menu.addAction("🔍  Go to File" if is_file_src else "🔍  Go to Clip")
+        act_goto.setEnabled(bool(job.clip_path))
+        act_goto.triggered.connect(lambda: self.go_to_clip_requested.emit(self._job_id))
+
         from steempeg.ui.queue_preset_menu import add_export_preset_menu_actions
 
         add_export_preset_menu_actions(menu, self, self._job_id)
@@ -862,6 +868,7 @@ class RenderQueuePanel(QWidget):
     """Render queue column — header pill + list or grid of job cards."""
 
     job_selected = Signal(str)
+    job_go_to_clip_requested = Signal(str)
     job_remove_requested = Signal(str)
     job_reorder_requested = Signal(str, str)
     job_reorder_after_requested = Signal(str, str)
@@ -1886,6 +1893,7 @@ class RenderQueuePanel(QWidget):
 
     def _wire_card(self, card) -> None:
         card.clicked.connect(self._on_card_clicked)
+        card.go_to_clip_requested.connect(self.job_go_to_clip_requested.emit)
         card.remove_requested.connect(self.job_remove_requested.emit)
         card.dropped_on.connect(self._on_card_drop)
         card.drag_started.connect(self._drag_animator.begin)
