@@ -17,7 +17,7 @@ def _tint_lut(color: str):
 
     def tint(r: float, g: float, b: float) -> tuple[float, float, float]:
         hue, saturation, value = rgb_to_hsv(r, g, b)
-        if not 0.64 <= hue <= 0.86 or saturation < 0.08:
+        if not 0.64 <= hue <= 0.86 or saturation < 0.08 or value < 0.20:
             return r, g, b
         # Blend the low-saturation antialiasing at the edge of the ring.
         strength = min(1.0, (saturation - 0.08) / 0.16)
@@ -84,7 +84,7 @@ def tinted_asset_path(source: str, color: str) -> str:
         sig = f"{st.st_size:x}_{st.st_mtime_ns:x}"
     except OSError:
         sig = "0"
-    destination = _artwork_directory_path() / f"{path.stem}_{color[1:]}_{sig}{path.suffix}"
+    destination = _artwork_directory_path() / f"{path.stem}_{color[1:]}_v2_{sig}{path.suffix}"
     try:
         cached_ok = destination.is_file() and destination.stat().st_size > 0
     except OSError:

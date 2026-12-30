@@ -1,6 +1,7 @@
 """The optional PRO accents and icon variants shared by the desktop UI."""
 from __future__ import annotations
 
+from datetime import date
 import os
 import re
 from functools import lru_cache
@@ -74,6 +75,25 @@ _CSS_ACCENT = re.compile(
     re.IGNORECASE,
 )
 _LOGOS = {"logo.png": "logo_pro.png", "logo.ico": "logo_pro.ico"}
+_FESTIVE_LOGOS = {
+    "logo.png": "logochristmas.png",
+    "logo.ico": "logochristmas.ico",
+}
+
+
+def is_festive_season(today: date | None = None) -> bool:
+    """Return True during the Christmas / New Year window (Dec 25 – Jan 15 inclusive)."""
+    d = today or date.today()
+    return (d.month == 12 and d.day >= 25) or (d.month == 1 and d.day <= 15)
+
+
+def seasonal_about_egg_asset(today: date | None = None) -> str:
+    """Return the About dialog Easter-egg Chupi asset for the current date."""
+    if is_festive_season(today):
+        festive = "phibechibeegg_newyear.png"
+        if os.path.isfile(get_resource_path(festive)):
+            return festive
+    return "phibechipeegg.png"
 _PLAYER_ICONS = {
     "icon_play.png": "icon_play_pro.png",
     "icon_pause.png": "icon_pause_pro.png",
@@ -200,6 +220,18 @@ def render_status_color(status, fallback: str = "#ffcc00") -> str:
 
 
 def themed_asset_path(name: str) -> str:
+    festive_name = _FESTIVE_LOGOS.get(name)
+    if festive_name and is_festive_season():
+        festive_path = get_resource_path(festive_name)
+        if os.path.isfile(festive_path):
+            if _logo_color:
+                from steempeg.ui.pro_artwork import tinted_asset_path
+
+                try:
+                    return tinted_asset_path(festive_path, _logo_color)
+                except OSError:
+                    return festive_path
+            return festive_path
     base_name = "icon_play_aligned.png" if name == "icon_play.png" else name
     source = get_resource_path(base_name)
     if not os.path.isfile(source):
