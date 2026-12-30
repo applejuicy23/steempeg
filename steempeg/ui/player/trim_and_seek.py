@@ -351,33 +351,133 @@ class PlayerTrimSeekMixin:
             self.custom_timeline.enable_trim_mode()
             self._set_trim_button_active(True)
 
-    def set_trim_start_to_playhead(self):
-        """Sets the active segment's left handle to playhead with UNO reversal."""
+    def set_trim_start_to_playhead(self, *, auto_enable: bool = False) -> bool:
+        """Sets the active segment's left handle to playhead with UNO reversal.
+
+        When ``auto_enable`` is True and Trim Mode is off, starts Trim Mode
+        from the playhead to the end of the clip.
+        """
         if not hasattr(self, 'custom_timeline'):
-            return
+            return False
         canvas = self.custom_timeline.canvas
         if not canvas.is_trim_mode:
-            return
+            if not auto_enable:
+                return False
+            dur = float(getattr(canvas, "duration_ms", 0) or 0)
+            if dur <= 0 or not self.custom_timeline.isEnabled():
+                return False
+            min_seg = float(canvas.trim_controller.effective_min_segment_ms)
+            start_ms = min(max(0.0, float(canvas.visual_ms)), max(0.0, dur - min_seg))
+            if start_ms >= dur:
+                return False
+            canvas._clear_legacy_trim_staging()
+            seg = canvas.trim_controller.set_single_range(start_ms, dur, record_undo=True)
+            if seg is None:
+                return False
+            self._set_trim_button_active(True)
+            canvas.update()
+            return True
         canvas._clear_legacy_trim_staging()
         canvas.trim_controller.set_active_start_to(canvas.visual_ms, uno_reverse=True)
         canvas.update()
+        return True
 
-    def set_trim_end_to_playhead(self):
-        """Sets the active segment's right handle to playhead with a U-turn."""
+    def set_trim_end_to_playhead(self, *, auto_enable: bool = False) -> bool:
+        """Sets the active segment's right handle to playhead with a U-turn.
+
+        When ``auto_enable`` is True and Trim Mode is off, starts Trim Mode
+        from the clip start to the playhead.
+        """
         if not hasattr(self, 'custom_timeline'):
-            return
+            return False
         canvas = self.custom_timeline.canvas
         if not canvas.is_trim_mode:
-            return
+            if not auto_enable:
+                return False
+            dur = float(getattr(canvas, "duration_ms", 0) or 0)
+            if dur <= 0 or not self.custom_timeline.isEnabled():
+                return False
+            min_seg = float(canvas.trim_controller.effective_min_segment_ms)
+            end_ms = max(min(dur, min_seg), min(dur, float(canvas.visual_ms)))
+            if end_ms <= 0:
+                return False
+            canvas._clear_legacy_trim_staging()
+            seg = canvas.trim_controller.set_single_range(0.0, end_ms, record_undo=True)
+            if seg is None:
+                return False
+            self._set_trim_button_active(True)
+            canvas.update()
+            return True
         canvas._clear_legacy_trim_staging()
         canvas.trim_controller.set_active_end_to(canvas.visual_ms, uno_reverse=True)
         canvas.update()
+        return True
+
+    def add_trim_segment_at_playhead(self) -> bool:
+        """Start Trim Mode or add a new Multi-Trim segment at the playhead."""
+        if not hasattr(self, 'custom_timeline') or not self.custom_timeline.isEnabled():
+            return False
+        canvas = self.custom_timeline.canvas
+        if float(getattr(canvas, "duration_ms", 0) or 0) <= 0:
+            return False
+        if not canvas.is_trim_mode:
+            self.custom_timeline.enable_trim_mode()
+            self._set_trim_button_active(bool(canvas.is_trim_mode))
+            return bool(canvas.is_trim_mode)
+        canvas._clear_legacy_trim_staging()
+        slot = canvas.trim_controller.find_free_slot(canvas.visual_ms)
+        if slot is None:
+            return False
+        seg = canvas.trim_controller.add_segment(
+            slot[0], slot[1], activate=True, clamp=True, record_undo=True
+        )
+        if seg is None:
+            return False
+        canvas.update()
+        return True
 
     def jump_to_trim_start(self):
         """Teleports the playhead back to the active trim segment's start."""
         if not hasattr(self, 'custom_timeline'):
             return
         self.custom_timeline.force_jump(self.custom_timeline.trim_start_ms)
+
+    def dispatch_player_hotkey(self, action_id: str) -> bool:
+        """Run a customizable NLE player/timeline hotkey action safely."""
+        timeline = getattr(self, "custom_timeline", None)
+        if action_id == "take_screenshot":
+            if not self._mpv_has_media():
+                return False
+            handler = getattr(self, "take_screenshot", None)
+            if callable(handler):
+                handler()
+                return True
+            return False
+
+        if timeline is None or not timeline.isEnabled():
+            return False
+        canvas = getattr(timeline, "canvas", None)
+        if canvas is None or float(getattr(canvas, "duration_ms", 0) or 0) <= 0:
+            return False
+
+        if action_id == "trim_start":
+            return bool(self.set_trim_start_to_playhead(auto_enable=True))
+        if action_id == "trim_end":
+            return bool(self.set_trim_end_to_playhead(auto_enable=True))
+        if action_id == "jump_trim_start":
+            if not canvas.is_trim_mode:
+                return False
+            self.jump_to_trim_start()
+            return True
+        if action_id == "add_marker":
+            handler = getattr(self, "add_user_marker", None)
+            if callable(handler):
+                handler()
+                return True
+            return False
+        if action_id == "add_trim_segment":
+            return bool(self.add_trim_segment_at_playhead())
+        return False
 
     def _mpv_has_media(self) -> bool:
         """True when mpv has a playable path (seek/pause are safe)."""
@@ -589,7 +689,7 @@ class PlayerTrimSeekMixin:
         else:
             canvas.update()
 
-    def _begin_preview_switch(self) -> int:
+    def _begin_preview_switch(self, *, stop_player: bool = True) -> int:
         """Pause MPV and stop background workers before loading another file."""
         self._media_switch_gen = getattr(self, "_media_switch_gen", 0) + 1
         self._preview_switch_finished_gen = None
@@ -609,18 +709,22 @@ class PlayerTrimSeekMixin:
             try:
                 if hasattr(self, "custom_timeline"):
                     self.custom_timeline.canvas.sync_repeat_player(self.player, None)
-                self.player.pause = True
             except Exception:
                 pass
-            # Drop the previous demuxer immediately so the last frame cannot linger
-            # under the blank page while the next clip opens.
-            try:
-                self.player.command("stop")
-            except Exception:
+            if stop_player:
                 try:
-                    self.player.stop()
+                    self.player.pause = True
                 except Exception:
                     pass
+                # Drop the previous demuxer immediately so the last frame cannot linger
+                # under the blank page while the next clip opens.
+                try:
+                    self.player.command("stop")
+                except Exception:
+                    try:
+                        self.player.stop()
+                    except Exception:
+                        pass
 
         if hasattr(self, "custom_timeline"):
             try:

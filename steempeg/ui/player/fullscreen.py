@@ -26,9 +26,11 @@ _PLAYER_INPUT_EVENTS = frozenset((
 
 
 def _is_text_input_focused(widget) -> bool:
-    """True when focus is inside a widget with its own text editing / undo stack."""
+    """True when focus is inside a widget with its own text editing / hotkey capture."""
     if widget is None:
         return False
+    if bool(widget.property("steempeg_hotkey_capture")):
+        return True
     if isinstance(widget, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
         return True
     return isinstance(widget, QComboBox) and widget.isEditable()
@@ -107,8 +109,8 @@ class FullscreenEventFilter(QObject):
             # 1. SPACE: Play / Pause
             if event.key() == Qt.Key_Space:
                 focus_w = QApplication.focusWidget()
-                # Protection: If the user is typing text (file name, marker), pass the space character to the text!
-                if not isinstance(focus_w, (QLineEdit, QTextEdit)):
+                # Protection: Pass Space through when typing or capturing a hotkey.
+                if not _is_text_input_focused(focus_w):
                     self.app_instance.toggle_play()
                     return True  # Consume the event to prevent accidental activation of the highlighted button
 
@@ -154,6 +156,26 @@ class FullscreenEventFilter(QObject):
                         fn_name = "undo_trim" if hist_action == "undo" else "redo_trim"
                         handler = getattr(self.app_instance, fn_name, None)
                         if callable(handler) and handler():
+                            return True
+
+            # 4. Customizable NLE player/timeline hotkeys (I/O/J/S/M/T defaults)
+            if (
+                QApplication.activeModalWidget() is None
+                and QApplication.activePopupWidget() is None
+                and not _is_text_input_focused(QApplication.focusWidget())
+            ):
+                ui = getattr(self.app_instance, "ui", None)
+                footer = getattr(self.app_instance, "player_footer_frame", None)
+                ta_dlg = getattr(self.app_instance, "_trim_advanced_dlg", None)
+                active_win = QApplication.activeWindow()
+                allowed_wins = tuple(w for w in (ui, footer, ta_dlg) if w is not None)
+                if active_win is None or active_win in allowed_wins:
+                    from steempeg.ui.player_hotkeys import match_player_hotkey
+
+                    action_id = match_player_hotkey(event)
+                    if action_id is not None:
+                        dispatcher = getattr(self.app_instance, "dispatch_player_hotkey", None)
+                        if callable(dispatcher) and dispatcher(action_id):
                             return True
 
         # MOUSE LOGIC (FULLSCREEN ONLY)
