@@ -218,6 +218,8 @@ class LibraryFiltersTagsNotesMixin:
             self._update_library_count_label()
         if hasattr(self, "sync_filter_pill_badge"):
             self.sync_filter_pill_badge()
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps()
         # A filter can reveal FG rows whose duration backfill was skipped while
         # they were outside the live viewport. Queue one visible-only pass after
         # the grid settles so their card footers receive the duration.
@@ -266,6 +268,8 @@ class LibraryFiltersTagsNotesMixin:
         posters = getattr(self, "_progressive_clip_posters", None)
         if posters is not None:
             posters.retain_paths({path for path, hidden in hidden_by_path.items() if not hidden})
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps()
 
     def _restore_library_after_filter_change(self, *, scroll_top: bool = False) -> None:
         """Unhide/hide already applied on the table — re-assert Sorting + grid order.

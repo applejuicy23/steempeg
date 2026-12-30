@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, QRect, QRectF
+from PySide6.QtCore import Qt, QRect, QRectF, Signal
 from PySide6.QtGui import QColor, QPainter, QMouseEvent
 from PySide6.QtWidgets import QScrollBar, QWidget
 
@@ -136,6 +136,8 @@ class SteempegVerticalScrollBar(QScrollBar):
     click jumps to that position (scroll-to-here); LMB or RMB can drag.
     """
 
+    beacon_clicked = Signal()
+
     def __init__(
         self,
         orientation: Qt.Orientation,
@@ -147,6 +149,7 @@ class SteempegVerticalScrollBar(QScrollBar):
         self._chrome = chrome or _library_chrome()
         self._press_grab_offset = 0
         self._dragging = False
+        self._beacon_ratio: float | None = None
         self.setMouseTracking(True)
         self.setFixedWidth(self._chrome.width)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
@@ -164,6 +167,40 @@ class SteempegVerticalScrollBar(QScrollBar):
         self._chrome = chrome
         self.setFixedWidth(chrome.width)
         self.update()
+
+    def set_selection_beacon(self, ratio: float | None) -> None:
+        """Place or clear the proportional selection beacon (0.0..1.0) on the track."""
+        new_ratio: float | None
+        if ratio is None:
+            new_ratio = None
+        else:
+            new_ratio = max(0.0, min(1.0, float(ratio)))
+        old_ratio = self._beacon_ratio
+        if old_ratio is None and new_ratio is None:
+            return
+        if (
+            old_ratio is not None
+            and new_ratio is not None
+            and abs(old_ratio - new_ratio) <= 1e-4
+        ):
+            return
+        self._beacon_ratio = new_ratio
+        self.update()
+
+    def selection_beacon(self) -> float | None:
+        """Return the current selection beacon ratio (0.0..1.0) or None."""
+        return self._beacon_ratio
+
+    def _beacon_rect(self, groove: QRect) -> QRectF | None:
+        if (
+            self._beacon_ratio is None
+            or self.maximum() <= self.minimum()
+            or groove.height() <= 6
+        ):
+            return None
+        beacon_h = 3.5
+        y = groove.top() + self._beacon_ratio * max(0.0, groove.height() - beacon_h)
+        return QRectF(float(groove.left()), float(y), float(groove.width()), beacon_h)
 
     def enterEvent(self, event):
         super().enterEvent(event)
@@ -259,6 +296,11 @@ class SteempegVerticalScrollBar(QScrollBar):
             self._press_grab_offset = pos.y() - thumb.top()
             self.setSliderDown(True)
         else:
+            beacon = self._beacon_rect(groove)
+            if beacon is not None and abs(float(pos.y()) - beacon.center().y()) <= 6.0:
+                self.beacon_clicked.emit()
+                event.accept()
+                return
             # Track click → jump thumb to this spot, then allow drag.
             self.setValue(self._value_for_click_y(pos.y(), groove))
             thumb = self._thumb_rect(groove)
@@ -317,6 +359,32 @@ class SteempegVerticalScrollBar(QScrollBar):
             color = self._chrome.thumb_hover_color if active else self._chrome.thumb_color
             painter.setBrush(accent_qcolor(color))
             painter.drawRoundedRect(QRectF(thumb), radius, radius)
+
+        beacon = self._beacon_rect(groove)
+        if beacon is not None:
+            cy = beacon.center().y()
+            inside_thumb = (
+                thumb.width() > 0
+                and thumb.height() > 0
+                and float(thumb.top()) <= cy <= float(thumb.bottom())
+            )
+            if inside_thumb:
+                inner_h = 2.5
+                inner_rect = QRectF(
+                    beacon.left(),
+                    cy - inner_h * 0.5,
+                    beacon.width(),
+                    inner_h,
+                )
+                painter.setBrush(QColor(255, 255, 255, 185))
+                painter.drawRoundedRect(inner_rect, inner_h * 0.5, inner_h * 0.5)
+            else:
+                halo_rect = beacon.adjusted(0.0, -1.0, 0.0, 1.0)
+                painter.setBrush(QColor(18, 18, 22, 170))
+                painter.drawRoundedRect(halo_rect, 2.5, 2.5)
+                beacon_color = accent_qcolor(QColor("#b29ae7")).lighter(125)
+                painter.setBrush(beacon_color)
+                painter.drawRoundedRect(beacon, 1.75, 1.75)
 
         painter.end()
 

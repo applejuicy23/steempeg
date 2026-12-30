@@ -164,6 +164,8 @@ class LibrarySortIconsMixin:
         if hasattr(self, "_sync_progressive_grid_filter_visibility"):
             self._sync_progressive_grid_filter_visibility()
         self.sync_grid_from_table_selection()
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps()
 
     def get_game_name(self, app_id, *, allow_fetch: bool = True):
         app_id = str(app_id)
@@ -597,6 +599,8 @@ class LibrarySortIconsMixin:
             set_stylesheet_if_changed(self.btn_view_grid, self.toggle_style_active)
 
         QTimer.singleShot(0, self._sync_library_scrollbars)
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps()
 
     def apply_clips_card_size(self) -> None:
         """Re-grid Clips cards for the current ``_clips_card_size``."""
@@ -655,3 +659,5 @@ class LibrarySortIconsMixin:
         if hasattr(self, "_sync_grid_card_visuals"):
             self._sync_grid_card_visuals()
         QTimer.singleShot(0, self._sync_library_scrollbars)
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps()

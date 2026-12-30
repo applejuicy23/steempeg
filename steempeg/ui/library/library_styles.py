@@ -216,6 +216,9 @@ def sync_library_scrollbars(host, *, force_hide: bool = False) -> None:
     hide = force_hide or scanning
     for view in _library_scroll_views(host):
         sync_library_vertical_scrollbar(view, force_hide=hide)
+        ctl = getattr(view, "_selection_jump_ctl", None)
+        if ctl is not None and hasattr(ctl, "schedule_sync"):
+            ctl.schedule_sync()
     sync_screenshots_vertical_scrollbar(
         getattr(host, "grid_screenshots", None), force_hide=hide
     )
@@ -264,6 +267,37 @@ def install_library_scroll_sync(host) -> None:
         view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         install_library_vertical_scrollbar(view)
     install_library_vertical_scrollbar(getattr(host, "grid_screenshots", None))
+
+    from steempeg.ui.library.selection_jump import install_selection_jump_controller
+
+    def _clips_busy() -> bool:
+        return bool(
+            getattr(host, "_clips_scan_active", False)
+            and not getattr(host, "_scan_append_new_only", False)
+        )
+
+    grid_clips = getattr(host, "grid_clips", None)
+    if grid_clips is not None:
+        def _materialize_clip_target(item) -> None:
+            if hasattr(host, "_materialize_clip_grid_item"):
+                host._materialize_clip_grid_item(item)
+            if hasattr(host, "_schedule_clips_viewport_refresh"):
+                host._schedule_clips_viewport_refresh(0)
+
+        install_selection_jump_controller(
+            grid_clips,
+            item_label="clip",
+            on_jump_materialize=_materialize_clip_target,
+            is_busy_fn=_clips_busy,
+        )
+    table_clips = getattr(getattr(host, "ui", None), "table_clips", None)
+    if table_clips is not None:
+        install_selection_jump_controller(
+            table_clips,
+            item_label="clip",
+            is_busy_fn=_clips_busy,
+        )
+
     container = getattr(host, "library_views_container", None)
     if container is not None:
         filt = LibraryScrollSyncFilter(host, container)

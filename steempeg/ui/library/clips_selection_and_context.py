@@ -347,6 +347,8 @@ class LibrarySelectionContextMixin:
             cell = self.ui.table_clips.item(row, 0)
             if cell:
                 self._saved_clips_selection_path = cell.data(Qt.UserRole) or ""
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps()
 
     def _sync_grid_card_visuals(self) -> None:
         """Paint selection on ClipCard widgets for every selected table row."""
@@ -387,6 +389,8 @@ class LibrarySelectionContextMixin:
             if bool(getattr(card, "_selected", False)) != want:
                 card.set_selected(want)
         self._clips_visual_selected_rows = set(selected_keys)
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps()
 
     @staticmethod
     def _clip_key(path) -> str:
@@ -604,6 +608,8 @@ class LibrarySelectionContextMixin:
             cell = self.ui.table_clips.item(row, 0)
             if cell:
                 self._saved_clips_selection_path = cell.data(Qt.UserRole) or ""
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps()
         if update_preview and hasattr(self.ui, 'table_clips') and self.ui.table_clips.currentRow() >= 0:
             self._schedule_clips_selection_preview()
         else:

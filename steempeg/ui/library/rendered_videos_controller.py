@@ -1059,6 +1059,8 @@ class RenderedVideosMixin:
             )
         self.build_rendered_grid()
         self._update_library_count_label()
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps()
 
     def _friendly_repeat_render_titles(self) -> bool:
         """True when a second export of one clip shows the game and the clip date."""
@@ -1369,6 +1371,8 @@ class RenderedVideosMixin:
         if not hasattr(self, "_sort_applied_by_panel"):
             self._sort_applied_by_panel = {}
         self._sort_applied_by_panel["rendered"] = int(idx)
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps()
 
     def show_rendered_filter_menu(self):
         from steempeg.ui.library.rendered_filters import RenderedFilterMenu
@@ -1422,6 +1426,8 @@ class RenderedVideosMixin:
             item.setSelected(row in selected_rows)
         self.grid_rendered.blockSignals(False)
         self._sync_rendered_grid_card_visuals()
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps()
 
     def _sync_rendered_table_from_grid_selection(self, *, keep_current_cell: bool = False) -> None:
         if not hasattr(self, "grid_rendered") or not hasattr(self, "table_rendered"):

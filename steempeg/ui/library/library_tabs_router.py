@@ -1802,6 +1802,55 @@ class LibraryTabsRouterMixin:
             if hasattr(self, "_update_start_button_label"):
                 self._update_start_button_label()
 
+    def _show_rendered_panel_for_source_jump(self) -> None:
+        """Switch to Rendered videos without clearing filters or interrupting playback."""
+        self._ensure_library_tab("rendered")
+        if getattr(self, "_library_panel_mode", None) == "":
+            self._set_library_chrome_controls_visible(True)
+        old_mode = getattr(self, "_library_panel_mode", "clips")
+        if old_mode == "rendered":
+            return
+        if old_mode in self._library_tabs:
+            self._stash_library_tab_selection(old_mode)
+            self._stash_sort_for_panel(old_mode)
+        self._library_panel_mode = "rendered"
+        for key, tab in self._library_tabs.items():
+            tab.set_active(key == "rendered")
+        if hasattr(self, "library_stack"):
+            self.library_stack.setCurrentIndex(self._library_stack_index_for("rendered"))
+        self._ensure_rendered_widgets()
+        self._sync_library_view_toggle_for_mode()
+        self._sync_sort_combo_for_panel()
+        self._restore_sort_for_panel("rendered")
+        self._update_library_count_label()
+        self._sync_library_mode_chrome()
+        self._sync_library_footer_for_mode()
+        if hasattr(self, "update_final_setup"):
+            self.update_final_setup()
+            if hasattr(self, "_update_start_button_label"):
+                self._update_start_button_label()
+        self._sync_library_selection_jumps()
+
+    def _sync_library_selection_jumps(self, *, theme: bool = False, scale=None) -> None:
+        """Refresh installed scrollbar beacons and floating jump buttons."""
+        ui = getattr(self, "ui", None)
+        views = (
+            getattr(self, "grid_clips", None),
+            getattr(ui, "table_clips", None) if ui is not None else None,
+            getattr(self, "grid_rendered", None),
+            getattr(self, "table_rendered", None),
+        )
+        for view in views:
+            ctl = getattr(view, "_selection_jump_ctl", None) if view is not None else None
+            if ctl is None:
+                continue
+            if scale is not None and hasattr(ctl, "apply_scale"):
+                ctl.apply_scale(scale)
+            if theme and hasattr(ctl, "refresh_theme"):
+                ctl.refresh_theme()
+            if hasattr(ctl, "schedule_sync"):
+                ctl.schedule_sync()
+
     def wrap_library_views_in_stack(self, views_layout: QVBoxLayout):
         """Move clips table/grid into page 0 of a stacked widget."""
         self.clips_page = QWidget()
@@ -1860,6 +1909,20 @@ class LibraryTabsRouterMixin:
         self.table_rendered.setStyleSheet(library_table_stylesheet())
         install_library_vertical_scrollbar(self.table_rendered)
 
+        from steempeg.ui.library.selection_jump import install_selection_jump_controller
+
+        def _rendered_busy() -> bool:
+            return bool(
+                getattr(self, "_rendered_scan_active", False)
+                and not getattr(self, "_rendered_scan_append_new_only", False)
+            )
+
+        install_selection_jump_controller(
+            self.table_rendered,
+            item_label="video",
+            is_busy_fn=_rendered_busy,
+        )
+
         self.grid_rendered = QListWidget()
         self.grid_rendered.setViewMode(QListWidget.ViewMode.IconMode)
         self.grid_rendered.setResizeMode(QListWidget.ResizeMode.Adjust)
@@ -1872,6 +1935,19 @@ class LibraryTabsRouterMixin:
         self.grid_rendered.setMovement(QListWidget.Movement.Static)
         self.grid_rendered.setStyleSheet(library_grid_stylesheet())
         install_library_vertical_scrollbar(self.grid_rendered)
+
+        def _materialize_rendered_target(item) -> None:
+            if hasattr(self, "_materialize_rendered_grid_item"):
+                self._materialize_rendered_grid_item(item)
+            if hasattr(self, "_schedule_rendered_viewport_refresh"):
+                self._schedule_rendered_viewport_refresh(0)
+
+        install_selection_jump_controller(
+            self.grid_rendered,
+            item_label="video",
+            on_jump_materialize=_materialize_rendered_target,
+            is_busy_fn=_rendered_busy,
+        )
 
         self.table_rendered.itemSelectionChanged.connect(self.update_rendered_selection)
         self.table_rendered.itemSelectionChanged.connect(self._sync_rendered_grid_from_table)

@@ -150,6 +150,8 @@ class ShellThemeHeaderMixin:
                 self.refresh_render_queue_panel()
             if hasattr(self, "update_playback_badge"):
                 self.update_playback_badge()
+            if hasattr(self, "_sync_library_selection_jumps"):
+                self._sync_library_selection_jumps(theme=True)
         tb = getattr(getattr(self, "ui", None), "title_bar", None)
         if tb is None:
             tb = getattr(self, "title_bar", None)
@@ -1181,6 +1183,8 @@ class ShellThemeHeaderMixin:
             _theme_style(ui.table_clips, table_qss)
         if hasattr(self, "table_rendered"):
             _theme_style(self.table_rendered, table_qss)
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps(theme=True)
 
     def _refresh_open_settings_dialogs(self) -> None:
         """Live-tint open Settings and other themeable dialogs during theme preview / Save."""
@@ -1724,6 +1728,8 @@ class ShellThemeHeaderMixin:
             btn = getattr(self, attr, None)
             if btn is not None:
                 tok.reattach_tooltip_style(btn)
+        if hasattr(self, "_sync_library_selection_jumps"):
+            self._sync_library_selection_jumps(scale=scale)
 
     def _apply_dark_shell(self):
         """Paint every major shell widget dark so unsettled layout never flashes white."""
