@@ -469,7 +469,8 @@ class LibrarySelectionContextMixin:
             return
         self._clips_preview_gen = getattr(self, "_clips_preview_gen", 0) + 1
         gen = self._clips_preview_gen
-        delay_ms = max(16, int(tok.CARD_PRESS_DURATION_MS))
+        # One frame lets the selection ring paint before clip open starts.
+        delay_ms = 16
         QTimer.singleShot(delay_ms, lambda g=gen: self._run_clips_selection_preview(g))
 
     def _show_pending_clip_open_loading(self) -> None:

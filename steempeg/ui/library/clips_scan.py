@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from PySide6.QtCore import Qt, QRect, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QRect, QTimer
 from PySide6.QtGui import QIcon, QImage
 from PySide6.QtWidgets import QListWidgetItem, QTableWidgetItem
 from steempeg.core import games
@@ -223,10 +223,11 @@ class LibraryClipsScanMixin:
         if hasattr(self, "refresh_render_queue_panel"):
             self.refresh_render_queue_panel()
 
-        # 4. Rescan folders. Progressive is launch-only — Refresh runs Full.
+        # 4. Rescan folders. Full Refresh forces ffprobe re-checks but keeps
+        # viewport-lazy cards so the library unlocks immediately.
         self._stop_clip_poster_backfill()
         self._startup_refresh_steam_meta = True
-        self.scan_clips(fast=False, lazy_cards=False)
+        self.scan_clips(fast=False, force_health=True, lazy_cards=True)
 
     def _insert_scanned_clip_row(self, row: ScannedClip) -> int:
         """Append one scanned clip to the hidden table (+ grid card). Returns row index."""
@@ -1201,7 +1202,7 @@ class LibraryClipsScanMixin:
             batch = 12
         elif getattr(self, "_clips_progressive_active", False):
             # Placeholders only — cheap enough for bigger batches.
-            batch = 24
+            batch = 64
         else:
             batch = 4
         inserted_before = int(getattr(self, "_scan_inserted", 0))
@@ -1287,7 +1288,11 @@ class LibraryClipsScanMixin:
         if pending:
             self._scan_flush_scheduled = True
             # Yield so maximize / density layout can paint between batches.
-            delay = 0 if getattr(self, "_scan_snapshot_restore", False) else 20
+            delay = (
+                0
+                if getattr(self, "_scan_snapshot_restore", False)
+                else (4 if getattr(self, "_clips_progressive_active", False) else 20)
+            )
             QTimer.singleShot(delay, lambda g=generation: self._flush_scanned_clips(g))
             return
 
@@ -1548,6 +1553,11 @@ class LibraryClipsScanMixin:
             not quiet_append or added_count > 0 or light_pruned
         ):
             self.sync_library_filter_view()
+
+        if getattr(self, "_clips_progressive_active", False) and hasattr(
+            self, "_schedule_clips_viewport_refresh"
+        ):
+            self._schedule_clips_viewport_refresh(0)
 
         logging.info(
             "Library scan: roots=%s clips=%d healthy=%d issues=%d dead=%d "
@@ -1942,6 +1952,7 @@ class LibraryClipsScanMixin:
         fast: bool = True,
         from_cache: bool = False,
         lazy_cards: bool = False,
+        force_health: bool | None = None,
     ):
         """Scan library roots on a background thread with live progress in the status bar.
 
@@ -2041,6 +2052,7 @@ class LibraryClipsScanMixin:
             self.game_names_cache,
             fast=fast,
             from_cache=from_cache,
+            force_health=force_health,
             parent=self.ui,
         )
         self._library_scan_worker = worker
@@ -2146,16 +2158,52 @@ class LibraryClipsScanMixin:
         if not hasattr(self, 'grid_clips') or not hasattr(self.ui, 'table_clips'):
             return
 
+        # Snapshot selected clips BEFORE clear() so clearing the grid never wipes
+        # table selection (e.g. during DEAD -> Cured rebuilds).
+        table = self.ui.table_clips
+        selected_keys = (
+            set(self._table_selected_clip_keys())
+            if hasattr(self, "_table_selected_clip_keys")
+            else set()
+        )
+        if not selected_keys and getattr(self, "_library_panel_mode", "clips") == "clips":
+            preview = getattr(self, "_preview_clip_path", None)
+            if preview:
+                preview_key = self._clip_key(preview)
+                for row in range(table.rowCount()):
+                    cell = table.item(row, 0)
+                    if cell is not None and self._clip_key(cell.data(Qt.UserRole)) == preview_key:
+                        selected_keys.add(preview_key)
+                        break
+
         # Items get destroyed below — drop the stale Shift anchor or range-select breaks.
         self._grid_anchor_item = None
         self._grid_anchor_index = -1
         self._clips_visual_selected_rows = set()
         if hasattr(self, "stop_clip_card_hover_preview"):
             self.stop_clip_card_hover_preview()
-        self.grid_clips.clear()
 
-        for row in range(self.ui.table_clips.rowCount()):
-            self._append_grid_card_for_row(row)
+        prev_in_progress = getattr(self, "_grid_select_in_progress", False)
+        self._grid_select_in_progress = True
+        try:
+            with QSignalBlocker(self.grid_clips):
+                self.grid_clips.clear()
+                for row in range(table.rowCount()):
+                    self._append_grid_card_for_row(row)
+                if selected_keys:
+                    for i in range(self.grid_clips.count()):
+                        item = self.grid_clips.item(i)
+                        if item is not None and self._grid_item_clip_key(item) in selected_keys:
+                            item.setSelected(True)
+            if selected_keys and hasattr(self, "_table_selected_clip_keys"):
+                if not self._table_selected_clip_keys() and hasattr(
+                    self, "sync_table_from_grid_selection"
+                ):
+                    self.sync_table_from_grid_selection(keep_current_cell=True)
+            if hasattr(self, "_sync_clip_card_selection_visuals"):
+                self._sync_clip_card_selection_visuals()
+        finally:
+            self._grid_select_in_progress = prev_in_progress
 
         # Progressive mode only plants empty placeholders — rematerialize the
         # viewport or a mid-session rebuild (e.g. DEAD→Cured) leaves the grid blank

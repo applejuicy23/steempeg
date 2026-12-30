@@ -592,8 +592,10 @@ class LibraryFoldersWatchMixin:
             else:
                 for path in added:
                     self._include_library_root_in_saved_folders(path)
-            # New Steam folders: Full scan (same as Choose/Add folder).
-            self.scan_clips(announce_duplicates=True, fast=False)
+            # New Steam folders: probe new/changed clips (reuse cached health) with lazy cards.
+            self.scan_clips(
+                announce_duplicates=True, fast=False, force_health=False, lazy_cards=True
+            )
             steempeg_information(
                 self.ui,
                 "Steam folders found",
@@ -649,8 +651,10 @@ class LibraryFoldersWatchMixin:
         # chips would hide every clip until Refresh).
         if was_empty:
             self._reset_clips_filter_memory()
-        # First / primary folder: Full scan (ffprobe + Steam meta).
-        self.scan_clips(announce_duplicates=True, fast=False)
+        # First / primary folder: probe new/changed clips (reuse cached health) with lazy cards.
+        self.scan_clips(
+            announce_duplicates=True, fast=False, force_health=False, lazy_cards=True
+        )
 
     def add_clips_folder(self):
         """Append another folder to the library scan list."""
@@ -680,8 +684,10 @@ class LibraryFoldersWatchMixin:
             # New root must not stay invisible under a Folders filter that only
             # listed the older roots (looked like "only the last folder counts").
             self._include_library_root_in_saved_folders(folder)
-        # New folder: Full scan so health + icons land once.
-        self.scan_clips(announce_duplicates=True, fast=False)
+        # New folder: probe new/changed clips (reuse cached health) with lazy cards.
+        self.scan_clips(
+            announce_duplicates=True, fast=False, force_health=False, lazy_cards=True
+        )
 
     def _include_library_root_in_saved_folders(self, path: str) -> None:
         """Append a newly added library root to an active Folders filter list."""
@@ -723,7 +729,9 @@ class LibraryFoldersWatchMixin:
         # chips pointed at the removed root left a blank library (badge still
         # active) until the user hit Refresh by hand.
         self._reset_clips_filter_memory()
-        self.scan_clips(announce_duplicates=True, fast=False)
+        self.scan_clips(
+            announce_duplicates=True, fast=False, force_health=False, lazy_cards=True
+        )
 
     def clear_clips_folders(self):
         """Drop every saved library root."""
