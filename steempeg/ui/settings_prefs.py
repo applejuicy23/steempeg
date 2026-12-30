@@ -1804,6 +1804,12 @@ def configure_runtime_prefs(settings: dict | None = None) -> None:
     _runtime_markers_on_strip = load_markers_on_strip(settings)
     _runtime_test_new_fullscreen = load_test_new_fullscreen(settings)
     try:
+        from steempeg.ui.player_hotkeys import load_player_hotkeys, set_player_hotkeys
+
+        set_player_hotkeys(load_player_hotkeys(settings))
+    except Exception:
+        logging.exception("configure player hotkeys failed")
+    try:
         from steempeg.infra.locale_time import configure_display_time
 
         configure_display_time(settings)

@@ -253,6 +253,8 @@ class SettingsPersistMixin:
 
     def _discard_form_edits(self) -> None:
         """Restore the saved field values on the hidden form so it can be reused."""
+        from steempeg.ui.player_hotkeys import HotkeyCaptureButton
+
         current = self._settings_form_values()
         for name, saved in self._applied_form_values.items():
             if current[name] == saved:
@@ -284,11 +286,17 @@ class SettingsPersistMixin:
             elif isinstance(widget, QSpinBox):
                 with QSignalBlocker(widget):
                     widget.setValue(saved)
+            elif isinstance(widget, HotkeyCaptureButton):
+                widget.set_binding(saved, emit=False)
             else:
                 widget.setText(saved)
         # Combo signals keep local descriptions current but also arm live previews.
         self._stop_visual_preview_timers()
         self._refresh_export_folder_hint()
+        if hasattr(self, "_hotkey_status_label"):
+            self._hotkey_status_label.setVisible(False)
+        if hasattr(self, "_sync_hotkey_reset_button"):
+            self._sync_hotkey_reset_button()
         self._update_apply_state()
 
     def _stop_visual_preview_timers(self) -> None:
@@ -655,6 +663,20 @@ class SettingsPersistMixin:
             self._app.screenshots_dir = shots
 
         pending[KEY_HWDEC_PREVIEW] = normalize_hwdec_preview(self._combo_hwdec.currentData())
+
+        hk_buttons = getattr(self, "_hotkey_buttons", None)
+        if hk_buttons:
+            from steempeg.ui.player_hotkeys import (
+                KEY_PLAYER_HOTKEYS,
+                normalize_player_hotkeys,
+                set_player_hotkeys,
+            )
+
+            normalized_hk = normalize_player_hotkeys(
+                {aid: btn.binding() for aid, btn in hk_buttons.items()}
+            )
+            pending[KEY_PLAYER_HOTKEYS] = normalized_hk
+            set_player_hotkeys(normalized_hk)
 
         dev_mode = normalize_dev_mode(self._chk_dev_mode.isChecked())
         steempeg_pro = normalize_steempeg_pro(getattr(self, "_steempeg_pro", False))

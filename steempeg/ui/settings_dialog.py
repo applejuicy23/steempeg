@@ -782,7 +782,7 @@ class SettingsDialog(SettingsPaneLayoutMixin, SettingsPreviewsMixin, SettingsPer
         export_row.addWidget(btn_browse_export, 0)
         export_row.addWidget(btn_clear_export, 0)
         g.addLayout(export_row)
-        self._export_folder_hint = self._hint("", inline=True)
+        self._export_folder_hint = self._hint("", inline=True, parent=general)
         self._export_folder_hint.setProperty("helper_when_outside", True)
         g.addWidget(self._export_folder_hint)
         self._refresh_export_folder_hint()
@@ -999,7 +999,7 @@ class SettingsDialog(SettingsPaneLayoutMixin, SettingsPreviewsMixin, SettingsPer
             )
         g.addWidget(self._chk_deck_controls)
 
-        self._deck_style_host = QWidget()
+        self._deck_style_host = QWidget(general)
         self._deck_style_host.setStyleSheet("background: transparent;")
         style_row = QHBoxLayout(self._deck_style_host)
         style_row.setContentsMargins(0, 0, 0, 0)
@@ -1032,6 +1032,64 @@ class SettingsDialog(SettingsPaneLayoutMixin, SettingsPreviewsMixin, SettingsPer
         self._chk_deck_controls.toggled.connect(self._sync_deck_style_rows)
         self._combo_deck_style.currentIndexChanged.connect(self._sync_deck_style_rows)
         self._sync_deck_style_rows()
+
+        from steempeg.ui.player_hotkeys import (
+            HOTKEY_ACTIONS,
+            HotkeyCaptureButton,
+            load_player_hotkeys,
+        )
+
+        g.addWidget(self._section("Keyboard shortcuts"))
+        g.addWidget(
+            self._hint(
+                "Click a shortcut button and press a key to rebind. "
+                "Backspace or Delete clears it; Esc cancels. "
+                "Shortcuts are ignored while typing in text fields. "
+                "In Multi-Trim, I / O / J target the active segment."
+            )
+        )
+        saved_hotkeys = load_player_hotkeys(settings)
+        self._hotkey_buttons: dict[str, HotkeyCaptureButton] = {}
+        for action_id, label, _default_key, desc in HOTKEY_ACTIONS:
+            hk_row = QHBoxLayout()
+            hk_row.setSpacing(8)
+            hk_lbl = QLabel(label, general)
+            hk_lbl.setStyleSheet(_HINT.replace(tok.TEXT_MUTED, tok.TEXT_PRIMARY))
+            hk_lbl.setToolTip(desc)
+            btn_hk = HotkeyCaptureButton(action_id, saved_hotkeys.get(action_id, ""), general)
+            btn_hk.setAccessibleName(f"Hotkey: {label}")
+            btn_hk.setToolTip(desc)
+            btn_hk.binding_changed.connect(
+                lambda val, aid=action_id: self._on_hotkey_binding_changed(aid, val)
+            )
+            self._hotkey_buttons[action_id] = btn_hk
+
+            btn_clear = QPushButton("×", general)
+            btn_clear.setObjectName("HotkeyClearButton")
+            btn_clear.setFixedSize(30, 30)
+            btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_clear.setAccessibleName(f"Clear hotkey: {label}")
+            btn_clear.setToolTip(f"Unbind {label}")
+            btn_clear.clicked.connect(lambda _checked=False, b=btn_hk: b.set_binding("", emit=True))
+
+            hk_row.addWidget(hk_lbl, 1)
+            hk_row.addWidget(btn_hk, 0)
+            hk_row.addWidget(btn_clear, 0)
+            g.addLayout(hk_row)
+
+        self._hotkey_status_label = self._hint("", optional=False, inline=True, parent=general)
+        g.addWidget(self._hotkey_status_label)
+        self._hotkey_status_label.setVisible(False)
+
+        hk_reset_row = QHBoxLayout()
+        hk_reset_row.setSpacing(8)
+        self._btn_reset_hotkeys = QPushButton("Reset shortcuts to defaults", general)
+        self._btn_reset_hotkeys.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_reset_hotkeys.clicked.connect(self._reset_player_hotkeys)
+        hk_reset_row.addWidget(self._btn_reset_hotkeys, 0)
+        hk_reset_row.addStretch(1)
+        g.addLayout(hk_reset_row)
+        self._sync_hotkey_reset_button()
 
         restart_row = QHBoxLayout()
         restart_row.setSpacing(8)
@@ -2450,7 +2508,13 @@ class SettingsDialog(SettingsPaneLayoutMixin, SettingsPreviewsMixin, SettingsPer
         return lbl
 
     @staticmethod
-    def _hint(text: str, *, optional: bool = True, inline: bool = False) -> QWidget:
+    def _hint(
+        text: str,
+        *,
+        optional: bool = True,
+        inline: bool = False,
+        parent: QWidget | None = None,
+    ) -> QWidget:
         """Explanation for one setting.
 
         The usual result is a ? circle. ``inline`` and ``optional=False`` keep
@@ -2460,8 +2524,8 @@ class SettingsDialog(SettingsPaneLayoutMixin, SettingsPreviewsMixin, SettingsPer
         if not inline and optional:
             from steempeg.ui.widgets.setting_help import SettingHelpButton
 
-            return SettingHelpButton(text)
-        row = QWidget()
+            return SettingHelpButton(text, parent=parent)
+        row = QWidget(parent)
         row.setStyleSheet("background: transparent;")
         if optional:
             row.setProperty("settings_helper", True)
@@ -2526,3 +2590,59 @@ class SettingsDialog(SettingsPaneLayoutMixin, SettingsPreviewsMixin, SettingsPer
             else:
                 widget.setVisible(show)
         self._sync_deck_style_rows()
+
+    def _on_hotkey_binding_changed(self, action_id: str, new_value: str) -> None:
+        """Resolve conflicts when a shortcut is assigned to a different action."""
+        from steempeg.ui.player_hotkeys import (
+            HOTKEY_ACTION_LABELS,
+            format_hotkey_display,
+        )
+
+        buttons = getattr(self, "_hotkey_buttons", {})
+        status = getattr(self, "_hotkey_status_label", None)
+        reassigned_from: list[str] = []
+        if new_value:
+            fold = new_value.casefold()
+            for other_id, other_btn in buttons.items():
+                if other_id == action_id:
+                    continue
+                other_val = other_btn.binding()
+                if other_val and other_val.casefold() == fold:
+                    other_btn.set_binding("", emit=False)
+                    reassigned_from.append(HOTKEY_ACTION_LABELS.get(other_id, other_id))
+        if status is not None:
+            if reassigned_from:
+                names = ", ".join(reassigned_from)
+                self._set_hint_text(
+                    status,
+                    f"Reassigned '{format_hotkey_display(new_value)}' from {names}.",
+                )
+                status.setVisible(True)
+            else:
+                status.setVisible(False)
+        self._sync_hotkey_reset_button()
+        self._update_apply_state()
+
+    def _reset_player_hotkeys(self) -> None:
+        """Reset all player shortcut fields in the form to their defaults."""
+        from steempeg.ui.player_hotkeys import DEFAULT_PLAYER_HOTKEYS
+
+        buttons = getattr(self, "_hotkey_buttons", {})
+        for action_id, btn in buttons.items():
+            btn.set_binding(DEFAULT_PLAYER_HOTKEYS.get(action_id, ""), emit=False)
+        status = getattr(self, "_hotkey_status_label", None)
+        if status is not None:
+            status.setVisible(False)
+        self._sync_hotkey_reset_button()
+        self._update_apply_state()
+
+    def _sync_hotkey_reset_button(self) -> None:
+        """Enable Reset only when at least one binding differs from defaults."""
+        btn_reset = getattr(self, "_btn_reset_hotkeys", None)
+        buttons = getattr(self, "_hotkey_buttons", None)
+        if btn_reset is None or not buttons:
+            return
+        from steempeg.ui.player_hotkeys import DEFAULT_PLAYER_HOTKEYS
+
+        current = {aid: btn.binding() for aid, btn in buttons.items()}
+        btn_reset.setEnabled(current != DEFAULT_PLAYER_HOTKEYS)

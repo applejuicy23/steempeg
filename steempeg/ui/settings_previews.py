@@ -144,6 +144,8 @@ class SettingsPreviewsMixin:
         about_accent = ut.about_accent_button_stylesheet()
         pro_action_qss = _pro_action_button_stylesheet()
         pro_kofi_qss = _pro_kofi_support_stylesheet()
+        from steempeg.ui.player_hotkeys import HotkeyCaptureButton
+
         for index, btn in enumerate(self.findChildren(QPushButton)):
             if index % 8 == 0:
                 yield
@@ -152,6 +154,12 @@ class SettingsPreviewsMixin:
             # paint the disc themselves).
             if isinstance(btn, _TrafficLight):
                 btn.update()
+                continue
+            if isinstance(btn, HotkeyCaptureButton):
+                btn.apply_theme()
+                continue
+            if btn.objectName() == "HotkeyClearButton":
+                ut.set_stylesheet_if_changed(btn, sec_qss + "QPushButton { padding: 0px; }")
                 continue
             if btn.objectName() == settings_layouts.RAIL_BUTTON_OBJECT_NAME:
                 continue
@@ -292,7 +300,15 @@ class SettingsPreviewsMixin:
         sec_qss = ut.settings_dialog_secondary_button_stylesheet()
         pro_action_qss = _pro_action_button_stylesheet()
         pro_kofi_qss = _pro_kofi_support_stylesheet()
+        from steempeg.ui.player_hotkeys import HotkeyCaptureButton
+
         for btn in scroll.findChildren(QPushButton):
+            if isinstance(btn, HotkeyCaptureButton):
+                btn.apply_theme()
+                continue
+            if btn.objectName() == "HotkeyClearButton":
+                ut.set_stylesheet_if_changed(btn, sec_qss + "QPushButton { padding: 0px; }")
+                continue
             if btn.objectName() in ("ProPromoGetBtn", "ProPromoOffBtn"):
                 ut.set_stylesheet_if_changed(btn, pro_action_qss)
                 continue

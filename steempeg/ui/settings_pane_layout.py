@@ -212,14 +212,16 @@ class SettingsPaneLayoutMixin:
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         logo.setStyleSheet("background: transparent; border: none;")
         from steempeg.ui.icon_shape import ICON_SHAPE_CIRCLE, shaped_game_icon_pixmap
+        from steempeg.ui.pro_appearance import is_festive_season
 
         pix = app_logo_pixmap(48, dpr=1.0)
         if pix is None or pix.isNull():
             from PySide6.QtGui import QPixmap
 
             pix = QPixmap(get_resource_path("logo.png"))
-        # logo.png is a disc on an opaque square — mask corners for the red banner.
-        if pix is not None and not pix.isNull():
+        # logo.png is a disc on an opaque square — mask corners for the red banner,
+        # but keep festive artwork uncropped so the Santa hat stays visible.
+        if pix is not None and not pix.isNull() and not is_festive_season():
             pix = shaped_game_icon_pixmap(pix, 48, ICON_SHAPE_CIRCLE)
         apply_square_icon(logo, pix, 48)
         head.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -502,6 +504,11 @@ class SettingsPaneLayoutMixin:
         self._apply_controls.update({
             f"pane_{name}": spin for name, spin in getattr(self, "_pane_spins", {}).items()
         })
+        from steempeg.ui.player_hotkeys import HotkeyCaptureButton
+
+        self._apply_controls.update({
+            f"hotkey_{aid}": btn for aid, btn in getattr(self, "_hotkey_buttons", {}).items()
+        })
         for widget in self._apply_controls.values():
             if isinstance(widget, QComboBox):
                 widget.currentIndexChanged.connect(self._update_apply_state)
@@ -509,6 +516,8 @@ class SettingsPaneLayoutMixin:
                 widget.toggled.connect(self._update_apply_state)
             elif isinstance(widget, QSpinBox):
                 widget.valueChanged.connect(self._update_apply_state)
+            elif isinstance(widget, HotkeyCaptureButton):
+                widget.binding_changed.connect(self._update_apply_state)
             else:
                 widget.textChanged.connect(self._update_apply_state)
         self._reset_apply_baseline()
@@ -568,6 +577,8 @@ class SettingsPaneLayoutMixin:
 
     def _settings_form_values(self) -> dict:
         """Read all editable settings, including fields without live previews."""
+        from steempeg.ui.player_hotkeys import HotkeyCaptureButton
+
         values = {}
         for name, widget in self._apply_controls.items():
             if isinstance(widget, QComboBox):
@@ -576,6 +587,8 @@ class SettingsPaneLayoutMixin:
                 values[name] = widget.isChecked()
             elif isinstance(widget, QSpinBox):
                 values[name] = widget.value()
+            elif isinstance(widget, HotkeyCaptureButton):
+                values[name] = widget.binding()
             else:
                 values[name] = widget.text()
         values["workspace_session_override"] = getattr(self, "_workspace_session_override", None)
