@@ -5,6 +5,7 @@ constructor, so it carries no reference back to the application or its widgets. 
 Qt-free command-building and execution logic will later move into render/command.py
 and render/job.py; for now the whole worker lives here in the Qt layer.
 """
+import json
 import logging
 import math
 import os
@@ -107,9 +108,10 @@ def _copy_timeline_ok(info: dict, expected_seconds: float) -> bool:
         if audio:
             audio_start = float(audio["start_time"])
             audio_end = audio_start + float(audio["duration"])
-            # Steam's final AAC chunk typically extends 0.2-0.4s past the last
-            # video frame; allow small tail differences while rejecting real clock skew.
-            if not (abs(start - audio_start) <= 0.1 and abs(end - audio_end) <= 0.6):
+            # Steam's final AAC chunk typically extends ~0.2s past the last
+            # video frame; allow small framing differences while rejecting real
+            # start skew or trailing audio tails.
+            if not (abs(start - audio_start) <= 0.1 and abs(end - audio_end) <= 0.35):
                 return False
             media_start = min(start, audio_start)
             media_end = max(end, audio_end)
@@ -118,9 +120,221 @@ def _copy_timeline_ok(info: dict, expected_seconds: float) -> bool:
             media_end = end
         media_span = media_end - media_start
         fmt_dur = float(info["format"]["duration"])
-        return abs(fmt_dur - media_span) <= 0.1 and abs(fmt_dur - duration) <= 0.6
+        return abs(fmt_dur - media_span) <= 0.1 and abs(fmt_dur - duration) <= 0.35
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def _detect_dead_opening_cut_sec(
+    ffprobe_exe: str,
+    media_path: str,
+    v_start: float,
+    a_start: float,
+    *,
+    run=None,
+) -> float | None:
+    """Return a clean keyframe cut time when video stalls before late audio starts.
+
+    Steam captures with an A/V start offset often emit an orphan keyframe at
+    ``0.0s`` followed by a 1.5–2.1s frozen gap before continuous video and audio
+    begin together. When the opening is genuinely continuous (no stall), return
+    ``None`` so the caller falls back to prepending leading silence instead.
+    """
+    try:
+        av_delta = float(a_start) - float(v_start)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(av_delta) and av_delta > 0.1):
+        return None
+
+    window = min(float(a_start) + 5.0, 20.0)
+    argv = [
+        ffprobe_exe,
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "packet=pts_time,dts_time,flags",
+        "-read_intervals",
+        f"0%{window:.3f}",
+        "-of",
+        "json",
+        media_path,
+    ]
+    try:
+        if run is not None:
+            raw = run(argv)
+        else:
+            raw = subprocess.check_output(
+                argv,
+                text=True,
+                stderr=subprocess.DEVNULL,
+                creationflags=0x08000000 if sys.platform == "win32" else 0,
+                timeout=15,
+            )
+        payload = json.loads(raw or "{}")
+    except Exception:
+        return None
+
+    frames: list[tuple[float, bool]] = []
+    for pkt in payload.get("packets") or []:
+        pts_raw = pkt.get("pts_time")
+        if pts_raw in (None, "", "N/A"):
+            continue
+        try:
+            pts = float(pts_raw)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(pts):
+            continue
+        flags = str(pkt.get("flags") or "")
+        frames.append((pts, "K" in flags))
+
+    if len(frames) < 4:
+        return None
+    frames.sort(key=lambda item: item[0])
+
+    max_leading_gap = 0.0
+    for idx in range(len(frames) - 1):
+        pts = frames[idx][0]
+        if pts < a_start + 0.25:
+            gap = frames[idx + 1][0] - pts
+            if gap > max_leading_gap:
+                max_leading_gap = gap
+
+    pre_audio_count = sum(1 for pts, _ in frames if pts < a_start)
+    leading_fps = pre_audio_count / av_delta
+    if not (max_leading_gap >= 0.25 or (av_delta >= 0.4 and leading_fps < 5.0)):
+        return None
+
+    max_pts = a_start + 3.5
+
+    def _find_clean_keyframe(min_pts: float) -> int | None:
+        for idx, (pts, is_kf) in enumerate(frames):
+            if not is_kf or pts < min_pts or pts > max_pts:
+                continue
+            if idx + 1 < len(frames) and frames[idx + 1][0] - pts >= 0.25:
+                continue
+            return idx
+        return None
+
+    kf_idx = _find_clean_keyframe(a_start - 0.02)
+    if kf_idx is None:
+        kf_idx = _find_clean_keyframe(a_start - 0.05)
+    if kf_idx is None:
+        return None
+
+    kf_pts = frames[kf_idx][0]
+    next_kf_pts = next(
+        (pts for pts, is_kf in frames[kf_idx + 1 :] if is_kf),
+        None,
+    )
+    if next_kf_pts is not None:
+        return min(kf_pts + 0.001, (kf_pts + next_kf_pts) / 2.0)
+    return kf_pts + 0.001
+
+
+def _build_direct_copy_remux_cmd(
+    ffmpeg_exe: str,
+    safe_in: str,
+    safe_out: str,
+    *,
+    probe_info: dict | None = None,
+    mute_audio: bool = False,
+    audio_format: str = "Copy",
+    audio_bitrate_kbps: str = "192k",
+    dead_opening_cut_sec: float | None = None,
+) -> tuple[str, str]:
+    """Build Stage-2 Direct Copy finalize command with A/V alignment and ``-shortest``.
+
+    Returns ``(cmd, mode)`` where ``mode`` is one of ``"trim_early_audio"``,
+    ``"trim_dead_opening"``, ``"delay_late_audio"``, or ``"copy_shortest"``.
+    """
+    ext = os.path.splitext(safe_out)[1].lower()
+    faststart = "-movflags +faststart " if ext in {".mp4", ".m4v", ".mov"} else ""
+
+    v_start: float | None = None
+    a_start: float | None = None
+    if probe_info and not mute_audio:
+        video = probe_info.get("video") or {}
+        audio = probe_info.get("audio") or {}
+        if video and audio:
+            try:
+                vs = float(video["start_time"])
+                as_ = float(audio["start_time"])
+                if math.isfinite(vs) and math.isfinite(as_):
+                    v_start, a_start = vs, as_
+            except (KeyError, TypeError, ValueError):
+                pass
+
+    if v_start is not None and a_start is not None:
+        av_delta = a_start - v_start
+        if av_delta < -0.1 and v_start > 0.05:
+            # Audio starts earlier than video: drop orphan leading audio while
+            # shifting video to 0.000s so both streams start in sync losslessly.
+            cmd = (
+                f'"{ffmpeg_exe}" -itsoffset {-v_start:.6f} -i "{safe_in}" '
+                f'-ss {v_start:.6f} -i "{safe_in}" '
+                f"-map 0:v:0 -map 1:a:0 -c copy -shortest "
+                f"-avoid_negative_ts make_zero -fflags +genpts {faststart}"
+                f'-y "{safe_out}"'
+            )
+            return cmd, "trim_early_audio"
+        if av_delta > 0.1:
+            if (
+                dead_opening_cut_sec is not None
+                and math.isfinite(dead_opening_cut_sec)
+                and dead_opening_cut_sec > 0
+            ):
+                # Steam A/V offset clip with a frozen opening gap: trim cleanly
+                # at the first live keyframe once audio starts so playback begins
+                # immediately with video and audio in sync.
+                cmd = (
+                    f'"{ffmpeg_exe}" -ss {dead_opening_cut_sec:.6f} -i "{safe_in}" '
+                    f"-map 0:v:0 -map 0:a:0 -c copy -shortest "
+                    f"-avoid_negative_ts make_zero -fflags +genpts {faststart}"
+                    f'-y "{safe_out}"'
+                )
+                return cmd, "trim_dead_opening"
+            # Audio starts later than video: keep video lossless (-c:v copy)
+            # and prepend exact leading silence via anullsrc + concat (avoids
+            # FFmpeg adelay deadlocks on MKV inputs with sparse/offset audio).
+            v_shift = f"-itsoffset {-v_start:.6f} " if v_start > 0.05 else ""
+            audio_meta = (probe_info or {}).get("audio") or {}
+            try:
+                sr = int(audio_meta.get("sample_rate") or 48000)
+                if sr <= 0:
+                    sr = 48000
+            except (TypeError, ValueError):
+                sr = 48000
+            try:
+                ch = int(audio_meta.get("channels") or 2)
+            except (TypeError, ValueError):
+                ch = 2
+            cl = "mono" if ch == 1 else "stereo"
+            eff_audio_fmt = "AAC" if audio_format == "Copy" else audio_format
+            reencode_audio = build_audio_args(eff_audio_fmt, audio_bitrate_kbps, False).strip()
+            fc = (
+                f"[0:a:0]aformat=sample_rates={sr}:channel_layouts={cl},asetpts=PTS-STARTPTS[a0];"
+                f"[1:a:0][a0]concat=n=2:v=0:a=1[aout]"
+            )
+            cmd = (
+                f'"{ffmpeg_exe}" {v_shift}-i "{safe_in}" '
+                f'-f lavfi -t {av_delta:.6f} -i anullsrc=channel_layout={cl}:sample_rate={sr} '
+                f'-filter_complex "{fc}" -map 0:v:0 -map "[aout]" '
+                f"-c:v copy {reencode_audio} -shortest -avoid_negative_ts make_zero {faststart}"
+                f'-y "{safe_out}"'
+            )
+            return cmd, "delay_late_audio"
+
+    cmd = (
+        f'"{ffmpeg_exe}" -i "{safe_in}" '
+        f"-map 0:v:0 -map 0:a:0? -c copy -shortest "
+        f"-avoid_negative_ts make_zero -fflags +genpts {faststart}"
+        f'-y "{safe_out}"'
+    )
+    return cmd, "copy_shortest"
 
 
 class RenderThread(QThread):
@@ -164,6 +378,7 @@ class RenderThread(QThread):
         super().__init__()
         self.process_priority = process_priority
         self.smart_renderer = smart_renderer
+        self._last_copy_probe_info: dict | None = None
         self.deep_verify = bool(deep_verify)
         self.encoder_device_id = str(encoder_device_id or "").strip()
         self._gpu_decode_enabled = bool(gpu_decode)
@@ -1300,6 +1515,7 @@ class RenderThread(QThread):
         for idx, mpd in enumerate(self.mpd_paths):
             if self.is_cancelled:
                 raise Exception("Render cancelled by user.")
+            self._last_copy_probe_info = None
 
             temp_mp4 = os.path.join(self.save_dir, f"temp_steempeg_part_{idx}{ext}")
             temp_files.append(temp_mp4)
@@ -1372,7 +1588,7 @@ class RenderThread(QThread):
                         f'-c:v {enc} -b:v {bitrate} {pix_args}{base_audio} -y "{temp_mp4}"'
                     )
                 else:
-                    needs_final_remux = is_mpd
+                    needs_final_remux = is_mpd or (check_mp4 and self.smart_renderer)
                     if check_mp4 and is_mpd:
                         # Do the final timestamp shift here. -shortest must wait
                         # until after DASH timestamp normalization, if needed.
@@ -1509,8 +1725,10 @@ class RenderThread(QThread):
                 ffprobe_beside(self.ffmpeg_exe), part, run=self._run_smart_command
             )
         except (OSError, RuntimeError, ValueError):
+            self._last_copy_probe_info = None
             self._check_cancelled()
             return False
+        self._last_copy_probe_info = info
         if not _copy_timeline_ok(info, expected_duration):
             return False
         # This exact MP4 is moved unchanged. Keep the measurements for the
@@ -1604,16 +1822,53 @@ class RenderThread(QThread):
                 if needs_final_remux:
                     # The setts pass fixes presentation timestamps but MKV/Matroska can
                     # still inherit a bogus segment Duration when audio track metadata is
-                    # corrupt (Steam A/V offset clips). Remux with -shortest so the
-                    # container length follows the real video packets, not INT64_MAX.
+                    # corrupt (Steam A/V offset clips). Align A/V start offsets and remux
+                    # with -shortest so the container length follows the real video packets.
                     safe_in = temp_files[0].replace("\\", "/")
                     safe_out = self.output_file.replace("\\", "/")
-                    remux_cmd = (
-                        f'"{self.ffmpeg_exe}" -i "{safe_in}" '
-                        f"-map 0:v:0 -map 0:a:0? -c copy -shortest "
-                        f"-avoid_negative_ts make_zero -fflags +genpts "
-                        f'-y "{safe_out}"'
+                    if (
+                        self._last_copy_probe_info is None
+                        and not self.mute_audio
+                        and self._is_original_video_export()
+                    ):
+                        try:
+                            self._last_copy_probe_info = probe_media_streams(
+                                ffprobe_beside(self.ffmpeg_exe),
+                                temp_files[0],
+                                run=self._run_smart_command,
+                            )
+                        except (OSError, RuntimeError, ValueError):
+                            self._check_cancelled()
+                    dead_opening_cut: float | None = None
+                    if self._last_copy_probe_info and not self.mute_audio:
+                        video_meta = self._last_copy_probe_info.get("video") or {}
+                        audio_meta = self._last_copy_probe_info.get("audio") or {}
+                        if video_meta and audio_meta:
+                            try:
+                                vs = float(video_meta["start_time"])
+                                as_ = float(audio_meta["start_time"])
+                                if math.isfinite(vs) and math.isfinite(as_) and (as_ - vs) > 0.1:
+                                    dead_opening_cut = _detect_dead_opening_cut_sec(
+                                        ffprobe_beside(self.ffmpeg_exe),
+                                        temp_files[0],
+                                        vs,
+                                        as_,
+                                        run=self._run_smart_command,
+                                    )
+                            except (KeyError, TypeError, ValueError):
+                                dead_opening_cut = None
+                    remux_cmd, remux_mode = _build_direct_copy_remux_cmd(
+                        self.ffmpeg_exe,
+                        safe_in,
+                        safe_out,
+                        probe_info=self._last_copy_probe_info,
+                        mute_audio=bool(self.mute_audio),
+                        audio_format=self.audio_format,
+                        audio_bitrate_kbps=self.audio_bitrate_kbps,
+                        dead_opening_cut_sec=dead_opening_cut,
                     )
+                    if remux_mode != "copy_shortest":
+                        logging.info("Direct Copy finalize remux (%s)", remux_mode)
                     remux = self._start_ffmpeg(
                         remux_cmd, cwd=self.save_dir, creation_flags=creation_flags
                     )
