@@ -1023,11 +1023,14 @@ class PlayerPlaybackSurfaceMixin:
                     ready = bool(width) and alive
                     if ready or time.monotonic() >= deadline:
                         break
-                    time.sleep(0.016)
+                    time.sleep(0.008)
             except Exception:
                 logging.debug("First-frame readiness query failed", exc_info=True)
             if current():
                 self._first_frame_probe_result = (gen, ready, alive, True)
+                ui_obj = getattr(self, "ui", None)
+                if ui_obj is not None:
+                    QTimer.singleShot(0, ui_obj, self._reveal_video_when_ready)
 
         threading.Thread(target=probe, name="mpv-first-frame", daemon=True).start()
 
@@ -1112,8 +1115,10 @@ class PlayerPlaybackSurfaceMixin:
         clip = getattr(self, "_preview_clip_path", None)
         if clip and hasattr(self, "_maybe_start_thumbs_after_quality"):
             self._maybe_start_thumbs_after_quality(clip)
-        if hasattr(self, '_maybe_offer_salvage_verification'):
-            self._maybe_offer_salvage_verification()
+        if hasattr(self, "_record_salvage_playback_evidence"):
+            self._record_salvage_playback_evidence()
+        if hasattr(self, "_schedule_salvage_verification"):
+            self._schedule_salvage_verification()
 
     def _sync_play_button_icon(self, *, paused: bool | None = None) -> None:
         """Keep the centre play/pause glyph aligned with mpv pause state."""

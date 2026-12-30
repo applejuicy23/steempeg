@@ -17,7 +17,7 @@ class PlayerClipLoadingMixin:
     def schedule_play_media_file(
         self,
         file_path: str,
-        delay_ms: int = 220,
+        delay_ms: int = 60,
         *,
         trim_restore=None,
         remount: bool = False,
@@ -58,6 +58,10 @@ class PlayerClipLoadingMixin:
         """Play a plain exported media file (mp4, mp3, etc.) in the preview player."""
         if not file_path or not os.path.isfile(file_path):
             return
+        pending_salvage = getattr(self, "_salvage_verify_pending", None)
+        if pending_salvage and os.path.normpath(str(pending_salvage)) != os.path.normpath(file_path):
+            if hasattr(self, "_cancel_salvage_verification_timer"):
+                self._cancel_salvage_verification_timer(clear_pending=True)
 
         # Same export already on screen — keep position (tab restore / re-select).
         # A Steam clip in between clears the rendered path, so this must not
@@ -112,7 +116,7 @@ class PlayerClipLoadingMixin:
 
         from steempeg.core.rendered_media import load_markers_sidecar, markers_to_canvas
 
-        switch_gen = self._begin_preview_switch()
+        switch_gen = self._begin_preview_switch(stop_player=False)
         self._preview_switch_gen = switch_gen
         self._is_switching = True
         self._force_pause = False
@@ -184,16 +188,6 @@ class PlayerClipLoadingMixin:
         if hasattr(self, "_nudge_clip_open_loading"):
             self._nudge_clip_open_loading(48)
 
-        # Pre-seed timeline from probed file length — never trim/source sidecar guesses.
-        seed_dur = probe_media_duration_sec(file_path)
-        if is_sane_media_duration(seed_dur):
-            self._apply_playback_duration(float(seed_dur))
-            self._rendered_duration_cache = (os.path.normpath(file_path), float(seed_dur))
-            if self._pending_trim_restore is not None:
-                QTimer.singleShot(0, self._deferred_apply_trim_restore)
-            if hasattr(self, "_nudge_clip_open_loading"):
-                self._nudge_clip_open_loading(60)
-
         try:
             self._ensure_linux_mpv_vo()
             self.player.play(abs_path)
@@ -204,6 +198,37 @@ class PlayerClipLoadingMixin:
                 self.clear_clip_open_loading()
             self._clear_preview_switch_gates()
             return
+
+        # Probe file duration off the GUI thread so playback begins immediately.
+        import threading
+
+        def _probe_duration_bg(path: str = file_path, sg: int = switch_gen) -> None:
+            seed_dur = probe_media_duration_sec(path)
+            if not is_sane_media_duration(seed_dur):
+                return
+            ui_obj = getattr(self, "ui", None)
+
+            def _apply(dur: float = float(seed_dur), p: str = path, g: int = sg) -> None:
+                if g != getattr(self, "_media_switch_gen", 0):
+                    return
+                if self._norm_clip_path_key(getattr(self, "_active_play_media_path", None)) != self._norm_clip_path_key(p):
+                    return
+                if float(getattr(self, "current_clip_duration_sec", 0) or 0) <= 0:
+                    self._apply_playback_duration(dur)
+                    if self._pending_trim_restore is not None:
+                        QTimer.singleShot(0, self._deferred_apply_trim_restore)
+                self._rendered_duration_cache = (os.path.normpath(p), dur)
+                if hasattr(self, "_nudge_clip_open_loading"):
+                    self._nudge_clip_open_loading(60)
+
+            if ui_obj is not None:
+                QTimer.singleShot(0, ui_obj, _apply)
+            else:
+                QTimer.singleShot(0, _apply)
+
+        threading.Thread(
+            target=_probe_duration_bg, name="steempeg-media-dur", daemon=True
+        ).start()
 
         try:
             from steempeg.ui.player import preview_quality as pq
@@ -223,7 +248,7 @@ class PlayerClipLoadingMixin:
             self._nudge_clip_open_loading(70)
         self._first_frame_deadline = time.time() + 0.6
         self._start_first_frame_probe(switch_gen)
-        QTimer.singleShot(30, self._reveal_video_when_ready)
+        QTimer.singleShot(16, self._reveal_video_when_ready)
         # Soft finish + hard watchdog — rendered path previously lacked both, so a
         # stale _preview_switch_gen from a prior Steam open could leave awaiting stuck.
         QTimer.singleShot(800, lambda g=switch_gen: self._finish_preview_switch(g))
@@ -232,7 +257,7 @@ class PlayerClipLoadingMixin:
         if hasattr(self, "thumb_thread") and self.thumb_thread and self.thumb_thread.isRunning():
             self._stop_timeline_thumb_batch()
 
-        QTimer.singleShot(80, lambda: self._poll_rendered_media_duration(file_path, switch_gen))
+        QTimer.singleShot(40, lambda: self._poll_rendered_media_duration(file_path, switch_gen))
 
         if hasattr(self.ui, "btn_play"):
             self._sync_play_button_icon(paused=False)
@@ -669,6 +694,10 @@ class PlayerClipLoadingMixin:
 
         if not clip_path or not os.path.isdir(clip_path):
             return
+        pending_salvage = getattr(self, "_salvage_verify_pending", None)
+        if pending_salvage and os.path.normpath(str(pending_salvage)) != os.path.normpath(clip_path):
+            if hasattr(self, "_cancel_salvage_verification_timer"):
+                self._cancel_salvage_verification_timer(clear_pending=True)
 
         if hasattr(self, "_is_valid_clip_path") and not self._is_valid_clip_path(clip_path):
             logging.warning("Ignored invalid clip preview path: %s", clip_path)
@@ -787,7 +816,7 @@ class PlayerClipLoadingMixin:
         self._pending_trim_restore = trim_restore
 
         # Clear previous clip chrome immediately (trim/markers/last frame).
-        switch_gen = self._begin_preview_switch()
+        switch_gen = self._begin_preview_switch(stop_player=False)
         self._preview_switch_gen = switch_gen
         self._is_switching = True
         self._force_pause = False
@@ -808,6 +837,7 @@ class PlayerClipLoadingMixin:
         all_mpds = [mpd_override] if mpd_override else self.get_all_mpd_paths(clip_path)
         if not all_mpds:
             logging.warning("No MPD found for clip: %s", clip_path)
+            self._stop_player_if_active()
             self._clear_preview_switch_gates()
             self._pending_open_seek = None
             self._open_seek_timer_armed = False
@@ -856,6 +886,7 @@ class PlayerClipLoadingMixin:
         # 3. Open media ASAP — timeline parse already running in parallel.
         logging.info("MPV play: %s (clip=%s)", mpd_path, clip_path)
         if pending_remux:
+            self._stop_player_if_active()
             self._defer_preview_post_open_work(switch_gen, clip_path, mpd_path)
             return
 
@@ -1521,7 +1552,7 @@ class PlayerClipLoadingMixin:
         # Reveal the live video only once the first frame is ready (see step 3).
         self._first_frame_deadline = time.time() + 0.6
         self._start_first_frame_probe(switch_gen)
-        QTimer.singleShot(30, self._reveal_video_when_ready)
+        QTimer.singleShot(16, self._reveal_video_when_ready)
 
         # Timeline thumbs after first paint — never wait on ffmpeg batch stop here.
         clip_dur = float(getattr(self, 'current_clip_duration_sec', 0) or 0)
@@ -1556,12 +1587,29 @@ class PlayerClipLoadingMixin:
         # Hard watchdog — Linux remux-cache opens have left both gates stuck.
         self._arm_preview_switch_watchdog(switch_gen)
 
-        if hasattr(self, '_maybe_offer_salvage_verification'):
-            QTimer.singleShot(600, self._maybe_offer_salvage_verification)
+        if hasattr(self, "_schedule_salvage_verification"):
+            self._schedule_salvage_verification()
 
         # --- IMMEDIATELY UPDATE PLAY BUTTON ICON TO PAUSE ---
         if hasattr(self.ui, 'btn_play'):
             self._sync_play_button_icon(paused=False)
+
+    def _stop_player_if_active(self) -> None:
+        """Stop MPV when a clip open aborts or defers to an async Linux remux."""
+        player = getattr(self, "player", None)
+        if not player:
+            return
+        try:
+            player.pause = True
+        except Exception:
+            pass
+        try:
+            player.command("stop")
+        except Exception:
+            try:
+                player.stop()
+            except Exception:
+                pass
 
     def _mpv_trim_ring(self):
         """Lazily create the mpv-drawn yellow trim ring (Windows)."""
