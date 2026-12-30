@@ -238,22 +238,52 @@ class TestBugReportingUiAndTemplates(unittest.TestCase):
             self.assertTrue(path.is_file(), f"Missing template: {path}")
             text = path.read_text(encoding="utf-8")
             self.assertTrue(text.strip(), f"Empty template: {path}")
+            self.assertNotIn("\t", text, f"Unexpected tab indentation in {name}")
 
         bug_text = (root / "bug_report.yml").read_text(encoding="utf-8")
+        about_copy_label = "About → ⓘ (Client Information) → Copy"
+        self.assertIn(about_copy_label, bug_text)
+        self.assertIn("SYSTEM ENVIRONMENT", bug_text)
+        self.assertLess(
+            bug_text.index(about_copy_label),
+            bug_text.index("SYSTEM ENVIRONMENT"),
+            "Client Information Copy instructions should appear before log fallback.",
+        )
+
+        # Ensure OS/distro is a free-text input rather than a hardcoded distro dropdown.
+        os_section_start = bug_text.index("id: os")
+        os_section = bug_text[max(0, os_section_start - 30) : os_section_start + 80]
+        self.assertIn("type: input", os_section)
+        self.assertNotIn("type: dropdown", os_section)
+
         for needle in (
             "steempeg_YYYYMMDD_HHMMSS.log",
             "mpv_pyav_YYYYMMDD_HHMMSS.log",
-            "SYSTEM ENVIRONMENT",
+            "full `.log` files",
+            "UI only",
             "id: build_type",
             "id: os",
+            "id: system_info",
             "id: description",
             "id: steps",
             "id: logs",
             "id: media_and_screenshots",
             "id: troubleshooting",
+            "id: advanced_context",
             "id: checklist",
         ):
             self.assertIn(needle, bug_text)
+
+        feat_text = (root / "feature_request.yml").read_text(encoding="utf-8")
+        for needle in (
+            "id: category",
+            "id: summary",
+            "id: proposal",
+            "id: workaround",
+            "id: platforms",
+            "id: references",
+        ):
+            self.assertIn(needle, feat_text)
 
         try:
             import yaml
@@ -266,6 +296,9 @@ class TestBugReportingUiAndTemplates(unittest.TestCase):
             bug_data = yaml.safe_load(bug_text)
             self.assertEqual(bug_data.get("labels"), ["bug"])
             self.assertIsInstance(bug_data.get("body"), list)
+            feat_data = yaml.safe_load(feat_text)
+            self.assertEqual(feat_data.get("labels"), ["enhancement"])
+            self.assertIsInstance(feat_data.get("body"), list)
 
 
 if __name__ == "__main__":

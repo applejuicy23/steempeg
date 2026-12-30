@@ -3,21 +3,48 @@ description: "Suggest a new feature or improvement for Steempeg."
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Before you submit
+        - Search open and closed issues first to see if something similar has already been suggested.
+        - Please open separate issues for unrelated feature ideas.
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: "Category"
+      description: "Which area of Steempeg does this idea relate to?"
+      options:
+        - "Rendering / Export / Queue"
+        - "Playback / Timeline / Trimming"
+        - "Library / Clips / Organization"
+        - "Portable Mode / Steam Deck"
+        - "UI / Themes / Settings / Hotkeys"
+        - "CLI / Integrations / Other"
+    validations:
+      required: true
+
   - type: textarea
     id: summary
     attributes:
-      label: "Summary & Motivation"
-      description: "What problem would this solve, or why would this feature be useful?"
+      label: "What Would You Like to See?"
+      description: "Describe the feature idea and what problem it would solve."
+      placeholder: "What should Steempeg do, and why would it help?"
     validations:
       required: true
 
   - type: textarea
     id: proposal
     attributes:
-      label: "Proposed Behavior / UI Idea"
-      description: "Describe how you imagine this working in Steempeg."
-    validations:
-      required: true
+      label: "Proposed Behavior / UI / Technical Details (Optional)"
+      description: "Optional: describe UX details, hotkeys, FFmpeg flags, or edge cases if you have ideas in mind."
+
+  - type: textarea
+    id: workaround
+    attributes:
+      label: "Current Workaround (Optional)"
+      description: "Optional: how do you handle this today, if at all?"
 
   - type: checkboxes
     id: platforms
@@ -31,5 +58,5 @@ body:
   - type: textarea
     id: references
     attributes:
-      label: "Mockups / References"
+      label: "Mockups / References (Optional)"
       description: "Optional screenshots, sketches, or links to similar behavior in other apps."
