@@ -611,5 +611,142 @@ class TestRefreshVisualFeedback(unittest.TestCase):
         self.assertTrue(host.btn_filter_pill.isEnabled())
 
 
+class TestFastScanAndPreviewSwitch(unittest.TestCase):
+    def test_scan_stream_chunks_matches_stream_chunk_numbers(self):
+        from steempeg.core.dash.repair import _scan_stream_chunks, _stream_chunk_numbers
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Valid video/audio chunks, 0-byte chunk, unrelated files.
+            for name, payload in (
+                ("chunk-stream0-00003.m4s", b"abc"),
+                ("chunk-stream0-00001.m4s", b"a"),
+                ("chunk-stream0-00002.m4s", b""),
+                ("chunk-stream1-00010.m4s", b"z"),
+                ("chunk-stream1-00002.m4s", b"yy"),
+                ("chunk-stream1-bad.m4s", b"no"),
+                ("init-stream0.m4s", b"init"),
+                ("notes.txt", b"hi"),
+            ):
+                with open(os.path.join(tmp, name), "wb") as fh:
+                    fh.write(payload)
+
+            v_nums, a_nums = _scan_stream_chunks(tmp)
+            self.assertEqual(v_nums, [1, 3])
+            self.assertEqual(a_nums, [2, 10])
+            self.assertEqual(v_nums, _stream_chunk_numbers(tmp, 0))
+            self.assertEqual(a_nums, _stream_chunk_numbers(tmp, 1))
+
+    def test_parallel_run_library_scan_order_force_health_and_cancel(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for idx in range(8):
+                p = os.path.join(tmp, f"clip_100_20260101_{120000 + idx}")
+                os.makedirs(p)
+                paths.append(p)
+
+            calls: list[tuple[str, bool]] = []
+
+            def _fake_single(path, *, fast, force_health=None, **_kwargs):
+                # Reverse sleeps so completion order differs from submission order.
+                delay = 0.01 * (8 - paths.index(path))
+                time.sleep(delay)
+                eff_force = (not fast) if force_health is None else bool(force_health)
+                calls.append((path, eff_force))
+                return _dummy_clip(path)
+
+            emitted: list[str] = []
+            with (
+                mock.patch.object(scan, "discover_clip_paths", return_value=(paths, 0)),
+                mock.patch.object(scan, "scan_single_clip", side_effect=_fake_single),
+            ):
+                stats = scan.run_library_scan(
+                    [tmp],
+                    cache_dir=tmp,
+                    health_cache={},
+                    game_names_cache={},
+                    fast=False,
+                    force_health=False,
+                    on_discovered=lambda _n: None,
+                    on_clip=lambda row, _i, _t: emitted.append(row.full_path),
+                    should_cancel=lambda: False,
+                )
+
+            self.assertEqual(stats.clip_count, 8)
+            self.assertEqual(emitted, paths)
+            self.assertTrue(all(f is False for _p, f in calls))
+
+            # force_health=True forwards force=True.
+            calls.clear()
+            with (
+                mock.patch.object(scan, "discover_clip_paths", return_value=(paths[:4], 0)),
+                mock.patch.object(scan, "scan_single_clip", side_effect=_fake_single),
+            ):
+                scan.run_library_scan(
+                    [tmp],
+                    cache_dir=tmp,
+                    health_cache={},
+                    game_names_cache={},
+                    fast=False,
+                    force_health=True,
+                    on_discovered=lambda _n: None,
+                    on_clip=lambda _r, _i, _t: None,
+                    should_cancel=lambda: False,
+                )
+            self.assertEqual(len(calls), 4)
+            self.assertTrue(all(f is True for _p, f in calls))
+
+            # should_cancel stops emission immediately.
+            emitted_cancel: list[str] = []
+            with (
+                mock.patch.object(scan, "discover_clip_paths", return_value=(paths, 0)),
+                mock.patch.object(scan, "scan_single_clip", side_effect=_fake_single),
+            ):
+                stats_cancel = scan.run_library_scan(
+                    [tmp],
+                    cache_dir=tmp,
+                    health_cache={},
+                    game_names_cache={},
+                    fast=True,
+                    on_discovered=lambda _n: None,
+                    on_clip=lambda row, _i, _t: emitted_cancel.append(row.full_path),
+                    should_cancel=lambda: True,
+                )
+            self.assertEqual(stats_cancel.clip_count, 0)
+            self.assertEqual(emitted_cancel, [])
+
+    def test_begin_preview_switch_stop_player_flag(self):
+        from steempeg.ui.player.trim_and_seek import PlayerTrimSeekMixin
+
+        class _PlayerStub:
+            def __init__(self) -> None:
+                self.pause = False
+                self.commands: list[str] = []
+
+            def command(self, name: str) -> None:
+                self.commands.append(name)
+
+        class _HostStub(PlayerTrimSeekMixin):
+            def __init__(self) -> None:
+                self.player = _PlayerStub()
+                self._media_switch_gen = 0
+
+            def _stop_timeline_markers_worker(self) -> None:
+                pass
+
+            def _clear_timeline_clip_overlays(self) -> None:
+                pass
+
+        host = _HostStub()
+        host._begin_preview_switch(stop_player=False)
+        self.assertEqual(host.player.commands, [])
+        self.assertFalse(host.player.pause)
+
+        host._begin_preview_switch(stop_player=True)
+        self.assertEqual(host.player.commands, ["stop"])
+        self.assertTrue(host.player.pause)
+
+
 if __name__ == "__main__":
     unittest.main()
