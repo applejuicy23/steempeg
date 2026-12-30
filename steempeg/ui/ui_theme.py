@@ -2634,6 +2634,11 @@ def render_error_dialog_stylesheet() -> str:
         font-size: 18px;
         font-weight: bold;
     }}
+    QLabel#SuccessTitle {{
+        color: #4cd97b;
+        font-size: 18px;
+        font-weight: bold;
+    }}
     QLabel#ErrorDesc {{
         color: {c["error_desc"]};
         font-size: 13px;
@@ -2671,6 +2676,9 @@ def render_error_dialog_stylesheet() -> str:
         padding: 8px;
         font-family: Consolas, monospace;
         font-size: 11px;
+    }}
+    QTextEdit#VerdictLogSuccess {{
+        color: #cfe8d8;
     }}
     QScrollBar:vertical {{ border: none; background: transparent; width: 12px; }}
     QScrollBar::handle:vertical {{ background: transparent; border: none; }}
