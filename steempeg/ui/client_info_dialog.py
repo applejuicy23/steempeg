@@ -60,6 +60,32 @@ class _CollectorBridge(QObject):
     ready = Signal(str)
 
 
+def _current_display_summary(parent=None) -> str:
+    """Read current screen resolution, DPR, and QT_SCALE_FACTOR on the UI thread."""
+    screen = None
+    if parent is not None and isValid(parent) and hasattr(parent, "screen"):
+        try:
+            screen = parent.screen()
+        except Exception:
+            screen = None
+    if screen is None:
+        screen = QGuiApplication.primaryScreen()
+    if screen is not None:
+        geo = screen.geometry()
+        dpr = screen.devicePixelRatio()
+        summary = f"{geo.width()}x{geo.height()} @ {dpr:.2f}x"
+    else:
+        summary = ""
+    qt_scale = os.environ.get("QT_SCALE_FACTOR", "").strip()
+    if qt_scale:
+        summary = (
+            f"{summary} (QT_SCALE_FACTOR={qt_scale})"
+            if summary
+            else f"QT_SCALE_FACTOR={qt_scale}"
+        )
+    return summary
+
+
 class ClientInfoDialog(QDialog):
     """Show client OS, hardware, and media-engine details with one-click copy."""
 
@@ -72,7 +98,13 @@ class ClientInfoDialog(QDialog):
         run_async: bool = True,
     ) -> None:
         super().__init__(parent)
-        self._collector = collector or (lambda: collect_client_info(mpv_version=mpv_version))
+        display_summary = _current_display_summary(parent)
+        self._collector = collector or (
+            lambda: collect_client_info(
+                mpv_version=mpv_version,
+                display_summary=display_summary,
+            )
+        )
         self._text = ""
 
         self.setObjectName("SteempegClientInfoDialog")

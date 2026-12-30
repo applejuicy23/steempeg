@@ -8,8 +8,8 @@ import platform as _platform
 import re
 import subprocess
 import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Sequence
 
 from steempeg.infra.paths import is_frozen_build
 from steempeg.version import APP_UPDATE_CHANNEL, APP_VERSION_STR
@@ -407,14 +407,59 @@ def _static_sections() -> tuple[
     return system_rows, steempeg_rows, media_static_rows, runtime_rows
 
 
+def detect_linux_session(
+    *,
+    platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Return a concise Linux session/desktop summary (e.g. ``Wayland (KDE)``), or ``""``."""
+    plat = (platform if platform is not None else sys.platform).lower()
+    if not plat.startswith("linux"):
+        return ""
+    source = env if env is not None else os.environ
+    raw_type = (source.get("XDG_SESSION_TYPE") or "").strip().lower()
+    if raw_type == "wayland":
+        session = "Wayland"
+    elif raw_type == "x11":
+        session = "X11"
+    elif raw_type == "tty":
+        session = "TTY"
+    elif raw_type:
+        session = raw_type.title()
+    elif (source.get("WAYLAND_DISPLAY") or "").strip():
+        session = "Wayland"
+    elif (source.get("DISPLAY") or "").strip():
+        session = "X11"
+    else:
+        session = ""
+
+    desktop = (source.get("XDG_CURRENT_DESKTOP") or "").strip()
+    if desktop:
+        parts = [part.strip() for part in desktop.split(":") if part.strip()]
+        desktop = " / ".join(parts)
+
+    if session and desktop:
+        return f"{session} ({desktop})"
+    return session or desktop
+
+
 def collect_client_info(
-    *, mpv_version: str = ""
+    *,
+    mpv_version: str = "",
+    display_summary: str = "",
 ) -> list[tuple[str, list[tuple[str, str]]]]:
     """Collect grouped system, app, media-engine, and runtime info rows."""
     sys_rows, app_rows, media_rows, rt_rows = _static_sections()
+    system_list = list(sys_rows)
+    disp = (display_summary or "").strip()
+    if disp:
+        system_list.append(("Display", disp))
+    session = detect_linux_session()
+    if session:
+        system_list.append(("Session", session))
     mpv_text = (mpv_version or "").strip() or "Not loaded"
     return [
-        ("System", list(sys_rows)),
+        ("System", system_list),
         ("Steempeg", list(app_rows)),
         ("Media engine", [*media_rows, ("MPV", mpv_text)]),
         ("Runtime", list(rt_rows)),
@@ -454,6 +499,9 @@ def collect_startup_env_lines(
     disp = (display_summary or "").strip()
     if disp:
         lines.append(f"Display: {disp}")
+    session = detect_linux_session()
+    if session:
+        lines.append(f"Session: {session}")
     lines.append(
         f"Steempeg: {app_map.get('Version', f'v{APP_VERSION_STR}')} | "
         f"Build: {app_map.get('Build', 'Unknown')} | "

@@ -213,6 +213,42 @@ class ClientInfoTests(unittest.TestCase):
         self.assertNotEqual(runtime["PySide6"], "Not found")
         self.assertEqual(app["Update channel"], update_channel())
 
+    def test_detect_linux_session_variants(self) -> None:
+        from steempeg.infra.client_info import detect_linux_session
+
+        self.assertEqual(
+            detect_linux_session(
+                platform="linux",
+                env={"XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "KDE"},
+            ),
+            "Wayland (KDE)",
+        )
+        self.assertEqual(
+            detect_linux_session(
+                platform="linux",
+                env={"DISPLAY": ":0"},
+            ),
+            "X11",
+        )
+        self.assertEqual(
+            detect_linux_session(
+                platform="win32",
+                env={"XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "KDE"},
+            ),
+            "",
+        )
+
+    def test_collect_client_info_includes_display_and_linux_session(self) -> None:
+        from unittest.mock import patch
+
+        from steempeg.infra.client_info import collect_client_info
+
+        with patch("steempeg.infra.client_info.detect_linux_session", return_value="Wayland (KDE)"):
+            sections = dict(collect_client_info(display_summary="2560x1440 @ 1.25x"))
+        system = dict(sections["System"])
+        self.assertEqual(system["Display"], "2560x1440 @ 1.25x")
+        self.assertEqual(system["Session"], "Wayland (KDE)")
+
 
 if __name__ == "__main__":
     unittest.main()
