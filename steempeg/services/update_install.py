@@ -60,6 +60,33 @@ def find_app_executable(directory: str) -> str:
     return "Steempeg.exe" if sys.platform == "win32" else "Steempeg-linux"
 
 
+def extract_zip_archive(archive: zipfile.ZipFile, extract_root: str) -> None:
+    """Extract *archive* into *extract_root*, preserving Unix symlinks and modes."""
+    if sys.platform == "win32":
+        archive.extractall(extract_root)
+        return
+    root = os.path.realpath(extract_root)
+    root_prefix = root + os.sep
+    for info in archive.infolist():
+        mode = (info.external_attr >> 16) & 0o170000
+        rel = info.filename.replace("/", os.sep)
+        dest = os.path.normpath(os.path.join(root, rel))
+        if dest != root and not dest.startswith(root_prefix):
+            continue
+        if mode == stat.S_IFLNK:
+            parent = os.path.dirname(dest)
+            os.makedirs(parent, exist_ok=True)
+            if os.path.lexists(dest):
+                if os.path.isdir(dest) and not os.path.islink(dest):
+                    continue
+                os.unlink(dest)
+            target = archive.read(info).decode("utf-8")
+            os.symlink(target, dest)
+            continue
+        archive.extract(info, extract_root)
+    restore_zip_unix_modes(archive, extract_root)
+
+
 def restore_zip_unix_modes(archive: zipfile.ZipFile, extract_root: str) -> int:
     """Re-apply Unix modes from zip central-directory entries.
 
@@ -85,7 +112,7 @@ def restore_zip_unix_modes(archive: zipfile.ZipFile, extract_root: str) -> int:
         path = os.path.normpath(os.path.join(root, rel))
         if path != root and not path.startswith(root_prefix):
             continue
-        if not os.path.isfile(path):
+        if os.path.islink(path) or not os.path.isfile(path):
             continue
         try:
             os.chmod(path, mode)

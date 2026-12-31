@@ -16,9 +16,9 @@ from steempeg.infra.paths import get_resource_path
 from steempeg.ui.pro_appearance import themed_asset_path
 from steempeg.services.update_install import (
     ensure_portable_executables,
+    extract_zip_archive,
     find_app_executable,
     resolve_extract_source,
-    restore_zip_unix_modes,
     spawn_deferred_install,
     spawn_deferred_install_unix,
     write_deferred_install_bat,
@@ -119,9 +119,8 @@ def run_update_handler(job_path: str) -> int:
                 shutil.rmtree(extract_root, ignore_errors=True)
             os.makedirs(extract_root, exist_ok=True)
             with zipfile.ZipFile(filepath, "r") as archive:
-                archive.extractall(extract_root)
-                # 3.14+ no longer restores +x from zip metadata.
-                restore_zip_unix_modes(archive, extract_root)
+                # 3.14+ no longer restores +x or Unix symlinks from zip metadata.
+                extract_zip_archive(archive, extract_root)
 
             source_dir = resolve_extract_source(extract_root)
             ensure_portable_executables(source_dir)

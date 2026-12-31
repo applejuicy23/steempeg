@@ -288,6 +288,36 @@ class LinuxUpdaterTests(unittest.TestCase):
         finally:
             release_catalog._PAGES_UNREACHABLE_UNTIL = 0.0
 
+    def test_extract_zip_archive_recreates_symlinks_and_exec_modes(self) -> None:
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            zip_path = Path(tmp) / "pack.zip"
+            out_dir = Path(tmp) / "out"
+            out_dir.mkdir()
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                script_info = zipfile.ZipInfo("Steempeg-linux/run.sh")
+                script_info.create_system = 3
+                script_info.external_attr = (stat.S_IFREG | 0o755) << 16
+                zf.writestr(script_info, b"#!/bin/sh\necho ok\n")
+
+                link_info = zipfile.ZipInfo("Steempeg-linux/run-link.sh")
+                link_info.create_system = 3
+                link_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                zf.writestr(link_info, b"run.sh")
+
+            with mock.patch.object(update_install.sys, "platform", "linux"):
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    update_install.extract_zip_archive(zf, str(out_dir))
+
+            script = out_dir / "Steempeg-linux" / "run.sh"
+            link = out_dir / "Steempeg-linux" / "run-link.sh"
+            self.assertTrue(script.is_file())
+            self.assertTrue(script.stat().st_mode & stat.S_IXUSR)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(os.readlink(link), "run.sh")
+            self.assertEqual(link.resolve(), script.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

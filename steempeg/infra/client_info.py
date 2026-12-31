@@ -321,14 +321,15 @@ def _resolve_pyside_version(pyside_mod=None, qtcore_mod=None) -> str:
         ver = getattr(mod, "__version__", None) if mod is not None else None
         if isinstance(ver, str) and ver.strip():
             return ver.strip()
-    try:
-        import importlib.metadata
+    import importlib.metadata
 
-        meta_ver = str(importlib.metadata.version("PySide6") or "").strip()
-        if meta_ver:
-            return meta_ver
-    except Exception:
-        pass
+    for pkg_name in ("PySide6", "PySide6-Essentials"):
+        try:
+            meta_ver = str(importlib.metadata.version(pkg_name) or "").strip()
+            if meta_ver:
+                return meta_ver
+        except Exception:
+            continue
     return "Unknown"
 
 
