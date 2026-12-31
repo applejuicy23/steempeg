@@ -318,6 +318,48 @@ class TestGameAssetOverridesAndManager(unittest.TestCase):
             dlg.close()
             dlg.deleteLater()
 
+    def test_manager_dialog_accepts_parent_widget_and_reads_game_names_cache(self) -> None:
+        from PySide6.QtWidgets import QWidget
+
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = QWidget()
+            fake_app = SimpleNamespace(
+                cache_dir=tmp,
+                game_names_cache={"730": "Counter-Strike 2"},
+                _collect_library_app_ids=lambda: {"730", "774171"},
+                refresh_game_icon_shapes=lambda: None,
+            )
+            with mock.patch.object(
+                games,
+                "find_local_steam_game_name",
+                side_effect=lambda aid: "Muse Dash" if aid == "774171" else None,
+            ):
+                dlg = GameAssetsManagerDialog(fake_app, parent=parent)
+            try:
+                self.assertEqual(dlg.windowTitle(), "Game Icons & Banners Manager")
+                self.assertEqual(dlg._table.rowCount(), 2)
+                self.assertEqual(
+                    dlg._games_rows,
+                    [("730", "Counter-Strike 2"), ("774171", "Muse Dash")],
+                )
+                self.assertGreater(dlg.content_layout.count(), 0)
+            finally:
+                dlg.close()
+                dlg.deleteLater()
+                parent.deleteLater()
+
+    def test_settings_manage_game_assets_button_escapes_ampersand(self) -> None:
+        settings_path = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)),
+            "steempeg",
+            "ui",
+            "settings_dialog.py",
+        )
+        with open(settings_path, "r", encoding="utf-8") as handle:
+            src = handle.read()
+        self.assertIn('QPushButton("Manage Game Icons && Banners…")', src)
+        self.assertNotIn('QPushButton("Manage Game Icons & Banners…")', src)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -185,25 +185,22 @@ class GameAssetsManagerDialog(SteempegDialog):
     """Table manager for per-game Low/Medium/High icons, hero banners, and custom uploads."""
 
     def __init__(self, app, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
+        super().__init__(
+            "Game Icons & Banners Manager",
+            parent,
+            content_margins=(14, 14, 14, 14),
+        )
         self._app = app
         self._cache_dir = str(getattr(app, "cache_dir", "") or "")
         self._worker: Optional[_BatchAssetFetchWorker] = None
         self._row_by_app_id: dict[str, int] = {}
         self._games_rows: list[tuple[str, str]] = self._collect_games()
 
-        self.setWindowTitle("Game Icons & Banners Manager")
         self.resize(780, 560)
         self.setMinimumSize(640, 420)
 
         pal = ut.active_palette()
-        self.setStyleSheet(
-            f"QDialog {{ background-color: {pal.chrome_app_bg}; color: {tok.TEXT_PRIMARY};"
-            f" font-family: {tok.FONT_APP}; }}"
-        )
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(14, 14, 14, 14)
+        root = self.content_layout
         root.setSpacing(10)
 
         # Toolbar
@@ -300,12 +297,24 @@ class GameAssetsManagerDialog(SteempegDialog):
 
     def _collect_games(self) -> list[tuple[str, str]]:
         names: dict[str, str] = {}
-        raw_cache = getattr(self._app, "games_cache", None)
+        raw_cache = getattr(self._app, "game_names_cache", None)
+        if not isinstance(raw_cache, dict):
+            raw_cache = getattr(self._app, "games_cache", None)
         if isinstance(raw_cache, dict):
             for aid, name in raw_cache.items():
                 key = str(aid).strip()
                 if key.isdigit():
                     names[key] = str(name or f"App {key}").strip() or f"App {key}"
+
+        collect_ids = getattr(self._app, "_collect_library_app_ids", None)
+        if callable(collect_ids):
+            try:
+                for aid in collect_ids() or ():
+                    key = str(aid).strip()
+                    if key.isdigit() and key not in names:
+                        names[key] = games.find_local_steam_game_name(key) or f"App {key}"
+            except Exception:
+                pass
 
         if self._cache_dir:
             for base_sub in ("game_icons", "game_banners"):
