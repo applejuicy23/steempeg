@@ -1,9 +1,20 @@
 """Shared constants, styles, and icon helpers for ``SettingsDialog`` sub-mixins."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPen, QPixmap
-from PySide6.QtWidgets import QWidget
+import math
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import (
+    QColor,
+    QFontMetricsF,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QPixmap,
+)
+from PySide6.QtWidgets import QPushButton, QStyle, QStyleOptionButton, QStylePainter, QWidget
 
 from steempeg.ui import design_tokens as tok
 
@@ -120,6 +131,57 @@ def _make_pro_exit_icon(size: int = 16) -> QIcon:
         ])
 
     return _render_pro_icon(size, _draw)
+
+
+class _ProActionButton(QPushButton):
+    """PRO banner action button with consistent icon-to-text gap and optical centering."""
+
+    _GAP = 7
+
+    def sizeHint(self) -> QSize:
+        size = super().sizeHint()
+        if self.icon().isNull():
+            return size
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        label = QSize(
+            math.ceil(QFontMetricsF(self.font()).horizontalAdvance(self.text()))
+            + self.iconSize().width() + self._GAP,
+            max(self.fontMetrics().height(), self.iconSize().height()),
+        )
+        return size.expandedTo(self.style().sizeFromContents(
+            QStyle.ContentsType.CT_PushButton, option, label, self
+        ))
+
+    def paintEvent(self, event):  # noqa: N802
+        if self.icon().isNull():
+            super().paintEvent(event)
+            return
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        content = QRectF(self.style().subElementRect(
+            QStyle.SubElement.SE_PushButtonContents, option, self
+        ))
+        text, icon = option.text, QIcon(option.icon)
+        option.text, option.icon = "", QIcon()
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
+
+        glyphs = QPainterPath()
+        glyphs.addText(0, 0, self.font(), text)
+        ink = glyphs.boundingRect()
+        width = self.iconSize().width()
+        height = self.iconSize().height()
+        center = content.center()
+        start = center.x() - (width + self._GAP + ink.width()) / 2
+        icon_rect = QRectF(start, center.y() - height / 2, width, height).toRect()
+        mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
+        icon.paint(painter, icon_rect, mode=mode)
+        painter.setFont(self.font())
+        painter.setPen(option.palette.color(QPalette.ColorRole.ButtonText))
+        baseline = icon_rect.y() + icon_rect.height() / 2 - ink.top() / 2
+        text_x = icon_rect.x() + icon_rect.width() + self._GAP - ink.left()
+        painter.drawText(QPointF(text_x, baseline), text)
 
 
 def _pro_action_button_stylesheet() -> str:

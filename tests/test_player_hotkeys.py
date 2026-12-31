@@ -324,6 +324,43 @@ class PlayerHotkeysUnitTest(unittest.TestCase):
             dlg._reset_player_hotkeys()
             self.assertEqual(dlg._hotkey_buttons["take_screenshot"].binding(), "S")
             self.assertTrue(dlg._btn_apply.isEnabled())
+
+            # Keyboard shortcuts help ? sits inline next to the section title,
+            # search still indexes the section, Reset is right-aligned, and
+            # the duplicate "Restart app" button inside General is gone.
+            from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton
+            from steempeg.ui.widgets.setting_help import SettingHelpButton
+
+            ks_label = next(
+                lbl for lbl in general_page.findChildren(QLabel)
+                if lbl.text() == "Keyboard shortcuts"
+            )
+            ks_row = ks_label.parentWidget()
+            self.assertIsNotNone(ks_row)
+            self.assertIsInstance(ks_row.layout(), QHBoxLayout)
+            help_btns = ks_row.findChildren(SettingHelpButton)
+            self.assertEqual(len(help_btns), 1)
+            self.assertTrue(help_btns[0].property("help_placed"))
+            self.assertEqual(help_btns[0]._help_title, "Keyboard shortcuts")
+
+            ks_cards = [c for c in dlg._settings_search._cards if c.section == "Keyboard shortcuts"]
+            self.assertEqual(len(ks_cards), 1)
+
+            reset_parent_layouts = [
+                lay for lay in general_page.findChildren(QHBoxLayout)
+                if lay.indexOf(dlg._btn_reset_hotkeys) >= 0
+            ]
+            self.assertEqual(len(reset_parent_layouts), 1)
+            reset_lay = reset_parent_layouts[0]
+            btn_idx = reset_lay.indexOf(dlg._btn_reset_hotkeys)
+            self.assertGreater(btn_idx, 0)
+            self.assertIsNotNone(reset_lay.itemAt(btn_idx - 1).spacerItem())
+
+            self.assertEqual(
+                [b for b in dlg.findChildren(QPushButton) if b.text() == "Restart app"],
+                [],
+            )
+            self.assertEqual(dlg._btn_restart.accessibleName(), "Restart")
         finally:
             dlg.close()
             dlg.deleteLater()

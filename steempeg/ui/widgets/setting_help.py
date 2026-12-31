@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from steempeg.ui import design_tokens as tok
 from steempeg.ui import ui_theme as ut
+from steempeg.ui.settings_layouts import SECTION_TITLE_PROPERTY
 from steempeg.ui.app_events import install_app_filter, remove_app_filter
 from steempeg.ui.widgets.clip_card_style_guide import (
     ClipCardStyleDiagram as _ClipCardStyleDiagram,
@@ -721,6 +722,9 @@ def _place_help_button(layout: QLayout, index: int, button: SettingHelpButton) -
     if isinstance(checkbox, QCheckBox):
         _wrap_checkbox(layout, index - 1, checkbox, button)
         return True
+    if isinstance(checkbox, QLabel) and checkbox.property(SECTION_TITLE_PROPERTY):
+        _wrap_section_label(layout, index - 1, checkbox, button)
+        return True
     return False
 
 
@@ -777,6 +781,30 @@ def _wrap_checkbox(
     box.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
     box.addStretch(1)
     layout.insertWidget(checkbox_index, row)
+    button.setProperty("help_placed", True)
+
+
+def _wrap_section_label(
+    layout: QLayout, label_index: int, label: QLabel, button: SettingHelpButton
+) -> None:
+    """Puts the ? circle inline right next to a section title label."""
+    page = label.parentWidget()
+    layout.takeAt(label_index + 1)
+    layout.takeAt(label_index)
+    row = QWidget(page)
+    row.setStyleSheet("background: transparent;")
+    row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+    row.setProperty(SECTION_TITLE_PROPERTY, True)
+    box = QHBoxLayout(row)
+    box.setContentsMargins(0, 0, 0, 0)
+    box.setSpacing(6)
+    label.setParent(row)
+    button.setParent(row)
+    _remember_widget_title(button, label)
+    box.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
+    box.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+    box.addStretch(1)
+    layout.insertWidget(label_index, row)
     button.setProperty("help_placed", True)
 
 

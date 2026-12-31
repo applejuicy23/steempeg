@@ -44,6 +44,7 @@ from steempeg.ui.settings_prefs import (
 )
 from steempeg.ui.settings_constants import (
     HINT_DISMISS_KEYS,
+    _ProActionButton,
     _make_pro_exit_icon,
     _make_pro_upgrade_icon,
     _pro_action_button_stylesheet,
@@ -246,14 +247,14 @@ class SettingsPaneLayoutMixin:
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
-        btn_get = QPushButton("Get it now for free")
+        btn_get = _ProActionButton("Get it now for free")
         btn_get.setObjectName("ProPromoGetBtn")
         btn_get.setIcon(_make_pro_upgrade_icon(16))
         btn_get.setIconSize(QSize(16, 16))
         btn_get.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_get.setStyleSheet(_pro_action_button_stylesheet())
         btn_get.clicked.connect(self._on_get_steempeg_pro)
-        btn_off = QPushButton("Turn off PRO")
+        btn_off = _ProActionButton("Turn off PRO")
         btn_off.setObjectName("ProPromoOffBtn")
         btn_off.setIcon(_make_pro_exit_icon(16))
         btn_off.setIconSize(QSize(16, 16))

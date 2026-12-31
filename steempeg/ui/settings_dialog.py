@@ -1083,22 +1083,14 @@ class SettingsDialog(SettingsPaneLayoutMixin, SettingsPreviewsMixin, SettingsPer
 
         hk_reset_row = QHBoxLayout()
         hk_reset_row.setSpacing(8)
+        hk_reset_row.addStretch(1)
         self._btn_reset_hotkeys = QPushButton("Reset shortcuts to defaults", general)
         self._btn_reset_hotkeys.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_reset_hotkeys.clicked.connect(self._reset_player_hotkeys)
         hk_reset_row.addWidget(self._btn_reset_hotkeys, 0)
-        hk_reset_row.addStretch(1)
         g.addLayout(hk_reset_row)
         self._sync_hotkey_reset_button()
 
-        restart_row = QHBoxLayout()
-        restart_row.setSpacing(8)
-        restart_row.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-        btn_restart = QPushButton("Restart app")
-        btn_restart.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_restart.clicked.connect(self._restart_app)
-        restart_row.addWidget(btn_restart, 0, Qt.AlignmentFlag.AlignVCenter)
-        g.addLayout(restart_row)
         g.addStretch(1)
         self._settings_pages.append(("General", general, g))
 
@@ -1356,7 +1348,7 @@ class SettingsDialog(SettingsPaneLayoutMixin, SettingsPreviewsMixin, SettingsPer
             "Applies after restart to game icons, banners, and generated video previews. "
             "Existing previews in clip folders are used as-is."
         ))
-        self._btn_manage_game_assets = QPushButton("Manage Game Icons & Banners…")
+        self._btn_manage_game_assets = QPushButton("Manage Game Icons && Banners…")
         self._btn_manage_game_assets.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_manage_game_assets.clicked.connect(self._open_game_assets_manager)
         v.addWidget(self._btn_manage_game_assets)
