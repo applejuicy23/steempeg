@@ -328,9 +328,10 @@ class SteamNamesRefreshWorker(QThread):
     finished_names = Signal(object)  # {"updated": int, "total": int, "names": {id: name}}
     failed = Signal(str)
 
-    def __init__(self, app_ids: List[str], parent=None):
+    def __init__(self, app_ids: List[str], parent=None, *, prefer_network: bool = True):
         super().__init__(parent)
         self._app_ids = list(app_ids)
+        self._prefer_network = bool(prefer_network)
 
     def run(self) -> None:
         try:
@@ -340,7 +341,10 @@ class SteamNamesRefreshWorker(QThread):
             for i, app_id in enumerate(self._app_ids):
                 if self.isInterruptionRequested():
                     break
-                name = games.fetch_game_name(app_id)
+                if self._prefer_network:
+                    name = games.fetch_game_name(app_id) or games.find_local_steam_game_name(app_id)
+                else:
+                    name = games.find_local_steam_game_name(app_id) or games.fetch_game_name(app_id)
                 if name:
                     names[app_id] = name
                     updated += 1

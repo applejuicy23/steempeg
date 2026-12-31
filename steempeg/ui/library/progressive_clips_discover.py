@@ -8,6 +8,7 @@ from typing import Dict, List
 
 from PySide6.QtCore import QThread, Signal
 
+from steempeg.core import games
 from steempeg.library.clips_library_cache import (
     _lightweight_row_from_path,
     clips_from_library_cache,
@@ -41,6 +42,10 @@ class ProgressiveClipsDiscoverWorker(QThread):
         self._health_cache = copy.deepcopy(health_cache or {})
         self._game_names_cache = dict(game_names_cache or {})
         self._prefer_session = bool(prefer_session)
+
+    @property
+    def game_names_cache(self) -> Dict[str, str]:
+        return self._game_names_cache
 
     def run(self) -> None:
         try:
@@ -76,6 +81,19 @@ class ProgressiveClipsDiscoverWorker(QThread):
         def _is_library_root(path: str) -> bool:
             return os.path.normcase(os.path.normpath(path)) in root_keys
 
+        def _resolve_local_name(app_id: str | None) -> str | None:
+            aid = str(app_id or "").strip()
+            if not aid.isdigit():
+                return None
+            cached = self._game_names_cache.get(aid)
+            if cached and not games.is_unresolved_game_name(cached, aid):
+                return str(cached).strip()
+            local = games.find_local_steam_game_name(aid)
+            if local:
+                self._game_names_cache[aid] = local
+                return local
+            return None
+
         if self._prefer_session:
             from dataclasses import replace
 
@@ -97,10 +115,20 @@ class ProgressiveClipsDiscoverWorker(QThread):
                 level, issues = _health_from_cache_or_fs(
                     row.full_path, self._health_cache
                 )
+                updates = {}
                 if level != row.health_level or list(issues) != list(
                     row.health_issues or []
                 ):
-                    row = replace(row, health_level=level, health_issues=issues)
+                    updates["health_level"] = level
+                    updates["health_issues"] = issues
+                if row.app_id and games.is_unresolved_game_name(
+                    str(row.game_name or "").strip(), row.app_id
+                ):
+                    resolved = _resolve_local_name(row.app_id)
+                    if resolved:
+                        updates["game_name"] = f"   {resolved}"
+                if updates:
+                    row = replace(row, **updates)
                 out.append(row)
 
         # Same path filter as Refresh / Full — collect_clip_roots alone would
@@ -118,6 +146,9 @@ class ProgressiveClipsDiscoverWorker(QThread):
             if key in seen:
                 continue
             seen.add(key)
+            parts = os.path.basename(path).split("_")
+            if len(parts) >= 4 and parts[1].isdigit():
+                _resolve_local_name(parts[1])
             row = _lightweight_row_from_path(
                 path,
                 cache_dir=self._cache_dir,

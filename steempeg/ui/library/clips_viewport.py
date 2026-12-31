@@ -424,6 +424,21 @@ class LibraryClipsViewportMixin:
             self._ensure_clip_health_cache()
             self._clip_health_cache.update(worker._health_cache)
             self._save_clip_health_cache()
+        if worker is not None and isinstance(getattr(worker, "_game_names_cache", None), dict):
+            target_names = getattr(self, "game_names_cache", None)
+            if isinstance(target_names, dict):
+                names_changed = False
+                for aid, name in worker._game_names_cache.items():
+                    key = str(aid).strip()
+                    val = str(name or "").strip()
+                    if not key or not val:
+                        continue
+                    prev = str(target_names.get(key) or "").strip()
+                    if not prev or prev != val:
+                        target_names[key] = val
+                        names_changed = True
+                if names_changed and hasattr(self, "save_json_cache"):
+                    self.save_json_cache()
         self._progressive_clips_worker = None
         self._notify_update_center_library_ready()
         picker = getattr(self, "folder_picker", None)
@@ -468,6 +483,8 @@ class LibraryClipsViewportMixin:
         # Do NOT call sync_library_filter_view → apply_sorting here — that was the
         # 1–2s post-show hitch. Batches already hid non-matches; light settle only.
         self._progressive_clips_post_settle()
+        if hasattr(self, "_start_startup_steam_meta_refresh"):
+            QTimer.singleShot(250, self._start_startup_steam_meta_refresh)
         QTimer.singleShot(50, self.sync_clip_card_edge_roles)
         QTimer.singleShot(200, self.sync_clip_card_edge_roles)
         QTimer.singleShot(5000, self._schedule_clip_duration_backfill)

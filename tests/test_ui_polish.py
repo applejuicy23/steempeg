@@ -1199,8 +1199,9 @@ class UiPolishTests(unittest.TestCase):
             self.assertEqual(scale_hints, [])
             self.assertEqual(
                 len([b for b in dlg.findChildren(QPushButton) if b.text() == "Restart app"]),
-                1,  # Only the Shell section keeps its Restart app button.
+                0,  # Only the footer Restart button remains.
             )
+            self.assertEqual(dlg._btn_restart.accessibleName(), "Restart")
 
             # Ctrl+/Ctrl- while Settings is open syncs dropdown without marking Apply dirty.
             ctrl.set_percent_now(140)
