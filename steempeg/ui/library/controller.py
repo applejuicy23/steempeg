@@ -7,6 +7,7 @@ the application instance and reach its widgets and state through self.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import logging
 import math
 import os
@@ -751,6 +752,24 @@ class LibraryMixin(LibraryHealthSalvageMixin, LibrarySelectionContextMixin, Libr
         msg = f"Refreshed {updated} of {total} game icon(s) from Steam."
         # Update the active player header icon if its game was refreshed.
         refreshed_ids = {str(aid) for aid in (payload.get("app_ids") or ())}
+        if refreshed_ids:
+            rows = getattr(self, "_library_clip_rows", None)
+            if isinstance(rows, list) and rows:
+                icon_paths_by_id = {
+                    aid: games.game_icon_cache_path(self.cache_dir, aid)
+                    for aid in refreshed_ids
+                }
+                rows_changed = False
+                for idx, row in enumerate(rows):
+                    aid = str(getattr(row, "app_id", "") or "").strip()
+                    if aid not in icon_paths_by_id:
+                        continue
+                    new_path = icon_paths_by_id[aid]
+                    if new_path and os.path.isfile(new_path) and getattr(row, "icon_disk_path", "") != new_path:
+                        rows[idx] = replace(row, icon_disk_path=new_path)
+                        rows_changed = True
+                if rows_changed and hasattr(self, "_persist_clips_library_snapshot"):
+                    self._persist_clips_library_snapshot()
         if refreshed_ids and hasattr(self, "_refresh_header_game_icon_shapes"):
             clip_path = self._current_header_clip_path() if hasattr(self, "_current_header_clip_path") else None
             active_app_id = self._app_id_for_clip_path(clip_path) if hasattr(self, "_app_id_for_clip_path") else None
@@ -892,7 +911,7 @@ class LibraryMixin(LibraryHealthSalvageMixin, LibrarySelectionContextMixin, Libr
                 scan_phase="loading",
             )
 
-        worker = SteamNamesRefreshWorker(ids, self.ui)
+        worker = SteamNamesRefreshWorker(ids, self.ui, prefer_network=not quiet)
         self._steam_names_worker = worker
         worker.progress.connect(self._on_steam_names_progress)
         worker.finished_names.connect(self._on_steam_names_finished)
@@ -985,6 +1004,26 @@ class LibraryMixin(LibraryHealthSalvageMixin, LibrarySelectionContextMixin, Libr
 
         # In-place title patch — full build_netflix_grid() froze the shell here.
         self._apply_steam_names_to_clips_library(names)
+        if names:
+            by_id = {
+                str(aid).strip(): str(name).strip()
+                for aid, name in names.items()
+                if str(aid).strip() and str(name or "").strip()
+            }
+            rows = getattr(self, "_library_clip_rows", None)
+            if by_id and isinstance(rows, list) and rows:
+                rows_changed = False
+                for idx, row in enumerate(rows):
+                    aid = str(getattr(row, "app_id", "") or "").strip()
+                    resolved = by_id.get(aid)
+                    if not resolved:
+                        continue
+                    new_title = f"   {resolved}"
+                    if getattr(row, "game_name", "") != new_title:
+                        rows[idx] = replace(row, game_name=new_title)
+                        rows_changed = True
+                if rows_changed and hasattr(self, "_persist_clips_library_snapshot"):
+                    self._persist_clips_library_snapshot()
 
         if hasattr(self, "apply_screenshot_game_names"):
             try:
@@ -1109,6 +1148,8 @@ class LibraryMixin(LibraryHealthSalvageMixin, LibrarySelectionContextMixin, Libr
             f"Dead: {dead}\n\n"
             "This checks duration metadata only — not mid-file A/V corruption.",
         )
+        if hasattr(self, "update_status_indicator") and not getattr(self, "_is_rendering", False):
+            self.update_status_indicator("Ready", "ready")
 
     def _on_health_recheck_progress(self, done: int, total: int) -> None:
         if hasattr(self, "set_status"):
@@ -1172,6 +1213,8 @@ class LibraryMixin(LibraryHealthSalvageMixin, LibrarySelectionContextMixin, Libr
             f"Dead: {dead}"
         )
         steempeg_information(self.ui, "Clip health re-check", body)
+        if hasattr(self, "update_status_indicator") and not getattr(self, "_is_rendering", False):
+            self.update_status_indicator("Ready", "ready")
 
     def _on_refresh_worker_failed(self, message: str) -> None:
         quiet = bool(getattr(self, "_steam_refresh_quiet", False))

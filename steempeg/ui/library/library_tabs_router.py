@@ -1169,6 +1169,9 @@ class LibraryTabsRouterMixin:
         # Screenshots-only (no raw clip or rendered export): nothing to export.
         if getattr(self, "_library_panel_mode", "clips") == "screenshots":
             return False
+        # Clips Manager keeps the stock render dashboard visible even before a clip is selected.
+        if getattr(self, "_library_panel_mode", "clips") == "clips":
+            return True
         # Idle Rendered Videos with nothing selected: hide settings + controls.
         return False
 

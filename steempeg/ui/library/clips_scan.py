@@ -1078,6 +1078,19 @@ class LibraryClipsScanMixin:
         if not busy:
             self._schedule_filter_menu_prepare()
             self._notify_update_center_library_ready()
+            if not getattr(self, "_refresh_visual_active", False):
+                any_busy = (
+                    self._any_user_refresh_running()
+                    if hasattr(self, "_any_user_refresh_running")
+                    else False
+                )
+                if not any_busy:
+                    btn_refresh = getattr(self, "btn_refresh", None)
+                    if btn_refresh is not None and hasattr(btn_refresh, "set_busy"):
+                        try:
+                            btn_refresh.set_busy(False)
+                        except RuntimeError:
+                            pass
         if busy:
             for attr in ("filter_menu", "rendered_filter_menu"):
                 menu = getattr(self, attr, None)

@@ -747,6 +747,167 @@ class TestFastScanAndPreviewSwitch(unittest.TestCase):
         self.assertEqual(host.player.commands, ["stop"])
         self.assertTrue(host.player.pause)
 
+    def test_scan_interaction_lock_clears_refresh_spinner_without_button_click(self):
+        _app()
+        btn = RefreshButton()
+        host = _CombinedLibraryHost()
+        host.btn_refresh = btn
+        host._refresh_visual_active = False
+        host._clips_scan_active = True
+        host._rendered_scan_active = False
+        host._schedule_filter_menu_prepare = lambda: None
+        host._notify_update_center_library_ready = lambda: None
+        host._library_folder_changes_locked = lambda: False
+
+        host._sync_library_scan_interaction_lock(busy=True)
+        self.assertTrue(btn.is_busy())
+
+        host._clips_scan_active = False
+        host._sync_library_scan_interaction_lock(busy=False)
+        self.assertFalse(btn.is_busy())
+
+    def test_pre_qt_initial_font_families_prefers_segoe_when_installed(self):
+        from steempeg.ui import design_tokens as tok
+
+        with (
+            mock.patch.object(tok, "ui_font_preference_supported", return_value=True),
+            mock.patch.object(tok, "peek_saved_ui_font", return_value=tok.UI_FONT_AUTO),
+            mock.patch.object(tok, "_detect_linux_segoe_ui_pre_qt", return_value=tok.FAMILY_SEGOE),
+        ):
+            self.assertEqual(tok._initial_font_families()[0], tok.FAMILY_SEGOE)
+
+        with (
+            mock.patch.object(tok, "ui_font_preference_supported", return_value=True),
+            mock.patch.object(tok, "peek_saved_ui_font", return_value=tok.UI_FONT_AUTO),
+            mock.patch.object(tok, "_detect_linux_segoe_ui_pre_qt", return_value=None),
+        ):
+            self.assertEqual(tok._initial_font_families()[0], tok.FAMILY_SELAWIK)
+
+        with (
+            mock.patch.object(tok, "ui_font_preference_supported", return_value=True),
+            mock.patch.object(tok, "peek_saved_ui_font", return_value=tok.UI_FONT_SELAWIK),
+            mock.patch.object(tok, "_detect_linux_segoe_ui_pre_qt", return_value=tok.FAMILY_SEGOE),
+        ):
+            self.assertEqual(tok._initial_font_families()[0], tok.FAMILY_SELAWIK)
+
+    def test_progressive_discover_resolves_local_steam_names(self):
+        from steempeg.core import games
+        from steempeg.ui.library.progressive_clips_discover import (
+            ProgressiveClipsDiscoverWorker,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clips_dir = os.path.join(tmp, "clips")
+            cache_dir = os.path.join(tmp, "cache")
+            clip_path = os.path.join(clips_dir, "clip_730_20261126_222647")
+            os.makedirs(clip_path)
+            os.makedirs(cache_dir)
+
+            worker = ProgressiveClipsDiscoverWorker(
+                [clips_dir],
+                cache_dir,
+                {},
+                {},
+                prefer_session=False,
+            )
+            with mock.patch.object(
+                games,
+                "find_local_steam_game_name",
+                side_effect=lambda aid: "Counter-Strike 2" if str(aid) == "730" else None,
+            ):
+                rows = worker._collect_rows()
+
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].game_name.strip(), "Counter-Strike 2")
+            self.assertEqual(worker.game_names_cache.get("730"), "Counter-Strike 2")
+
+    def test_on_progressive_clips_finished_merges_names_and_schedules_steam_meta(self):
+        from PySide6.QtCore import QTimer
+
+        _app()
+        host = _CombinedLibraryHost()
+        saved_cache = []
+        scheduled_meta = []
+        host.game_names_cache = {}
+        host.save_json_cache = lambda: saved_cache.append(dict(host.game_names_cache))
+        host._progressive_clips_worker = types.SimpleNamespace(
+            _health_cache={},
+            _game_names_cache={"730": "Counter-Strike 2"},
+        )
+        host._ensure_clip_health_cache = lambda: None
+        host._clip_health_cache = {}
+        host._save_clip_health_cache = lambda: None
+        host._notify_update_center_library_ready = lambda: None
+        host._clips_progressive_active = True
+        host._progressive_seeded_keys = set()
+        host._progressive_live_keys = set()
+        host._progressive_new_rows_added = False
+        host.fast_sync_grid = lambda: None
+        host._purge_inferior_session_siblings = lambda: None
+        host._progressive_clips_post_settle = lambda: None
+        host.sync_clip_card_edge_roles = lambda: None
+        host._schedule_clip_duration_backfill = lambda: None
+        host._start_startup_steam_meta_refresh = lambda: scheduled_meta.append("go")
+        host.update_status_indicator = lambda *_a, **_kw: None
+
+        shots: list[tuple[int, object]] = []
+        with mock.patch.object(
+            QTimer, "singleShot", side_effect=lambda ms, fn: shots.append((ms, fn))
+        ):
+            host._on_progressive_clips_finished(1)
+
+        self.assertEqual(host.game_names_cache, {"730": "Counter-Strike 2"})
+        self.assertEqual(saved_cache, [{"730": "Counter-Strike 2"}])
+        meta_calls = [fn for ms, fn in shots if ms == 250 and fn == host._start_startup_steam_meta_refresh]
+        self.assertEqual(len(meta_calls), 1)
+        meta_calls[0]()
+        self.assertEqual(scheduled_meta, ["go"])
+
+    def test_steam_names_refresh_worker_falls_back_to_local_manifest(self):
+        from steempeg.core import games
+        from steempeg.ui.library.refresh_workers import SteamNamesRefreshWorker
+
+        results: list[dict] = []
+        worker = SteamNamesRefreshWorker(["730", "774171"], prefer_network=True)
+        worker.finished_names.connect(results.append)
+        with (
+            mock.patch.object(
+                games,
+                "fetch_game_name",
+                side_effect=lambda aid: "Muse Dash" if aid == "774171" else None,
+            ),
+            mock.patch.object(
+                games,
+                "find_local_steam_game_name",
+                side_effect=lambda aid: "Counter-Strike 2" if aid == "730" else None,
+            ),
+        ):
+            worker.run()
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["names"], {"730": "Counter-Strike 2", "774171": "Muse Dash"})
+        self.assertEqual(results[0]["updated"], 2)
+
+    def test_health_recheck_finished_resets_status_to_ready(self):
+        host = _CombinedLibraryHost()
+        status_calls: list[tuple[str, str]] = []
+        host.ui = types.SimpleNamespace(table_clips=types.SimpleNamespace(rowCount=lambda: 0))
+        host._is_rendering = False
+        host.set_status = lambda _msg: None
+        host.update_clip_health_button = lambda: None
+        host.update_status_indicator = lambda text, state: status_calls.append((text, state))
+        host._save_rendered_health_cache = lambda: None
+        host._save_clip_health_cache = lambda: None
+
+        with mock.patch("steempeg.ui.library.controller.steempeg_information") as info_mock:
+            host._on_health_recheck_finished({"results": {}, "counts": {}})
+            self.assertEqual(info_mock.call_count, 1)
+            self.assertEqual(status_calls[-1], ("Ready", "ready"))
+
+            host._on_rendered_health_recheck_finished({"results": {}, "counts": {}, "total": 0})
+            self.assertEqual(info_mock.call_count, 2)
+            self.assertEqual(status_calls[-1], ("Ready", "ready"))
+
 
 if __name__ == "__main__":
     unittest.main()
