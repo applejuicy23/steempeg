@@ -211,7 +211,9 @@
       if (payload.major) {
         const major = document.createElement("p");
         major.className = "cl-major";
-        major.textContent = "⭐ " + payload.major;
+        major.textContent = /^[^\w\s]/u.test(payload.major)
+          ? payload.major
+          : ("⭐ " + payload.major);
         if (payload.major_detail) {
           major.title = payload.major + ": " + payload.major_detail;
         }

@@ -106,6 +106,12 @@ class VersionMilestone:
 # (i) badge = keyed Early v8–v11, or any v12+ version listed here.
 VERSION_MILESTONES: tuple[VersionMilestone, ...] = (
     VersionMilestone(
+        65.0,
+        "🎄",
+        "Framebound, Into Midnight, Memories and All",
+        "Library Tags, Search & Notes across all tabs, Rendered Video Re-rendering, PyAV Hover-to-Play Previews, customizable NLE hotkeys, redesigned Dead-Clip Recovery & 5-second verification, ultra-slim Linux & Steam Deck builds (~85% smaller), and artifact-free Windows Fullscreen.",
+    ),
+    VersionMilestone(
         61.0,
         "⭐",
         "Smart Renderer and Live Interface Scale",
@@ -620,11 +626,17 @@ def apply_site_majors(
             updated.append(entry)
             continue
         label, detail = found
+        icon = "⭐"
+        short_label = label
+        head, _, rest = label.partition(" ")
+        if rest.strip() and head and not head[0].isalnum():
+            icon = head
+            short_label = rest.strip()
         milestone = VersionMilestone(
             entry.version_float,
-            "⭐",
-            label,
-            detail or label,
+            icon,
+            short_label,
+            detail or short_label,
         )
         updated.append(replace(entry, milestones=(milestone,)))
     return updated
