@@ -124,7 +124,32 @@ def probe_clip_poster_cache(cache_dir: str, clip_path: str) -> str:
 def resolve_clip_thumbnail_ui_safe(
     clip_path: str, cache_dir: str | None = None
 ) -> str:
-    """Progressive/Skip paint path: Steam thumb + poster cache, no folder walk."""
+    """Progressive/Skip paint path: Steam thumb / rendered poster + poster cache, no folder walk."""
+    if clip_path and os.path.isfile(clip_path):
+        stem, _ = os.path.splitext(clip_path)
+        for suffix in _IMAGE_EXTS:
+            for prefix in (stem, stem + ".thumbnail"):
+                candidate = prefix + suffix
+                try:
+                    if os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
+                        return candidate
+                except OSError:
+                    continue
+        if cache_dir:
+            try:
+                from steempeg.core.rendered_media import file_identity
+
+                key = hashlib.sha256(file_identity(clip_path).encode("utf-8")).hexdigest()[:20]
+                cached = os.path.join(
+                    cache_dir,
+                    "rendered_posters",
+                    f"{key}-{library_image_quality().key}.jpg",
+                )
+                if os.path.isfile(cached) and os.path.getsize(cached) > 0:
+                    return cached
+            except OSError:
+                pass
+        return ""
     thumb = find_clip_thumbnail_fast(clip_path)
     if thumb:
         return thumb

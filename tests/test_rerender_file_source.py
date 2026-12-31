@@ -776,6 +776,154 @@ class RealFfmpegRerenderSmokeTests(unittest.TestCase):
         finally:
             locale_time.configure_display_time({})
 
+    def test_should_show_render_dock_on_idle_clips_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h = _make_render_harness(tmp, active_file=None)
+            h._library_panel_mode = "clips"
+            h._has_active_raw_clip = lambda: False
+            h._is_previewing_rendered_media = lambda: False
+            self.assertTrue(h._should_show_render_dock())
+
+            h._library_panel_mode = "rendered"
+            self.assertFalse(h._should_show_render_dock())
+
+            h._library_panel_mode = "screenshots"
+            self.assertFalse(h._should_show_render_dock())
+
+    def test_rendered_file_source_export_preview_uses_rendered_poster_cache(self):
+        from PySide6.QtGui import QImage
+
+        from steempeg.core.clip_thumbnails import resolve_clip_thumbnail_ui_safe
+        from steempeg.core.rendered_media import poster_cache_path
+        from steempeg.ui.render_result_widgets import ExportResultCard
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            cache_dir.mkdir()
+            src = Path(tmp) / "clip_730_20261126_193836_rendered.mp4"
+            src.write_bytes(b"mp4")
+            out = Path(tmp) / "clip_730_20261126_193836_rendered_rendered.mp4"
+            out.write_bytes(b"mp4-out")
+
+            poster = Path(poster_cache_path(str(cache_dir), str(src)))
+            img = QImage(64, 36, QImage.Format.Format_RGB32)
+            img.fill(0xFF336699)
+            self.assertTrue(img.save(str(poster), "JPG"))
+
+            resolved = resolve_clip_thumbnail_ui_safe(str(src), str(cache_dir))
+            self.assertEqual(os.path.normpath(resolved), os.path.normpath(str(poster)))
+
+            job = RenderJob(
+                clip_path=str(src),
+                game_name="Counter-Strike 2",
+                clip_date="31 December 2026",
+                clip_time="03:41",
+                game_icon_path="",
+                settings=RenderJobSettings(),
+                output_file=str(out),
+            )
+            card = ExportResultCard(job, output_file=str(out), cache_dir=str(cache_dir))
+            try:
+                self.assertFalse(card.preview.pixmap.isNull())
+            finally:
+                card.deleteLater()
+
+            # Also verify fallback to output_file's rendered poster when clip_path has none.
+            other_src = Path(tmp) / "missing_poster.mp4"
+            other_src.write_bytes(b"mp4")
+            out_poster = Path(poster_cache_path(str(cache_dir), str(out)))
+            self.assertTrue(img.save(str(out_poster), "JPG"))
+            job2 = RenderJob(
+                clip_path=str(other_src),
+                game_name="Counter-Strike 2",
+                clip_date="31 December 2026",
+                clip_time="03:41",
+                game_icon_path="",
+                settings=RenderJobSettings(),
+                output_file=str(out),
+            )
+            card2 = ExportResultCard(job2, output_file=str(out), cache_dir=str(cache_dir))
+            try:
+                self.assertFalse(card2.preview.pixmap.isNull())
+            finally:
+                card2.deleteLater()
+
+    def test_apply_rendered_sorting_preserves_selection_border_across_reorder(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication, QComboBox, QListWidget, QTableWidget, QTableWidgetItem
+
+        from steempeg.ui.library.rendered_videos_controller import RenderedVideosMixin
+
+        QApplication.instance() or QApplication([])
+
+        class _RenderedSortStub(RenderedVideosMixin):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_file = Path(tmp) / "old.mp4"
+            new_file = Path(tmp) / "new.mp4"
+            old_file.write_bytes(b"old")
+            new_file.write_bytes(b"new")
+
+            stub = _RenderedSortStub()
+            stub._library_panel_mode = "rendered"
+            stub._rendered_media_path = str(old_file)
+            stub._rendered_viewport_lazy = False
+            stub._rendered_card_size = None
+            stub.combo_sort = QComboBox()
+            stub.combo_sort.addItem("Default")
+            stub.combo_sort.setCurrentIndex(0)
+            stub.table_rendered = QTableWidget(0, 4)
+            stub.grid_rendered = QListWidget()
+            stub._sync_library_selection_jumps = lambda: None
+            stub.sync_clip_card_edge_roles = lambda: None
+            stub._schedule_rendered_viewport_refresh = lambda *_a, **_kw: None
+            stub._schedule_rendered_idle_fill = lambda *_a, **_kw: None
+            stub._stop_rendered_idle_fill = lambda: None
+
+            def _add_row(fpath: Path, mtime: float):
+                r = stub.table_rendered.rowCount()
+                stub.table_rendered.insertRow(r)
+                t0 = QTableWidgetItem(fpath.name)
+                t0.setData(Qt.ItemDataRole.UserRole, str(fpath))
+                t1 = QTableWidgetItem("MP4")
+                t2 = QTableWidgetItem("date")
+                t2.setData(Qt.ItemDataRole.UserRole, mtime)
+                t3 = QTableWidgetItem("1 MB")
+                for col, item in enumerate((t0, t1, t2, t3)):
+                    stub.table_rendered.setItem(r, col, item)
+
+            _add_row(old_file, 100.0)
+            stub.table_rendered.selectRow(0)
+            stub.table_rendered.setCurrentCell(0, 0)
+            # Newer export appended at bottom.
+            _add_row(new_file, 200.0)
+
+            stub.apply_rendered_sorting()
+
+            # Newest moved to row 0, selected old file moved to row 1 and stayed selected.
+            self.assertEqual(
+                stub.table_rendered.item(0, 0).data(Qt.ItemDataRole.UserRole),
+                str(new_file),
+            )
+            self.assertEqual(
+                stub.table_rendered.item(1, 0).data(Qt.ItemDataRole.UserRole),
+                str(old_file),
+            )
+            selected_rows = {idx.row() for idx in stub.table_rendered.selectionModel().selectedRows()}
+            self.assertEqual(selected_rows, {1})
+            self.assertFalse(stub.grid_rendered.item(0).isSelected())
+            self.assertTrue(stub.grid_rendered.item(1).isSelected())
+
+            # Lazy-materialized card picks up item.isSelected().
+            card = stub._materialize_rendered_grid_item(stub.grid_rendered.item(1))
+            self.assertIsNotNone(card)
+            self.assertTrue(card._selected)
+
+            stub.grid_rendered.close()
+            stub.table_rendered.close()
+            stub.combo_sort.close()
+
 
 if __name__ == "__main__":
     unittest.main()

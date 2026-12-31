@@ -127,10 +127,12 @@ class ResultHeader(QWidget):
 
 
 class _ExportPreview(QWidget):
-    def __init__(self, job, cache_dir, extension):
+    def __init__(self, job, cache_dir, extension, output_file: str = ""):
         super().__init__()
         self.setFixedSize(152, 86)
         path = resolve_clip_thumbnail_ui_safe(job.clip_path, cache_dir)
+        if not path and output_file:
+            path = resolve_clip_thumbnail_ui_safe(output_file, cache_dir)
         self.pixmap = QPixmap(path) if path else QPixmap()
         icon_path = resolve_job_game_icon_path(cache_dir, job) if cache_dir else (job.game_icon_path or "")
         self.fallback = QPixmap(icon_path) if icon_path else QPixmap()
@@ -183,7 +185,12 @@ class ExportResultCard(QFrame):
         self.body.setSpacing(10)
         main = QHBoxLayout()
         main.setSpacing(14)
-        self.preview = _ExportPreview(job, cache_dir, os.path.splitext(self.output_path)[1].lstrip("."))
+        self.preview = _ExportPreview(
+            job,
+            cache_dir,
+            os.path.splitext(self.output_path)[1].lstrip("."),
+            output_file=raw_path,
+        )
         main.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignTop)
         text = QVBoxLayout()
         text.setSpacing(6)

@@ -448,6 +448,16 @@ class RenderedVideosMixin:
 
         QTimer.singleShot(0, self._sync_library_scrollbars)
 
+        if (
+            getattr(self, "_library_panel_mode", "") == "rendered"
+            and hasattr(self, "table_rendered")
+            and self.table_rendered.selectionModel() is not None
+            and not self.table_rendered.selectionModel().selectedRows()
+            and getattr(self, "_rendered_media_path", None)
+            and hasattr(self, "_highlight_rendered_path")
+        ):
+            self._highlight_rendered_path(self._rendered_media_path)
+
         logging.info(
             "Rendered scan: roots=%s files=%d append_only=%s pruned=%d",
             stats.scan_roots,
@@ -822,6 +832,8 @@ class RenderedVideosMixin:
             ),
         )
         self.grid_rendered.setItemWidget(item, card)
+        if getattr(self, "_library_panel_mode", "clips") == "rendered":
+            card.set_selected(bool(item.isSelected()))
         if self.table_rendered.isRowHidden(row):
             item.setHidden(True)
         return card
@@ -1349,20 +1361,64 @@ class RenderedVideosMixin:
             pass
 
         if reordered:
-            data = []
-            for row in rows:
-                data.append([self.table_rendered.takeItem(row, col) for col in range(4)])
-                hidden = self.table_rendered.isRowHidden(row)
-                data[-1].append(hidden)
-            self.table_rendered.setRowCount(0)
-            for col_items in data:
-                hidden = col_items.pop()
-                row = self.table_rendered.rowCount()
-                self.table_rendered.insertRow(row)
-                for col, item in enumerate(col_items):
-                    if item:
-                        self.table_rendered.setItem(row, col, item)
-                self.table_rendered.setRowHidden(row, hidden)
+            sm = self.table_rendered.selectionModel()
+            selected_keys: set[str] = set()
+            if sm is not None:
+                for sel_idx in sm.selectedRows():
+                    raw_path = path(sel_idx.row())
+                    if raw_path:
+                        selected_keys.add(os.path.normcase(os.path.normpath(str(raw_path))))
+            if (
+                not selected_keys
+                and getattr(self, "_library_panel_mode", "") == "rendered"
+                and getattr(self, "_rendered_media_path", None)
+            ):
+                selected_keys.add(
+                    os.path.normcase(os.path.normpath(str(self._rendered_media_path)))
+                )
+            cur_row = self.table_rendered.currentRow()
+            cur_raw = path(cur_row) if cur_row >= 0 else ""
+            current_key = os.path.normcase(os.path.normpath(str(cur_raw))) if cur_raw else ""
+            current_col = max(0, self.table_rendered.currentColumn())
+
+            was_table_blocked = self.table_rendered.blockSignals(True)
+            was_sm_blocked = sm.blockSignals(True) if sm is not None else False
+            try:
+                data = []
+                for row in rows:
+                    data.append([self.table_rendered.takeItem(row, col) for col in range(4)])
+                    hidden = self.table_rendered.isRowHidden(row)
+                    data[-1].append(hidden)
+                self.table_rendered.setRowCount(0)
+                selection = QItemSelection()
+                new_current_row = -1
+                model = self.table_rendered.model()
+                last_col = max(0, self.table_rendered.columnCount() - 1)
+                for col_items in data:
+                    hidden = col_items.pop()
+                    row = self.table_rendered.rowCount()
+                    self.table_rendered.insertRow(row)
+                    for col, item in enumerate(col_items):
+                        if item:
+                            self.table_rendered.setItem(row, col, item)
+                    self.table_rendered.setRowHidden(row, hidden)
+                    raw_path = path(row)
+                    key = os.path.normcase(os.path.normpath(str(raw_path))) if raw_path else ""
+                    if key and key in selected_keys:
+                        selection.select(model.index(row, 0), model.index(row, last_col))
+                    if key and key == current_key:
+                        new_current_row = row
+                if sm is not None and (selected_keys or new_current_row >= 0):
+                    sm.select(selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+                    if new_current_row >= 0:
+                        sm.setCurrentIndex(
+                            model.index(new_current_row, current_col),
+                            QItemSelectionModel.SelectionFlag.NoUpdate,
+                        )
+            finally:
+                if sm is not None:
+                    sm.blockSignals(was_sm_blocked)
+                self.table_rendered.blockSignals(was_table_blocked)
             # Grid cards follow table order — only rebuild after a real reorder.
             self.build_rendered_grid()
         else:
