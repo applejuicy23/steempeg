@@ -465,6 +465,78 @@ class TagsWidgetAndMenuTests(unittest.TestCase):
         self.assertFalse(menu.btn_add_tag.isEnabled())
         menu.close()
 
+    def test_clips_filter_menu_cache_invalidates_when_tags_change(self) -> None:
+        from steempeg.ui.library.controller import LibraryMixin
+
+        _ensure_qapp()
+        store = LibraryTagStore()
+
+        class _Host(LibraryMixin):
+            def __init__(self, s: LibraryTagStore) -> None:
+                self.tag_store = s
+                self.clips_folders: list[str] = []
+                self.saved_filter_state = None
+                self.filter_menu = None
+                self.ui = QTableWidget(0, 4)  # unused directly; table_clips below
+                self.ui.table_clips = QTableWidget(0, 4)
+
+            def _filter_menu_density(self):
+                return None
+
+        host = _Host(store)
+        table = host.ui.table_clips
+        table.setRowCount(1)
+        g = QTableWidgetItem("Counter-Strike 2")
+        g.setData(Qt.ItemDataRole.UserRole, "clip_cs2_01")
+        table.setItem(0, 0, g)
+        table.setItem(0, 1, QTableWidgetItem("Clip"))
+        table.setItem(0, 2, QTableWidgetItem("2026-12-31 04:00:00"))
+        table.setItem(0, 3, QTableWidgetItem("15s"))
+
+        # 1) Pre-warm with 0 tags: Tags capsule is hidden.
+        key_empty = host._filter_menu_data_key()
+        menu0 = host._prepare_filter_menu()
+        self.assertTrue(menu0._tags_capsule.isHidden())
+
+        # 2) Create CS2 tag: cache key must change and new menu must show Tags capsule.
+        tag = store.create_tag("CS2", "#f06565")
+        key_created = host._filter_menu_data_key()
+        self.assertNotEqual(key_empty, key_created)
+        menu1 = host._prepare_filter_menu()
+        self.assertIsNot(menu1, menu0)
+        self.assertFalse(menu1._tags_capsule.isHidden())
+        self.assertEqual(menu1.tags_layout.count(), 2)  # CS2 + Untagged
+        self.assertIn("CS2", menu1.tags_layout.itemAt(0).widget().text())
+
+        # 3) Rename, recolor, and assign tag to the clip: key changes on each mutation.
+        store.rename_tag(tag.id, "CS2 Ranked")
+        key_renamed = host._filter_menu_data_key()
+        self.assertNotEqual(key_created, key_renamed)
+
+        store.recolor_tag(tag.id, "#4cd97b")
+        key_recolored = host._filter_menu_data_key()
+        self.assertNotEqual(key_renamed, key_recolored)
+
+        store.set_tag_on_items("clips", ["clip_cs2_01"], tag.id, True)
+        key_assigned = host._filter_menu_data_key()
+        self.assertNotEqual(key_recolored, key_assigned)
+
+        menu2 = host._prepare_filter_menu()
+        self.assertIsNot(menu2, menu1)
+        self.assertFalse(menu2._tags_capsule.isHidden())
+        self.assertIn("CS2 Ranked", menu2.tags_layout.itemAt(0).widget().text())
+
+        # 4) Delete tag: cache invalidates and Tags capsule hides again.
+        store.delete_tag(tag.id)
+        key_deleted = host._filter_menu_data_key()
+        self.assertNotEqual(key_assigned, key_deleted)
+        menu3 = host._prepare_filter_menu()
+        self.assertIsNot(menu3, menu2)
+        self.assertTrue(menu3._tags_capsule.isHidden())
+
+        for m in (menu0, menu1, menu2, menu3):
+            m.close()
+
 
 if __name__ == "__main__":
     unittest.main()

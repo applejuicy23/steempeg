@@ -1047,6 +1047,8 @@ class LibraryFiltersTagsNotesMixin:
             self._refresh_cards_tags_for_scope(scope)
         self.sync_filter_pill_badge()
         self._refresh_tags_menu_if_visible()
+        if getattr(self, "ui", None) is not None and hasattr(self, "_schedule_filter_menu_prepare"):
+            self._schedule_filter_menu_prepare()
 
     def toggle_tag_on_library_items(self, scope: str, paths: list[str], tag_id: str) -> None:
         store = getattr(self, "tag_store", None)
@@ -1063,6 +1065,12 @@ class LibraryFiltersTagsNotesMixin:
                 self.reapply_saved_library_filters(scroll_top=False)
         self.sync_filter_pill_badge()
         self._refresh_tags_menu_if_visible()
+        if (
+            scope == "clips"
+            and getattr(self, "ui", None) is not None
+            and hasattr(self, "_schedule_filter_menu_prepare")
+        ):
+            self._schedule_filter_menu_prepare()
 
     def _populate_tags_submenu(self, menu, scope: str, item_paths: list[str]) -> None:
         from steempeg.ui.widgets.tags_pill_button import build_tag_dot_icon
@@ -1408,17 +1416,31 @@ class LibraryFiltersTagsNotesMixin:
         from steempeg.ui.ui_theme import get_ui_theme
 
         table = self.ui.table_clips
+        store = getattr(self, "tag_store", None)
         rows = []
         for row in range(table.rowCount()):
             cells = [table.item(row, col) for col in range(4)]
             game = cells[0]
+            clip_path = game.data(Qt.UserRole) if game is not None else None
+            clip_tags = (
+                tuple(store.tag_ids_for_item("clips", clip_path))
+                if store is not None and clip_path
+                else ()
+            )
             rows.append((
                 tuple(cell.text() if cell is not None else "" for cell in cells),
-                (game.data(Qt.UserRole), game.data(Qt.UserRole + 2),
-                 game.data(Qt.UserRole + 4), game.icon().cacheKey()) if game is not None else None,
+                (clip_path, game.data(Qt.UserRole + 2),
+                 game.data(Qt.UserRole + 4), game.icon().cacheKey(),
+                 clip_tags) if game is not None else None,
             ))
+        tags_sig = (
+            tuple((t.id, t.name, t.color) for t in store.list_tags())
+            if store is not None
+            else ()
+        )
         return (rows, tuple(getattr(self, "clips_folders", None) or []),
                 repr(getattr(self, "saved_filter_state", None)),
+                tags_sig,
                 get_ui_theme(), tok.FONT_FAMILY_CSS, self._filter_menu_density())
 
     def _schedule_filter_menu_prepare(self, *_args):
