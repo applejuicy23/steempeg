@@ -870,8 +870,6 @@ class RenderStatusChromeMixin:
         """Queue job targeted by the dash Render Settings button, or None for preview clip."""
         if not self._queue_is_active():
             return None
-        if getattr(self, "_queue_library_preview_diversion", False):
-            return None
         selected_id = getattr(self, "_selected_queue_job_id", None)
         if selected_id and getattr(self, "render_queue", None):
             selected = self.render_queue.get(selected_id)

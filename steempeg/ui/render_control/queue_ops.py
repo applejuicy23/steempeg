@@ -736,6 +736,8 @@ class RenderQueueOpsMixin:
             return
         if not getattr(self, "render_queue", None) or not len(self.render_queue):
             return
+        if hasattr(self, "_close_desktop_queue_settings"):
+            self._close_desktop_queue_settings()
         self._queue_resume_job_id = None
         self._queue_scheme_deferred = True
         # While Left, identity follows the playing clip; keep that across Resume
@@ -777,9 +779,11 @@ class RenderQueueOpsMixin:
             return
         self._queue_scheme_deferred = False
         self._queue_resume_job_id = None
-        # Resume restores queue-first identity unless the user is mid library preview.
-        # Keep an existing diversion (previewing a non-queue card) so the header
-        # does not jump back to Ready #1 while that clip is still playing.
+        self._queue_library_preview_diversion = False
+        if getattr(self, "_desktop_render_settings_dlg", None) is not None:
+            from steempeg.ui.desktop_render_settings import close_desktop_render_settings
+
+            close_desktop_render_settings(self)
         logging.info(
             "Resumed render queue mode — %s job(s)",
             len(self.render_queue),

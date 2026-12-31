@@ -237,7 +237,7 @@ def format_job_preset(settings: RenderJobSettings) -> str:
     if br:
         parts.append(br)
 
-    codec = _short_codec(settings.codec_text)
+    codec = _short_codec(settings.codec_text or settings.source_video_codec)
     if codec:
         parts.append(codec)
 
@@ -277,7 +277,7 @@ def dash_job_summary_parts(
         if is_direct
         else encoder_vendor_logo_key(settings.encoder_codec, settings.encoder_display)
     )
-    codec = _short_codec(settings.codec_text)
+    codec = _short_codec(settings.codec_text or settings.source_video_codec)
     if not vendor_key or not codec:
         return full_text, None, "", full_text
 

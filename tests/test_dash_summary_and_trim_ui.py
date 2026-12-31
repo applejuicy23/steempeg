@@ -114,6 +114,75 @@ class DashSummaryFormattingTests(unittest.TestCase):
         self.assertEqual(prefix, "Apex  >>  1080p, 30 FPS  •  10.0 Mbps  •  ")
         self.assertEqual(suffix, "H.264  •  muted")
 
+    def test_probe_clip_render_defaults_and_payload_keep_dash_codec_for_direct_copy(self) -> None:
+        from steempeg.ui.render_job_builder import (
+            QueueAddPayload,
+            build_render_job_from_payload,
+            probe_clip_render_defaults,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clip_dir = os.path.join(tmp, "clip_730_20261126_192642")
+            mpd_dir = os.path.join(clip_dir, "video", "fg_730_20261126_192628")
+            os.makedirs(mpd_dir)
+            mpd_path = os.path.join(mpd_dir, "session.mpd")
+            with open(mpd_path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    '<MPD mediaPresentationDuration="PT14S">'
+                    '<AdaptationSet mimeType="audio/mp4"><Representation codecs="mp4a.40.2" bandwidth="174000"/></AdaptationSet>'
+                    '<AdaptationSet mimeType="video/mp4"><Representation codecs="hev1.2.4.L123.B0" height="1404" frameRate="60/1" bandwidth="24000000"/></AdaptationSet>'
+                    "</MPD>"
+                )
+
+            defaults = probe_clip_render_defaults(clip_dir, mpds=[mpd_path], allow_ffprobe=False)
+            self.assertEqual(defaults["codec_text"], "H.265 (HEVC)")
+            self.assertEqual(defaults["source_video_codec"], "hevc")
+
+            payload = QueueAddPayload(
+                clip_path=clip_dir,
+                same_preview=False,
+                settings=None,
+                encoder_codec="hevc_nvenc",
+                encoder_display="NVENC (NVIDIA GPU)",
+                encode_speed="balanced",
+                meta={"game_name": "Counter-Strike 2"},
+                cache_dir=tmp,
+                current_game_icon="",
+                is_cured=False,
+                salvage_mpds=[],
+                trim={},
+                clip_memory={},
+                existing_export=None,
+                output_basename="out",
+                save_dir=tmp,
+            )
+            job = build_render_job_from_payload(payload)
+            self.assertIsNotNone(job)
+            self.assertEqual(job.settings.codec_text, "H.265 (HEVC)")
+            self.assertEqual(job.settings.source_video_codec, "hevc")
+            _prefix, vendor, suffix, _full = dash_job_summary_parts(job.game_name, job.settings)
+            self.assertEqual(vendor, "steempeglogo")
+            self.assertEqual(suffix, "H.265")
+
+            # Also check AVC1 detection and queue_display source_video_codec fallback.
+            avc_mpd = os.path.join(mpd_dir, "avc.mpd")
+            with open(avc_mpd, "w", encoding="utf-8") as handle:
+                handle.write('<MPD><Representation codecs="avc1.640028" height="1080"/></MPD>')
+            avc_defaults = probe_clip_render_defaults(clip_dir, mpds=[avc_mpd], allow_ffprobe=False)
+            self.assertEqual(avc_defaults["codec_text"], "H.264 (AVC)")
+            self.assertEqual(avc_defaults["source_video_codec"], "h264")
+
+            fallback_settings = RenderJobSettings(
+                quality_text="Direct Copy (Lossless, 1404p)",
+                fps_text="60 FPS (Original)",
+                bitrate_text="24.0 Mbps (Original)",
+                codec_text="",
+                source_video_codec="hevc",
+            )
+            _p2, vendor2, suffix2, _f2 = dash_job_summary_parts("CS2", fallback_settings)
+            self.assertEqual(vendor2, "steempeglogo")
+            self.assertEqual(suffix2, "H.265")
+
 
 class DashSummaryAndTrimQtTests(unittest.TestCase):
     """Offscreen Qt tests for placeholder vendor logos, ElidedLabel, and TA redesign."""

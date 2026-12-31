@@ -431,6 +431,23 @@ def _ui_encoder_snapshot(app: SteempegApp) -> tuple[str, str, str]:
     return str(encoder_codec), str(encoder_display or ""), encode_speed
 
 
+def _mpd_video_codec_info(content: str) -> tuple[str, str]:
+    """Return ``(codec_text, source_video_codec)`` from MPD ``codecs`` attrs."""
+    for raw in re.findall(r'\bcodecs="([^"]+)"', content or ""):
+        token = raw.strip().lower()
+        if not token or token.startswith(("mp4a", "opus", "ac-3", "ec-3", "flac", "vorbis", "mp3")):
+            continue
+        if token.startswith(("hev1", "hvc1", "hevc", "h265")):
+            return "H.265 (HEVC)", "hevc"
+        if token.startswith(("avc1", "avc3", "h264")):
+            return "H.264 (AVC)", "h264"
+        if token.startswith(("av01", "av1")):
+            return "AV1", "av1"
+        if token.startswith(("vp09", "vp9")):
+            return "VP9", "vp9"
+    return "", ""
+
+
 def probe_clip_render_defaults(
     clip_path: str,
     app: SteempegApp | None = None,
@@ -457,6 +474,8 @@ def probe_clip_render_defaults(
             "quality_text": "Direct Copy (Lossless)",
             "fps_text": "60 FPS (Original)",
             "bitrate_text": "Unknown Mbps (Original)",
+            "codec_text": "",
+            "source_video_codec": "",
             "duration_label": "",
         }
 
@@ -464,6 +483,8 @@ def probe_clip_render_defaults(
     orig_video_mbps = 0.0
     max_height = 0
     orig_audio_kbps = 192
+    codec_text = ""
+    source_video_codec = ""
     duration_label = ""
 
     for mpd_path in mpds:
@@ -507,6 +528,8 @@ def probe_clip_render_defaults(
             height_match = re.search(r'\bheight="(\d+)"', content)
             if height_match:
                 max_height = max(max_height, int(height_match.group(1)))
+            if not codec_text:
+                codec_text, source_video_codec = _mpd_video_codec_info(content)
         except OSError:
             pass
 
@@ -542,6 +565,8 @@ def probe_clip_render_defaults(
         "quality_text": quality_text,
         "fps_text": fps_text,
         "bitrate_text": bitrate_text,
+        "codec_text": codec_text,
+        "source_video_codec": source_video_codec,
         "duration_label": duration_label,
     }
 
@@ -989,7 +1014,11 @@ def _apply_export_memory_to_settings(
             settings.quality_text = saved_quality
             settings.bitrate_text = "Source Max"
         settings.container_format = clip_memory.get("container", "MP4")
-        settings.codec_text = clip_memory.get("codec_text", "H.265 (HEVC)")
+        saved_codec = clip_memory.get("codec_text")
+        if saved_codec:
+            settings.codec_text = saved_codec
+        elif not settings.codec_text:
+            settings.codec_text = "H.265 (HEVC)"
         settings.audio_format = clip_memory.get("audio_format", "AAC")
         settings.output_preset = clip_memory.get("output_preset", "Custom")
         settings.audio_only = bool(clip_memory.get("audio_only", False))
@@ -1132,6 +1161,7 @@ def build_render_job_from_payload(payload: QueueAddPayload) -> Optional[RenderJo
             quality_text=defaults["quality_text"],
             fps_text=defaults["fps_text"],
             bitrate_text=defaults["bitrate_text"],
+            codec_text=str(defaults.get("codec_text") or ""),
             orig_fps=int(defaults["orig_fps"]),
             orig_video_mbps=float(defaults["orig_video_mbps"]),
             orig_audio_kbps=int(defaults["orig_audio_kbps"]),
@@ -1139,6 +1169,7 @@ def build_render_job_from_payload(payload: QueueAddPayload) -> Optional[RenderJo
             encoder_codec=payload.encoder_codec,
             encoder_display=payload.encoder_display,
             encode_speed=payload.encode_speed,
+            source_video_codec=str(defaults.get("source_video_codec") or ""),
         )
         _apply_export_memory_to_settings(
             settings,

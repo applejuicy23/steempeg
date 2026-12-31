@@ -1721,6 +1721,8 @@ class RenderQualityTargetMixin:
 
         if self._queue_is_active() and self._sync_active_queue_job_from_ui():
             self.refresh_render_queue_panel(sync_splitter=False)
+            if strip_job is not None and hasattr(self, "_apply_status_strip_summary"):
+                self._apply_status_strip_summary(strip_job)
 
     def on_quality_mode_changed(self, text):
         """ Hides or shows the slider and target inputs depending on the mode """
