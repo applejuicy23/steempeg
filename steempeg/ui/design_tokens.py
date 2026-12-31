@@ -91,8 +91,73 @@ def ui_font_preference_supported() -> bool:
     return _sys.platform.startswith("linux")
 
 
-# Tail after the primary face. Linux default primary is Selawik — fontconfig often
-# aliases "Segoe UI" to Adwaita/Noto without shipping Segoe files.
+def _detect_linux_segoe_ui_pre_qt() -> str | None:
+    """Fast pre-Qt Linux fontconfig check so module-level QSS never freezes Selawik."""
+    if not ui_font_preference_supported():
+        return None
+    try:
+        import subprocess
+
+        out = subprocess.check_output(
+            ["fc-list", ":family=Segoe UI", "family"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        )
+    except Exception:
+        return None
+    for line in out.splitlines():
+        if "segoe ui" in line.casefold():
+            return FAMILY_SEGOE
+    return None
+
+
+def _initial_font_families() -> tuple[str, ...]:
+    if not ui_font_preference_supported():
+        return (FAMILY_SEGOE, *_TAIL_FAMILIES)
+    pref = peek_saved_ui_font()
+    if pref in (UI_FONT_AUTO, UI_FONT_SEGOE) and _detect_linux_segoe_ui_pre_qt():
+        return (FAMILY_SEGOE, FAMILY_SELAWIK, *_TAIL_FAMILIES)
+    return (FAMILY_SELAWIK, FAMILY_SEGOE, *_TAIL_FAMILIES)
+
+
+def normalize_ui_font(value: object | None) -> str:
+    raw = str(value or "").strip().lower()
+    aliases = {
+        "auto": UI_FONT_AUTO,
+        "segoe": UI_FONT_SEGOE,
+        "segoe ui": UI_FONT_SEGOE,
+        "selawik": UI_FONT_SELAWIK,
+        "system": UI_FONT_SYSTEM,
+        "system default": UI_FONT_SYSTEM,
+        "default": UI_FONT_AUTO,
+    }
+    return aliases.get(raw, UI_FONT_DEFAULT)
+
+
+def peek_saved_ui_font() -> str:
+    """Read ``ui_font`` from settings.json (Linux only; Windows always Auto/Segoe)."""
+    if not ui_font_preference_supported():
+        return UI_FONT_DEFAULT
+    try:
+        from pathlib import Path
+
+        from steempeg.infra.paths import get_save_directory
+
+        path = Path(get_save_directory()) / "cache" / "settings.json"
+        if path.is_file():
+            import json
+
+            blob = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(blob, dict):
+                return normalize_ui_font(blob.get(KEY_UI_FONT))
+    except Exception:
+        pass
+    return UI_FONT_DEFAULT
+
+
+# Tail after the primary face. Linux falls back to Selawik when Segoe UI is absent
+# — fontconfig often aliases "Segoe UI" to Adwaita/Noto without real Segoe files.
 _TAIL_FAMILIES: tuple[str, ...] = (
     *_LATIN_FALLBACKS,
     *_EMOJI_FAMILIES,
@@ -100,11 +165,7 @@ _TAIL_FAMILIES: tuple[str, ...] = (
     "Arial",
 )
 # Windows / non-Linux: classic Segoe-first (no Selawik, no ui_font switching).
-FONT_FAMILIES: tuple[str, ...] = (
-    (FAMILY_SELAWIK, FAMILY_SEGOE, *_TAIL_FAMILIES)
-    if ui_font_preference_supported()
-    else (FAMILY_SEGOE, *_TAIL_FAMILIES)
-)
+FONT_FAMILIES: tuple[str, ...] = _initial_font_families()
 FONT_UI_FAMILIES: tuple[str, ...] = (
     "Cascadia UI",
     "Segoe UI Variable",
@@ -126,20 +187,6 @@ FONT_UI = _css_families(*FONT_UI_FAMILIES)
 FONT_FAMILY_CSS = f"font-family: {FONT_APP}"
 FONT_TITLE_SIZE = 10
 FONT_SUBTITLE_SIZE = 10
-
-
-def normalize_ui_font(value: object | None) -> str:
-    raw = str(value or "").strip().lower()
-    aliases = {
-        "auto": UI_FONT_AUTO,
-        "segoe": UI_FONT_SEGOE,
-        "segoe ui": UI_FONT_SEGOE,
-        "selawik": UI_FONT_SELAWIK,
-        "system": UI_FONT_SYSTEM,
-        "system default": UI_FONT_SYSTEM,
-        "default": UI_FONT_AUTO,
-    }
-    return aliases.get(raw, UI_FONT_DEFAULT)
 
 
 def available_segoe_ui_family() -> str | None:
@@ -236,6 +283,25 @@ def _rebuild_font_css() -> None:
     )
     STYLE_HEADING = STYLE_PANEL_TITLE.replace("20px", "14px")
     STYLE_SUBHEADING = STYLE_PANEL_SUBTITLE
+    global STYLE_TOOLTIP
+    try:
+        TOOLTIP_BG, TOOLTIP_BORDER, TOOLTIP_FG
+    except NameError:
+        return
+    STYLE_TOOLTIP = (
+        f"QToolTip {{"
+        f" background-color: {TOOLTIP_BG};"
+        f" color: {TOOLTIP_FG};"
+        f" border: 1px solid {TOOLTIP_BORDER};"
+        f" border-radius: 6px;"
+        f" padding: 5px 9px;"
+        f" font-family: {FONT_APP};"
+        f" font-size: 12px;"
+        f" font-weight: bold;"
+        f"}}"
+    )
+    if "_rebuild_trim_button_styles" in globals() and "STYLE_TRIM_BUTTON" in globals():
+        _rebuild_trim_button_styles()
 
 
 def _system_ui_family() -> str:
@@ -282,27 +348,6 @@ def resolve_ui_font_families(pref: str | None = None) -> tuple[str, ...]:
             return (FAMILY_SELAWIK, segoe, *_TAIL_FAMILIES)
         return (segoe, FAMILY_SELAWIK, *_TAIL_FAMILIES)
     return (FAMILY_SELAWIK, *_TAIL_FAMILIES)
-
-
-def peek_saved_ui_font() -> str:
-    """Read ``ui_font`` from settings.json (Linux only; Windows always Auto/Segoe)."""
-    if not ui_font_preference_supported():
-        return UI_FONT_DEFAULT
-    try:
-        from pathlib import Path
-
-        from steempeg.infra.paths import get_save_directory
-
-        path = Path(get_save_directory()) / "cache" / "settings.json"
-        if path.is_file():
-            import json
-
-            blob = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(blob, dict):
-                return normalize_ui_font(blob.get(KEY_UI_FONT))
-    except Exception:
-        pass
-    return UI_FONT_DEFAULT
 
 
 def apply_ui_font_preference(pref: str | None = None, *, app=None) -> str:
