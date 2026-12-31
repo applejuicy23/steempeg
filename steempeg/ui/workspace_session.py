@@ -1,5 +1,6 @@
 """Save the working session independently of how the library is scanned."""
 
+import copy
 import json
 import logging
 import math
@@ -253,7 +254,7 @@ class WorkspaceSession(QObject):
 
     def _capture(self):
         app = self.app
-        if not getattr(app, "_rendered_media_path", None) and not self._opening_media():
+        if not self._opening_media():
             app._flush_clip_session_state()
         return {
             "version": 1,
@@ -290,6 +291,7 @@ class WorkspaceSession(QObject):
                 if not self.app._persist_render_queue():
                     raise OSError("Could not save the render queue")
                 self.last_queue = queue
+            state["queue"] = queue
             active = getattr(self.app, "_active_render_job", None)
             if active is not None and getattr(self.app, "_is_rendering", False):
                 status = getattr(self.app, "_last_render_progress_text", "") or ""
@@ -384,7 +386,35 @@ class WorkspaceSession(QObject):
         ):
             value = snapshot.get(key)
             if isinstance(value, dict):
-                setattr(self.app, attr, {k: v for k, v in value.items() if isinstance(v, dict)})
+                setattr(
+                    self.app,
+                    attr,
+                    {k: copy.deepcopy(v) for k, v in value.items() if isinstance(v, dict)},
+                )
+
+    def _restore_queue(self, snapshot):
+        raw_queue = snapshot.get("queue")
+        if not isinstance(raw_queue, list):
+            return
+        app = self.app
+        restored = []
+        for item in raw_queue:
+            try:
+                job = job_from_dict(item)
+            except (TypeError, ValueError):
+                job = None
+            if job is None:
+                continue
+            if job.status == JobStatus.RENDERING:
+                job.status = JobStatus.QUEUED
+            restored.append(job)
+        app.render_queue.clear()
+        app.render_queue._jobs.extend(restored)
+        app.render_queue._reindex()
+        app._persist_render_queue()
+        self.last_queue = app.render_queue.to_json_list()
+        if hasattr(app, "refresh_render_queue_panel"):
+            app.refresh_render_queue_panel(sync_splitter=True)
 
     def _restore(self, snapshot, *, startup):
         app = self.app
@@ -392,6 +422,7 @@ class WorkspaceSession(QObject):
             return
         if not startup:
             self._install_drafts(snapshot)
+            self._restore_queue(snapshot)
         app._restoring_workspace = True
         try:
             self._restore_view(snapshot, startup=startup)
@@ -402,19 +433,30 @@ class WorkspaceSession(QObject):
     def _restore_view(self, snapshot, *, startup):
         app = self.app
         path = snapshot.get("preview")
+        job = app.render_queue.get(snapshot.get("queue_selection"))
+        if job is None and getattr(app, "_selected_queue_job_id", None) is not None:
+            app._selected_queue_job_id = None
+            if hasattr(app, "refresh_render_queue_panel"):
+                app.refresh_render_queue_panel()
         if not path and not startup and self._preview_path():
             app.close_current_clip()
         if path and isinstance(path, str):
             position = snapshot.get("position", 0)
             if not isinstance(position, (float, int)) or not math.isfinite(position):
                 position = 0
-            job = app.render_queue.get(snapshot.get("queue_selection"))
             if job and job.clip_path == path and app._is_valid_clip_path(path):
                 app._stash_pending_open_seek(path, position)
                 app.activate_queue_job(job.id)
             elif snapshot.get("rendered_preview") and os.path.isfile(path):
                 app.open_library_panel("rendered")
                 if app._rendered_export_is_current(path):
+                    draft = app._session_state_for_clip(path)
+                    app._apply_clip_session_state(draft, silent=True)
+                    app._schedule_quality_populate_after_open(
+                        path, draft, preserve_ui_selection=False
+                    )
+                    if hasattr(app, "update_final_setup"):
+                        app.update_final_setup()
                     app._safe_mpv_seek(position)
                 elif app._select_rendered_path(path, play=False):
                     app._stash_pending_open_seek(path, position)
@@ -425,7 +467,11 @@ class WorkspaceSession(QObject):
                 else:
                     draft = app._session_state_for_clip(path)
                     app._apply_clip_session_state(draft)
-                    app._schedule_quality_populate_after_open(path, draft, preserve_ui_selection=True)
+                    app._schedule_quality_populate_after_open(
+                        path, draft, preserve_ui_selection=False
+                    )
+                    if hasattr(app, "update_final_setup"):
+                        app.update_final_setup()
                     app._safe_mpv_seek(position)
         panel = snapshot.get("panel")
         if panel in _PANELS:

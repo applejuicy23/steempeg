@@ -261,3 +261,137 @@ class WorkspaceSessionTests(unittest.TestCase):
             self.assertIsNone(session.popup)
             self.qt.sendEvent(save, QEvent(QEvent.Type.Leave))
             hide.assert_called_once()
+
+    def test_capture_flushes_rendered_preview_and_restore_applies_live_draft(self):
+        rendered = Path(self.directory) / "clip_730_rendered.mp4"
+        rendered.write_bytes(b"mp4")
+        host = self._host()
+        flushed = []
+        applied = []
+        populated = []
+        finalized = []
+        sought = []
+
+        host._rendered_media_path = str(rendered)
+        host._preview_clip_path = str(rendered)
+        host._flush_clip_session_state = lambda: flushed.append(True)
+        host._rendered_export_is_current = lambda p: os.path.normpath(p) == os.path.normpath(str(rendered))
+        host._session_state_for_clip = lambda p: dict(host._clip_session_memory.get(p, {}))
+        host._apply_clip_session_state = lambda d, **kw: applied.append((dict(d), kw))
+        host._schedule_quality_populate_after_open = lambda p, d, **kw: populated.append((p, dict(d), kw))
+        host.update_final_setup = lambda: finalized.append(True)
+        host._safe_mpv_seek = lambda pos: sought.append(pos)
+        host._clip_session_memory = {
+            str(rendered): {
+                "is_trim_mode": True,
+                "trim_start_ms": 1000,
+                "trim_end_ms": 5000,
+                "render_settings": {"quality_text": "720p"},
+            }
+        }
+
+        session = WorkspaceSession(host, {RESTORE_WORKSPACE: True})
+        self.addCleanup(session.close)
+        session.save(manual=True)
+        self.assertEqual(flushed, [True])
+
+        # Simulate user changing trim after saving, then restoring manual save.
+        host._clip_session_memory[str(rendered)]["is_trim_mode"] = False
+        snap = session._read("manual")
+        session._restore(snap, startup=False)
+
+        self.assertEqual(len(applied), 1)
+        self.assertTrue(applied[0][0]["is_trim_mode"])
+        self.assertEqual(applied[0][1], {"silent": True})
+        self.assertEqual(len(populated), 1)
+        self.assertEqual(populated[0][2], {"preserve_ui_selection": False})
+        self.assertEqual(finalized, [True])
+        self.assertEqual(sought, [42.5])
+
+    def test_restore_already_open_clip_disables_preserve_ui_selection(self):
+        host = self._host()
+        populated = []
+        applied = []
+        finalized = []
+        sought = []
+
+        host._preview_clip_path = "clip-6"
+        host._is_clip_actively_previewing = lambda p: p == "clip-6"
+        host._session_state_for_clip = lambda p: dict(host._clip_session_memory.get(p, {}))
+        host._apply_clip_session_state = lambda d: applied.append(dict(d))
+        host._schedule_quality_populate_after_open = lambda p, d, **kw: populated.append((p, dict(d), kw))
+        host.update_final_setup = lambda: finalized.append(True)
+        host._safe_mpv_seek = lambda pos: sought.append(pos)
+        host._clip_session_memory = {
+            "clip-6": {"is_trim_mode": True, "trim_start_ms": 100, "trim_end_ms": 900}
+        }
+
+        session = WorkspaceSession(host, {RESTORE_WORKSPACE: True})
+        self.addCleanup(session.close)
+        session.save(manual=True)
+
+        snap = session._read("manual")
+        session._restore(snap, startup=False)
+        self.assertEqual(len(applied), 1)
+        self.assertEqual(len(populated), 1)
+        self.assertEqual(populated[0][2], {"preserve_ui_selection": False})
+        self.assertEqual(finalized, [True])
+        self.assertEqual(sought, [42.5])
+
+    def test_manual_save_and_restore_reverts_queue_and_clears_stale_selection(self):
+        clip = Path(self.directory) / "clip_730_20260101_120000"
+        clip.mkdir()
+        host = self._host()
+        refreshes = []
+        host.refresh_render_queue_panel = lambda **kw: refreshes.append(kw)
+        saved_job = RenderJob(
+            clip_path=str(clip),
+            game_name="CS2",
+            clip_date="",
+            clip_time="",
+            game_icon_path="",
+            settings=RenderJobSettings(),
+        )
+        host.render_queue.add(saved_job)
+        host._selected_queue_job_id = saved_job.id
+
+        session = WorkspaceSession(host, {RESTORE_WORKSPACE: True})
+        self.addCleanup(session.close)
+        session.save(manual=True)
+
+        # Mutate queue & selection after manual save.
+        extra_job = RenderJob(
+            clip_path=str(clip),
+            game_name="CS2 Extra",
+            clip_date="",
+            clip_time="",
+            game_icon_path="",
+            settings=RenderJobSettings(),
+        )
+        host.render_queue.clear()
+        host.render_queue.add(extra_job)
+        host._selected_queue_job_id = extra_job.id
+
+        snap = session._read("manual")
+        snap["queue_selection"] = "missing-job-id"
+        session._restore(snap, startup=False)
+
+        self.assertEqual([j.id for j in host.render_queue._jobs], [saved_job.id])
+        self.assertIsNone(host._selected_queue_job_id)
+        self.assertTrue(refreshes)
+
+    def test_settings_pro_action_buttons_use_spaced_button_class(self):
+        from steempeg.ui.settings_constants import _ProActionButton
+        from steempeg.ui.settings_dialog import SettingsDialog
+
+        dialog = SettingsDialog(app=None, prepared_settings={})
+        self.addCleanup(dialog.close)
+        dialog.finish_preparation()
+        btn_get = dialog.findChild(_ProActionButton, "ProPromoGetBtn")
+        btn_off = dialog.findChild(_ProActionButton, "ProPromoOffBtn")
+        self.assertIsNotNone(btn_get)
+        self.assertIsNotNone(btn_off)
+        self.assertGreaterEqual(btn_get._GAP, 7)
+        self.assertGreaterEqual(btn_off._GAP, 7)
+        self.assertEqual(btn_get.text(), "Get it now for free")
+        self.assertEqual(btn_off.text(), "Turn off PRO")

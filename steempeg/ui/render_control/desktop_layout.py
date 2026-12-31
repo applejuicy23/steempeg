@@ -2111,7 +2111,7 @@ class RenderDesktopLayoutMixin:
         }
 
     def _persist_trim_for_current_clip(self) -> None:
-        if getattr(self, "_loading_queue_job", False):
+        if getattr(self, "_loading_queue_job", False) or getattr(self, "_restoring_workspace", False):
             return
         clip_path = self._current_preview_clip_path()
         if not clip_path:
