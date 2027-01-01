@@ -156,13 +156,12 @@ class TimelineCanvas(QWidget):
         self.duration_ms = 0
         self.setMouseTracking(True)
 
-        # Parent for QObject lifetime; on Windows Win32 owner is detached so
-        # repeated hover ``show()`` cannot bury Explorer / browser tabs.
+        # Parent for QObject lifetime; on Windows Win32 owner is detached on
+        # show (see _show_timeline_tool) so repeated hover ``show()`` cannot
+        # bury Explorer / browser tabs or create premature HWNDs at startup.
         self.preview_widget = ThumbnailPreviewWidget(
             None if sys.platform == "win32" else self
         )
-        if sys.platform == "win32":
-            _detach_timeline_tool(self.preview_widget)
 
         self.visual_ms = 0.0  
         self.target_ms = 0.0  
@@ -307,7 +306,6 @@ class TimelineCanvas(QWidget):
         self.text_tooltip.setAttribute(Qt.WA_ShowWithoutActivating)
         self.text_tooltip.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.text_tooltip.setStyleSheet(ut.floating_tooltip_chip_stylesheet())
-        _detach_timeline_tool(self.text_tooltip)
         self.text_tooltip.hide()
 
         # Strip + ruler from Settings S/M/L (Large = class defaults above; track stays).

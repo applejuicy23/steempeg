@@ -1131,7 +1131,6 @@ class ThumbnailPreviewWidget(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        _detach_timeline_tool(self)
 
         self._in_trim = False
         self._trim_icon_pm = self._load_trim_icon()
