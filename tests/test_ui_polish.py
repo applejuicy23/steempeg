@@ -2247,7 +2247,7 @@ class UiPolishTests(unittest.TestCase):
             p3 = os.path.join(clips_dir, "clip_3513350_20261218_000030")
             p_ghost = os.path.join(clips_dir, "clip_3513350_20261218_000040")
             p_new = os.path.join(clips_dir, "clip_3513350_20261218_000050")
-            for p in (p1, p2, p3, p_new):
+            for p in (p1, p2, p3):
                 os.makedirs(p, exist_ok=True)
 
             save_clips_library_cache(
@@ -2280,6 +2280,7 @@ class UiPolishTests(unittest.TestCase):
 
                 # Simulate p1 disappearing before worker scan finishes while p_new is discovered.
                 shutil.rmtree(p1)
+                os.makedirs(p_new, exist_ok=True)
                 ctrl._on_progressive_clips_batch([_row(p3), _row(p2), _row(p_new)])
                 ctrl._on_progressive_clips_finished(3)
 

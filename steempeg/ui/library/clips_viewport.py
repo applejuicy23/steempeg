@@ -7,7 +7,11 @@ import time
 from weakref import WeakSet
 from PySide6.QtCore import Qt, QEvent, QObject, QRect, QSize, QTimer, QPersistentModelIndex
 from steempeg.library.scan import ScannedClip
-from steempeg.library.clips_library_cache import clips_from_library_cache
+from steempeg.core.clip_identity import session_duplicate_paths_to_drop
+from steempeg.library.clips_library_cache import (
+    clips_from_library_cache,
+    find_new_clip_rows_fast,
+)
 from steempeg.core.dash import health
 from steempeg.ui.library.grid_view import ClipCard
 
@@ -183,6 +187,26 @@ class LibraryClipsViewportMixin:
         ]
         if not rows:
             return set()
+
+        # Lightweight shallow os.scandir() diff catches clips recorded since the
+        # last session immediately before the first frame paints.
+        cached_keys = {os.path.normcase(os.path.normpath(r.full_path)) for r in rows}
+        new_rows = find_new_clip_rows_fast(
+            library_roots,
+            cached_keys,
+            cache_dir=getattr(self, "cache_dir", None),
+            health_cache=getattr(self, "_clip_health_cache", None),
+            game_names_cache=getattr(self, "game_names_cache", None),
+        )
+        if new_rows:
+            rows.extend(new_rows)
+            drop_paths = session_duplicate_paths_to_drop([r.full_path for r in rows])
+            if drop_paths:
+                drop_keys = {os.path.normcase(os.path.normpath(p)) for p in drop_paths}
+                rows = [
+                    r for r in rows
+                    if os.path.normcase(os.path.normpath(r.full_path)) not in drop_keys
+                ]
 
         rows.sort(
             key=lambda r: (
