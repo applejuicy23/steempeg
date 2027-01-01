@@ -18,7 +18,11 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from steempeg.infra.client_info import collect_client_info, format_client_info_text
+from steempeg.infra.client_info import (
+    collect_client_info,
+    format_client_info_text,
+    format_display_summary,
+)
 from steempeg.infra.paths import get_resource_path
 from steempeg.ui import ui_theme as ut
 from steempeg.ui.icon_utils import primary_device_pixel_ratio
@@ -60,8 +64,8 @@ class _CollectorBridge(QObject):
     ready = Signal(str)
 
 
-def _current_display_summary(parent=None) -> str:
-    """Read current screen resolution, DPR, and QT_SCALE_FACTOR on the UI thread."""
+def current_display_summary(parent=None) -> str:
+    """Read current actual/logical resolution, DPR, Qt Live scale, and QT_SCALE_FACTOR."""
     screen = None
     if parent is not None and isValid(parent) and hasattr(parent, "screen"):
         try:
@@ -70,20 +74,36 @@ def _current_display_summary(parent=None) -> str:
             screen = None
     if screen is None:
         screen = QGuiApplication.primaryScreen()
+
+    qt_live_percent: int | None = None
+    app = QGuiApplication.instance()
+    ctrl = getattr(app, "native_interface_scale", None) if app is not None else None
+    scale = getattr(ctrl, "scale", None) if ctrl is not None else None
+    if scale is not None and getattr(scale, "percent", None) is not None:
+        try:
+            qt_live_percent = int(scale.percent)
+        except (TypeError, ValueError):
+            qt_live_percent = None
+
+    qt_scale = os.environ.get("QT_SCALE_FACTOR", "").strip()
     if screen is not None:
         geo = screen.geometry()
-        dpr = screen.devicePixelRatio()
-        summary = f"{geo.width()}x{geo.height()} @ {dpr:.2f}x"
-    else:
-        summary = ""
-    qt_scale = os.environ.get("QT_SCALE_FACTOR", "").strip()
-    if qt_scale:
-        summary = (
-            f"{summary} (QT_SCALE_FACTOR={qt_scale})"
-            if summary
-            else f"QT_SCALE_FACTOR={qt_scale}"
+        return format_display_summary(
+            logical_width=geo.width(),
+            logical_height=geo.height(),
+            dpr=screen.devicePixelRatio(),
+            qt_live_percent=qt_live_percent,
+            qt_scale_factor=qt_scale,
         )
-    return summary
+    return format_display_summary(
+        logical_width=0,
+        logical_height=0,
+        qt_live_percent=qt_live_percent,
+        qt_scale_factor=qt_scale,
+    )
+
+
+_current_display_summary = current_display_summary
 
 
 class ClientInfoDialog(QDialog):
