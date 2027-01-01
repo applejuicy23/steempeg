@@ -10,7 +10,7 @@ toplevel to the screen even when Qt reports visible=True.
 """
 import sys
 
-from PySide6.QtCore import QEvent, QTimer
+from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtWidgets import QDialog, QWidget
 
 from steempeg.ui.main_window_ui import Ui_Dialog
@@ -40,6 +40,10 @@ _WindowBase = QDialog if sys.platform == "win32" else QWidget
 class MainWindow(_WindowBase):
     def __init__(self, parent=None, app_host=None):
         super().__init__(parent)
+        if sys.platform == "win32":
+            # Seal before setupUi/install_title_bar so nothing can map a premature
+            # native frame while the launch splash is up (cleared at reveal time).
+            self.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         self._app_host = app_host
         self._ui = Ui_Dialog()
         self._ui.setupUi(self)

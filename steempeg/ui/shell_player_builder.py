@@ -477,7 +477,7 @@ def build_player_and_render_shell(self) -> None:
             # ROW 1: The Custom Timeline
             if not hasattr(self, 'custom_timeline'):
                 logging.info("Startup: creating CustomTimelineWidget")
-                self.custom_timeline = CustomTimelineWidget()
+                self.custom_timeline = CustomTimelineWidget(self.player_footer_frame)
                 self.custom_timeline.interface_scale_changed.connect(self._apply_player_interface_scale)
                 self.custom_timeline.canvas.marker_store.set_cache_dir(self.cache_dir)
             self.custom_timeline.canvas.marker_chrome_changed.connect(

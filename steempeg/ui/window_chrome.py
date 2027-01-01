@@ -1685,6 +1685,10 @@ def _nearly_maximized(window: QWidget) -> bool:
     if window.isMaximized():
         return True
     if os.name == "nt":
+        # Avoid creating a native HWND prematurely (e.g. during title-bar init
+        # while MainWindow is still sealed offscreen before reveal).
+        if not window.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
+            return False
         # Windows: only trust real maximized state. A "fills most of the screen"
         # heuristic blocked corner drag after restore on large monitors.
         try:
@@ -2836,6 +2840,8 @@ def _hex_to_colorref(hex_color: str) -> int:
 def refresh_dwm_chrome(window: QWidget) -> None:
     """Dark immersive mode + matching border color (no glass, no frame extend)."""
     if os.name != "nt":
+        return
+    if not window.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
         return
     try:
         from steempeg.ui import ui_theme as ut
