@@ -1284,6 +1284,33 @@ class ClipCard(qtw.QWidget):
         else:
             apply_square_icon(lbl, None, icon_px)
 
+    def set_health_color(self, health_color: Optional[str]) -> None:
+        """Update or lazily create the top-right health dot without rebuilding the card."""
+        if not health_color:
+            dot = getattr(self, "health_dot", None)
+            if dot is not None:
+                dot.hide()
+            return
+        hd = self._spec.health_dot
+        plate = _ut.active_palette().bg_clip_card_plate
+        tw = self.thumb_label.width() or getattr(self, "_tw", self._spec.thumb_w)
+        inset = _overlay_inset(self._spec)
+        dot = getattr(self, "health_dot", None)
+        if dot is None:
+            dot = qtw.QLabel(self.thumb_label)
+            dot.setFixedSize(hd, hd)
+            self.health_dot = dot
+        dot.move(tw - hd - inset, inset)
+        _ut.set_stylesheet_if_changed(
+            dot,
+            f"background-color: {health_color};"
+            f"border: 2px solid {plate};"
+            f"border-radius: {hd // 2}px;",
+        )
+        dot.show()
+        dot.raise_()
+        self._sync_unavailable_dim()
+
     def set_unavailable(self, *, dead: bool | None = None, no_preview: bool | None = None) -> None:
         """Dim dead / empty-thumb cards without relying on Qt disabled look."""
         if dead is not None:
