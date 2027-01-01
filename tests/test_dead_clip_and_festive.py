@@ -468,6 +468,135 @@ class TestSalvageFiveSecondInvestigation(unittest.TestCase):
             self.assertEqual((m.left(), m.top(), m.right(), m.bottom()), (0, 0, 0, 0))
         lbl.deleteLater()
 
+    def test_verify_dialog_has_no_checkbox_and_cured_auto_plays(self) -> None:
+        from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
+
+        dlg = DeadClipSalvageVerifyDialog()
+        try:
+            self.assertEqual(dlg.findChildren(SteempegCheckBox), [])
+            self.assertTrue(dlg.always_play_salvage())
+        finally:
+            dlg.deleteLater()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            host = _DummySalvageHost(tmp, None)
+            host.cache_dir = tmp
+            host._salvage_verified_cache = {
+                os.path.normpath(tmp): {
+                    "mtime": os.path.getmtime(tmp),
+                    "cured": True,
+                    "auto_play": False,
+                }
+            }
+            self.assertTrue(host._is_salvage_auto_play(tmp))
+
+    def test_apply_cured_status_updates_card_in_place_without_grid_rebuild(self) -> None:
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QWidget
+
+        from steempeg.core.dash import health
+        from steempeg.ui.library.clips_constants import _CLIP_CURED_ROLE
+
+        with tempfile.TemporaryDirectory() as tmp:
+            table = QTableWidget(1, 4)
+            t_item = QTableWidgetItem("Clip")
+            t_item.setData(Qt.UserRole, tmp)
+            table.setItem(0, 0, t_item)
+            table.setItem(0, 3, QTableWidgetItem("5s"))
+
+            grid = QListWidget()
+            g_item = QListWidgetItem()
+            g_item.setData(Qt.UserRole, 0)
+            g_item.setData(Qt.UserRole + 1, tmp)
+            grid.addItem(g_item)
+
+            calls: dict[str, object] = {"health": None, "dead": None, "no_preview": None}
+
+            class _CardWidget(QWidget):
+                def set_health_color(self, color):
+                    calls["health"] = color
+
+                def set_unavailable(self, *, dead=None, no_preview=None):
+                    calls["dead"] = dead
+                    calls["no_preview"] = no_preview
+
+                def has_thumbnail(self):
+                    return True
+
+            grid.setItemWidget(g_item, _CardWidget())
+
+            class _CureHost(_DummySalvageHost):
+                def __init__(self):
+                    super().__init__(tmp, None)
+                    self.ui = SimpleNamespace(table_clips=table)
+                    self.grid_clips = grid
+                    self.rebuilt = False
+                    self.health_btn_updated = False
+                    self.start_btn_synced = False
+
+                def build_netflix_grid(self):
+                    self.rebuilt = True
+
+                def update_clip_health_button(self):
+                    self.health_btn_updated = True
+
+                def _sync_start_render_enabled(self):
+                    self.start_btn_synced = True
+
+            host = _CureHost()
+            host._apply_cured_status_to_library_row(tmp)
+
+            self.assertFalse(host.rebuilt)
+            self.assertTrue(t_item.data(_CLIP_CURED_ROLE))
+            self.assertEqual(calls["health"], health.HEALTH_COLORS[health.ClipHealth.CURED])
+            self.assertIs(calls["dead"], False)
+            self.assertIs(calls["no_preview"], False)
+            self.assertTrue(host.health_btn_updated)
+            self.assertTrue(host.start_btn_synced)
+
+    def test_update_clip_health_button_shows_verification_badge(self) -> None:
+        from PySide6.QtWidgets import QPushButton
+
+        from steempeg.core.dash import health
+
+        with tempfile.TemporaryDirectory() as tmp:
+            btn = QPushButton()
+
+            class _BadgeHost(_DummySalvageHost):
+                def __init__(self):
+                    super().__init__(tmp, None)
+                    self.btn_clip_health = btn
+                    self.ui = SimpleNamespace(table_clips=SimpleNamespace(currentRow=lambda: -1))
+                    self._preview_clip_path = tmp
+
+                def _active_rendered_preview_path(self):
+                    return None
+
+                def _current_header_clip_path(self):
+                    return tmp
+
+                def get_clip_display_health_report(self, _path):
+                    return health.ClipHealthReport(health.ClipHealth.DEAD, ["No manifest"])
+
+                def _is_clip_cured(self, _path):
+                    return getattr(self, "_cured", False)
+
+            host = _BadgeHost()
+            host._salvage_verify_pending = os.path.normpath(tmp)
+            host.update_clip_health_button()
+            self.assertEqual(btn.text(), " Verification…")
+
+            host._salvage_verify_pending = None
+            host._salvage_verify_active_path = os.path.normpath(tmp)
+            host.update_clip_health_button()
+            self.assertEqual(btn.text(), " Verification…")
+
+            host._salvage_verify_active_path = None
+            host.update_clip_health_button()
+            self.assertEqual(btn.text(), " Dead")
+
+            btn.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()
