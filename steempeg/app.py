@@ -613,20 +613,9 @@ class SteempegApp(
 
         # Log copy-paste-ready environment header off the UI thread (read Qt metrics here).
         try:
-            _screen = QApplication.primaryScreen()
-            if _screen is not None:
-                _sg = _screen.geometry()
-                _dpr = _screen.devicePixelRatio()
-                _disp_summary = f"{_sg.width()}x{_sg.height()} @ {_dpr:.2f}x"
-            else:
-                _disp_summary = ""
-            _qt_scale = os.environ.get("QT_SCALE_FACTOR", "").strip()
-            if _qt_scale:
-                _disp_summary = (
-                    f"{_disp_summary} (QT_SCALE_FACTOR={_qt_scale})"
-                    if _disp_summary
-                    else f"QT_SCALE_FACTOR={_qt_scale}"
-                )
+            from steempeg.ui.client_info_dialog import current_display_summary
+
+            _disp_summary = current_display_summary(getattr(self, "ui", None))
             _mpv_ver = (
                 self._client_info_mpv_version()
                 if hasattr(self, "_client_info_mpv_version")
