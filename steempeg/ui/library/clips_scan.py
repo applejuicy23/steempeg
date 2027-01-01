@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from PySide6.QtCore import QSignalBlocker, Qt, QRect, QTimer
+from PySide6.QtCore import QPersistentModelIndex, QSignalBlocker, Qt, QRect, QTimer
 from PySide6.QtGui import QIcon, QImage
 from PySide6.QtWidgets import QListWidgetItem, QTableWidgetItem
 from steempeg.core import games
@@ -24,6 +24,7 @@ from steempeg.ui.library.refresh_workers import ClipDurationBackfillWorker
 from steempeg.library.scan import ScannedClip
 from steempeg.library.clips_library_cache import (
     clips_from_library_cache,
+    find_new_clip_rows_fast,
     save_clips_library_cache,
     seed_clips_from_health_cache,
 )
@@ -161,9 +162,23 @@ class LibraryClipsScanMixin:
         if isinstance(thumbnail, QImage):
             # A prepared image can arrive before its widget exists. The cache
             # supplies it later, when the widget is built on the GUI thread.
-            index = self._clips_poster_indexes.get(key)
+            indexes = getattr(self, "_clips_poster_indexes", None)
+            if not isinstance(indexes, dict):
+                indexes = {}
+                self._clips_poster_indexes = indexes
+            index = indexes.get(key)
             if index is not None and index.isValid():
-                self._paint_clip_poster(grid.item(index.row()), thumbnail)
+                item = grid.item(index.row())
+                if item is not None and self._grid_item_clip_key(item) == key:
+                    self._paint_clip_poster(item, thumbnail)
+                    return
+            for i in range(grid.count()):
+                item = grid.item(i)
+                if item is not None and self._grid_item_clip_key(item) == key:
+                    if grid.itemWidget(item) is not None:
+                        indexes[key] = QPersistentModelIndex(grid.indexFromItem(item))
+                        self._paint_clip_poster(item, thumbnail)
+                    return
             return
 
         for i in range(grid.count()):
@@ -665,7 +680,10 @@ class LibraryClipsScanMixin:
             is_dead = level == health.ClipHealth.DEAD.value
         progressive_ready = (
             getattr(self, "_clips_progressive_active", False)
-            and not getattr(self, "_clips_scan_active", False)
+            and (
+                not getattr(self, "_clips_scan_active", False)
+                or bool(getattr(self, "_scan_append_new_only", False))
+            )
         )
         if (
             getattr(self, "_scan_snapshot_restore", False)
@@ -678,6 +696,14 @@ class LibraryClipsScanMixin:
         # idle-fill card flashes at (0, 0) over the first card and steals its hover.
         card.setGeometry(self.grid_clips.visualItemRect(item))
         self.grid_clips.setItemWidget(item, card)
+        if getattr(self, "_clips_progressive_active", False) and clip_path:
+            indexes = getattr(self, "_clips_poster_indexes", None)
+            if not isinstance(indexes, dict):
+                indexes = {}
+                self._clips_poster_indexes = indexes
+            indexes[self._clip_key(clip_path)] = QPersistentModelIndex(
+                self.grid_clips.indexFromItem(item)
+            )
         self._fade_in_new_card(card, item)
 
         # Progressive rematerialize / Size rebuild must re-apply the purple ring —
@@ -1676,6 +1702,19 @@ class LibraryClipsScanMixin:
             )
         if not clips:
             return False
+
+        if append_new:
+            self._ensure_clip_health_cache()
+            cached_keys = {os.path.normcase(os.path.normpath(r.full_path)) for r in clips}
+            new_rows = find_new_clip_rows_fast(
+                library_roots,
+                cached_keys,
+                cache_dir=getattr(self, "cache_dir", None),
+                health_cache=getattr(self, "_clip_health_cache", None),
+                game_names_cache=getattr(self, "game_names_cache", None),
+            )
+            if new_rows:
+                clips = new_rows + clips
 
         self._stop_library_scan()
         self._stop_progressive_clips_discover()
