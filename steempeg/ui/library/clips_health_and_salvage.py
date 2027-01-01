@@ -441,6 +441,18 @@ class LibraryHealthSalvageMixin:
             self.btn_clip_health.hide()
             return
 
+        if self._is_clip_salvage_verifying(clip_path):
+            from steempeg.ui.player.clip_health_chrome import apply_clip_health_verifying_button
+
+            apply_clip_health_verifying_button(
+                self.btn_clip_health,
+                pad=getattr(self, "_player_header_status_pad", None) or "4px 12px 4px 10px",
+                font_px=int(getattr(self, "_player_header_status_font", 13) or 13),
+                icon_px=int(getattr(self, "_player_header_status_icon", 18) or 18),
+                min_h=int(getattr(self, "_player_header_status_min_h", 30) or 30),
+            )
+            return
+
         report = self.get_clip_display_health_report(clip_path)
         self._apply_clip_health_button_style(report)
 
@@ -743,6 +755,8 @@ class LibraryHealthSalvageMixin:
             self._populate_quality_options_for_clip(clip_path)
         if not skip_verify and not self._is_clip_cured(clip_path):
             self._schedule_salvage_verification(clip_path)
+            if hasattr(self, "update_clip_health_button"):
+                self.update_clip_health_button()
 
     def _register_salvaged_clip(self, clip_path: str) -> None:
         """Remember a clip's built salvage manifests so they resolve for render."""
@@ -825,7 +839,18 @@ class LibraryHealthSalvageMixin:
 
     def _is_salvage_auto_play(self, clip_path: str) -> bool:
         entry = self._salvage_verified_entry(clip_path)
-        return bool(entry and entry.get("auto_play"))
+        return bool(entry and (entry.get("cured") or entry.get("auto_play")))
+
+    def _is_clip_salvage_verifying(self, clip_path: str | None) -> bool:
+        """True while ``clip_path`` is awaiting or running salvage verification."""
+        if not clip_path or self._is_clip_cured(clip_path):
+            return False
+        norm = os.path.normcase(os.path.normpath(str(clip_path)))
+        for attr in ("_salvage_verify_pending", "_salvage_verify_active_path"):
+            val = getattr(self, attr, None)
+            if val and os.path.normcase(os.path.normpath(str(val))) == norm:
+                return True
+        return False
 
     def _cancel_salvage_verification_timer(self, *, clear_pending: bool = False) -> None:
         timer = getattr(self, "_salvage_verify_timer", None)
@@ -836,6 +861,7 @@ class LibraryHealthSalvageMixin:
                 pass
         if clear_pending:
             self._salvage_verify_pending = None
+            self._salvage_verify_active_path = None
             self._salvage_verify_shown = False
 
     def _schedule_salvage_verification(self, clip_path: str | None = None) -> None:
@@ -1124,7 +1150,7 @@ class LibraryHealthSalvageMixin:
             if row_path and os.path.normpath(row_path) == norm:
                 item.setData(_CLIP_CURED_ROLE, True)
                 break
-        self._fill_missing_clip_row_duration(clip_path, persist=True)
+        self._fill_missing_clip_row_duration(clip_path, persist=False)
         # Keep Filters → Cured chip in sync (hidden until the first cured row).
         menu = getattr(self, "filter_menu", None)
         if menu is not None and hasattr(menu, "_sync_cured_health_pill"):
@@ -1132,10 +1158,32 @@ class LibraryHealthSalvageMixin:
                 menu._sync_cured_health_pill()
             except Exception:
                 pass
-        if hasattr(self, "build_netflix_grid"):
-            self.build_netflix_grid()
+        # Update only the matching ClipCard in-place — rebuilding the whole grid
+        # (build_netflix_grid) stalls the UI thread for hundreds of cards.
+        grid = getattr(self, "grid_clips", None)
+        if grid is not None:
+            norm_key = os.path.normcase(norm)
+            cured_color = health.HEALTH_COLORS[health.ClipHealth.CURED]
+            for i in range(grid.count()):
+                gitem = grid.item(i)
+                if gitem is None:
+                    continue
+                item_path = gitem.data(Qt.UserRole + 1)
+                if not item_path or os.path.normcase(os.path.normpath(str(item_path))) != norm_key:
+                    continue
+                card = grid.itemWidget(gitem)
+                if card is not None:
+                    if hasattr(card, "set_health_color"):
+                        card.set_health_color(cured_color)
+                    if hasattr(card, "set_unavailable"):
+                        card.set_unavailable(dead=False, no_preview=not card.has_thumbnail())
+                break
         if hasattr(self, "update_clip_health_button"):
             self.update_clip_health_button()
+        if hasattr(self, "_sync_start_render_enabled"):
+            self._sync_start_render_enabled()
+        if hasattr(self, "_persist_clips_library_snapshot"):
+            QTimer.singleShot(500, self._persist_clips_library_snapshot)
 
     def _sync_cured_role_on_item(self, item, clip_path: str) -> None:
         item.setData(_CLIP_CURED_ROLE, bool(self._is_clip_cured(clip_path)))
@@ -1186,29 +1234,37 @@ class LibraryHealthSalvageMixin:
             show_salvage_verdict_dialog,
         )
 
+        self._salvage_verify_active_path = os.path.normpath(clip_path)
+        if hasattr(self, "update_clip_health_button"):
+            self.update_clip_health_button()
+
         dlg = DeadClipSalvageVerifyDialog(parent=self.ui, **dialog_theme(self))
         try:
-            accepted = bool(dlg.exec() and dlg.accepted_yes)
-            always_play = dlg.always_play_salvage() if accepted else False
+            try:
+                accepted = bool(dlg.exec() and dlg.accepted_yes)
+            finally:
+                dlg.deleteLater()
+            if accepted:
+                ok, reason, report_log = self._investigate_salvage_playback(clip_path)
+                if ok:
+                    self._mark_clip_cured(clip_path, auto_play=True)
+                    show_salvage_verdict_dialog(
+                        self.ui,
+                        verified=True,
+                        report_log=report_log,
+                    )
+                else:
+                    show_salvage_verdict_dialog(
+                        self.ui,
+                        verified=False,
+                        summary=f"Internal verification could not confirm playback: {reason}",
+                        report_log=report_log,
+                    )
         finally:
-            dlg.deleteLater()
-        if accepted:
-            ok, reason, report_log = self._investigate_salvage_playback(clip_path)
-            if ok:
-                self._mark_clip_cured(clip_path, auto_play=always_play)
-                show_salvage_verdict_dialog(
-                    self.ui,
-                    verified=True,
-                    report_log=report_log,
-                )
-            else:
-                show_salvage_verdict_dialog(
-                    self.ui,
-                    verified=False,
-                    summary=f"Internal verification could not confirm playback: {reason}",
-                    report_log=report_log,
-                )
-        self._cancel_salvage_verification_timer(clear_pending=True)
+            self._salvage_verify_active_path = None
+            self._cancel_salvage_verification_timer(clear_pending=True)
+            if hasattr(self, "update_clip_health_button"):
+                self.update_clip_health_button()
 
     def _maybe_offer_salvage_verification(self) -> None:
         pending = getattr(self, "_salvage_verify_pending", None)
