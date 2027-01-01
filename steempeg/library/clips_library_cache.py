@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 from typing import Any
 
+from steempeg.core import games
 from steempeg.core.clip_identity import expand_library_root_aliases
 from steempeg.core.dash import health as dash_health
 from steempeg.core.games import game_icon_cache_path
@@ -20,6 +21,7 @@ from steempeg.infra import cache as json_cache
 from steempeg.infra.locale_time import format_clip_date, format_clip_time
 from steempeg.library.scan import (
     ScannedClip,
+    clip_folder_default_sort_key,
     clip_folder_recorded_at,
     collect_clip_roots,
 )
@@ -406,3 +408,73 @@ def seed_clips_from_health_cache(
         if row is not None:
             rows.append(row)
     return rows
+
+
+def find_new_clip_rows_fast(
+    library_roots: list[str] | None,
+    known_keys: set[str],
+    *,
+    cache_dir: str | None,
+    health_cache: dict[str, dict] | None = None,
+    game_names_cache: dict[str, str] | None = None,
+    max_new: int = 32,
+) -> list[ScannedClip]:
+    """Shallow ``os.scandir()`` diff to catch newly recorded clips before first paint.
+
+    No deep DASH walk, no ffprobe, and no network calls — only folder names,
+    cached health / local filesystem assessment, and local Steam ``.acf`` names.
+    """
+    roots = [r for r in (library_roots or []) if r]
+    if not roots or max_new <= 0:
+        return []
+    root_keys = {os.path.normcase(os.path.normpath(r)) for r in roots}
+    seen: set[str] = set()
+    candidates: list[str] = []
+    for root in roots:
+        try:
+            found = collect_clip_roots(root)
+        except OSError:
+            continue
+        for path in found:
+            norm = os.path.normpath(path)
+            key = os.path.normcase(norm)
+            if key in root_keys or key in known_keys or key in seen:
+                continue
+            seen.add(key)
+            candidates.append(norm)
+    if not candidates:
+        return []
+
+    candidates.sort(
+        key=lambda p: (
+            -float(clip_folder_default_sort_key(p)),
+            os.path.normcase(p),
+        )
+    )
+
+    hcache = health_cache if isinstance(health_cache, dict) else {}
+    names_cache = game_names_cache if isinstance(game_names_cache, dict) else {}
+    out: list[ScannedClip] = []
+    for path in candidates:
+        if len(out) >= max_new:
+            break
+        base = os.path.basename(path)
+        if base.lower().startswith("clip_") and is_temporary_steam_clip(path):
+            continue
+        parts = base.split("_")
+        if len(parts) >= 4 and parts[1].isdigit():
+            aid = parts[1]
+            cached = names_cache.get(aid)
+            if not cached or games.is_unresolved_game_name(cached, aid):
+                local = games.find_local_steam_game_name(aid)
+                if local:
+                    names_cache[aid] = local
+        row = _lightweight_row_from_path(
+            path,
+            cache_dir=cache_dir or "",
+            health_cache=hcache,
+            game_names_cache=names_cache,
+        )
+        if row is not None:
+            out.append(row)
+    return out
