@@ -877,23 +877,23 @@ class TrimAdvancedDialog(SteempegDialog):
         body_lay.addLayout(seq_btns)
         seq_lay.addWidget(self._seq_pro_body)
 
-        self._lbl_seq_locked = QLabel(
-            "Enable Steempeg PRO in Settings → Advanced to reorder/repeat Trim "
-            "segments or export as separate clips."
-        )
-        self._lbl_seq_locked.setWordWrap(True)
-        self._lbl_seq_locked.setStyleSheet(_hint_qss())
-        seq_lay.addWidget(self._lbl_seq_locked)
-
         is_pro = bool(pro_enabled(self._app)) if self._app is not None else False
-        self._apply_sequence_pro_visibility(is_pro)
         root.addWidget(self._seq_frame)
+        self._apply_sequence_pro_visibility(is_pro)
 
     def _apply_sequence_pro_visibility(self, is_pro: bool) -> None:
+        self._seq_frame.setVisible(is_pro)
         self._seq_pro_body.setVisible(is_pro)
         self._lbl_seq_export.setVisible(is_pro)
         self._combo_export_mode.setVisible(is_pro)
-        self._lbl_seq_locked.setVisible(not is_pro)
+        if is_pro:
+            self.setMinimumSize(980, 610)
+            if self.height() < 650:
+                self.resize(max(self.width(), 1060), 650)
+        else:
+            self.setMinimumSize(980, 480)
+            if not self.isVisible() or self.height() >= 610:
+                self.resize(max(self.width(), 1060), 520)
 
     def _build_footer(self, root: QVBoxLayout) -> None:
         foot = QHBoxLayout()
