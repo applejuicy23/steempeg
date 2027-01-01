@@ -524,6 +524,36 @@ def collect_startup_env_lines(
     return lines
 
 
+def format_display_summary(
+    *,
+    logical_width: int,
+    logical_height: int,
+    dpr: float = 1.0,
+    qt_live_percent: int | None = None,
+    qt_scale_factor: str = "",
+) -> str:
+    """Format physical (Actual) and Qt logical/live display resolution."""
+    qt_scale = (qt_scale_factor or "").strip()
+    if logical_width <= 0 or logical_height <= 0:
+        return f"QT_SCALE_FACTOR={qt_scale}" if qt_scale else ""
+
+    safe_dpr = float(dpr) if (dpr and float(dpr) > 0) else 1.0
+    actual_w = int(round(logical_width * safe_dpr))
+    actual_h = int(round(logical_height * safe_dpr))
+    if (actual_w, actual_h) != (logical_width, logical_height):
+        summary = f"{actual_w}x{actual_h} (Actual) / {logical_width}x{logical_height} @ {safe_dpr:.2f}x"
+    else:
+        summary = f"{actual_w}x{actual_h} @ {safe_dpr:.2f}x"
+
+    if qt_live_percent is not None:
+        summary = f"{summary} (Qt Live {int(qt_live_percent)}%)"
+        if qt_scale:
+            summary = f"{summary} [QT_SCALE_FACTOR={qt_scale}]"
+    elif qt_scale:
+        summary = f"{summary} (QT_SCALE_FACTOR={qt_scale})"
+    return summary
+
+
 def format_client_info_text(
     sections: Sequence[tuple[str, Sequence[tuple[str, str]]]],
 ) -> str:
