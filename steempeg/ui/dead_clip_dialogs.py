@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
 
 from steempeg.infra.paths import get_resource_path
 from steempeg.ui.pro_appearance import set_accent_stylesheet
-from steempeg.ui.widgets.steempeg_check import SteempegCheckBox
 
 
 class _YesNoChoice(Enum):
@@ -382,14 +381,10 @@ class DeadClipSalvageVerifyDialog(_CardDialog):
             window_title="Salvage playback",
             parent=parent,
         )
-        self._chk_auto_play = SteempegCheckBox(
-            "Always play this clip via salvage without asking",
-        )
-        self.extra_layout.addWidget(self._chk_auto_play)
         self._fit_height()
 
     def always_play_salvage(self) -> bool:
-        return self._chk_auto_play.isChecked()
+        return True
 
 
 class DeadClipVerdictDialog(QDialog):
