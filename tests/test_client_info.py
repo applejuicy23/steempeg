@@ -249,6 +249,47 @@ class ClientInfoTests(unittest.TestCase):
         self.assertEqual(system["Display"], "2560x1440 @ 1.25x")
         self.assertEqual(system["Session"], "Wayland (KDE)")
 
+    def test_format_display_summary_shows_actual_and_qt_live(self) -> None:
+        from steempeg.infra.client_info import format_display_summary
+
+        self.assertEqual(
+            format_display_summary(
+                logical_width=1969,
+                logical_height=1108,
+                dpr=1.30,
+                qt_live_percent=130,
+            ),
+            "2560x1440 (Actual) / 1969x1108 @ 1.30x (Qt Live 130%)",
+        )
+        self.assertEqual(
+            format_display_summary(
+                logical_width=2048,
+                logical_height=1152,
+                dpr=1.25,
+                qt_live_percent=None,
+            ),
+            "2560x1440 (Actual) / 2048x1152 @ 1.25x",
+        )
+        self.assertEqual(
+            format_display_summary(
+                logical_width=2560,
+                logical_height=1440,
+                dpr=1.00,
+                qt_live_percent=100,
+            ),
+            "2560x1440 @ 1.00x (Qt Live 100%)",
+        )
+        self.assertEqual(
+            format_display_summary(
+                logical_width=2560,
+                logical_height=1440,
+                dpr=1.00,
+                qt_live_percent=None,
+                qt_scale_factor="1.25",
+            ),
+            "2560x1440 @ 1.00x (QT_SCALE_FACTOR=1.25)",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
