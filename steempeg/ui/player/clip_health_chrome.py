@@ -2,7 +2,7 @@
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QWidget, QWidgetAction
 
-from steempeg.core.dash.health import ClipHealth
+from steempeg.core.dash.health import HEALTH_COLORS, ClipHealth
 from steempeg.ui import design_tokens as tok, ui_theme as ut
 from steempeg.ui.icon_assets import (
     health_icon,
@@ -99,6 +99,36 @@ def apply_clip_health_button(
     button.setIcon(health_icon(report.level, icon_px))
     button.setIconSize(QSize(icon_px, icon_px))
     button.setText(f" {report.label}")
+    button.setMinimumHeight(min_h)
+    button.setMinimumWidth(0)
+    button.setMaximumWidth(16777215)
+    button.setFont(player_header_chip_qfont(font_px))
+    button.setStyleSheet(
+        f"QPushButton {{"
+        f"background-color: rgba({r}, {g}, {b}, 0.22);"
+        f"color: {color};"
+        f"border: 2px solid {color};"
+        f"border-radius: 8px;"
+        f"font-weight: bold;"
+        f"font-size: {font_px}px;"
+        f"padding: {pad};"
+        f"font-family: {tok.FONT_APP};"
+        f"}}"
+        f"QPushButton:hover {{ background-color: rgba({r}, {g}, {b}, 0.35); }}"
+    )
+    button.show()
+
+
+def apply_clip_health_verifying_button(
+    button, *, pad="4px 12px 4px 10px", font_px=13, icon_px=18, min_h=30
+) -> None:
+    """Style the player health chip while salvage playback verification is active."""
+    color = HEALTH_COLORS.get(ClipHealth.CURED, "#9b7fd4")
+    r, g, b = int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+    button.setToolTip("Verifying salvage playback before marking this clip Cured…")
+    button.setIcon(health_icon(ClipHealth.CURED, icon_px))
+    button.setIconSize(QSize(icon_px, icon_px))
+    button.setText(" Verification…")
     button.setMinimumHeight(min_h)
     button.setMinimumWidth(0)
     button.setMaximumWidth(16777215)
